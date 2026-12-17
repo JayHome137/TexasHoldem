@@ -27,7 +27,11 @@ import { registerGtoAndPersonaRoutes } from "./server/http/gtoRoutes";
 import { LeaderboardStore, type LeaderboardMode } from "./server/leaderboard";
 import { SessionOpponentProfiler } from "./server/opponentProfiler";
 import { SlidingWindowRateLimiter } from "./server/rateLimiter";
-import { authorizeRoomDeletion, secretsMatch } from "./server/roomAuth";
+import {
+  authorizeRoomDeletion,
+  evictReplacedSession,
+  secretsMatch,
+} from "./server/roomAuth";
 import { buildSessionReviewSummary } from "./src/shared/sessionReview";
 import {
   addPlayerToTable,
@@ -2175,13 +2179,10 @@ async function startServer() {
                   other.roomId === targetRoomId &&
                   other.playerId === oldId
                 ) {
-                  other.roomId = null;
-                  other.playerId = null;
-                  try {
-                    other.ws.terminate();
-                  } catch {
-                    // Ignore already-closed zombie socket
-                  }
+                  evictReplacedSession(other, targetRoomId, {
+                    openReadyState: WebSocket.OPEN,
+                    closedReadyState: WebSocket.CLOSED,
+                  });
                 }
               }
               if (rebindPlayerIdInTable(ctx.state, oldId, cleanId)) {
@@ -2250,13 +2251,10 @@ async function startServer() {
                   other.roomId === targetRoomId &&
                   other.playerId === cleanId
                 ) {
-                  other.roomId = null;
-                  other.playerId = null;
-                  try {
-                    other.ws.terminate();
-                  } catch {
-                    // Ignore already-closed zombie socket
-                  }
+                  evictReplacedSession(other, targetRoomId, {
+                    openReadyState: WebSocket.OPEN,
+                    closedReadyState: WebSocket.CLOSED,
+                  });
                 }
               }
               if (sameVerifiedOwner && incomingSecret) {
@@ -2911,8 +2909,10 @@ async function startServer() {
               for (const s of sessions.values()) {
                 if (s.roomId === state.roomId && s.playerId === turnPlayer.id) {
                   sendJson(s.ws, {
-                    type: "error",
-                    message: `连续 ${AFK_MAX_CONSECUTIVE_TIMEOUTS} 次操作超时，已自动离座`,
+                    type: "removed_from_room",
+                    roomId: state.roomId,
+                    code: "afk_timeout",
+                    reason: `连续 ${AFK_MAX_CONSECUTIVE_TIMEOUTS} 次操作超时，已自动离座`,
                   });
                   cleanupPlayerFromCurrentRoom(s, true);
                   break;
