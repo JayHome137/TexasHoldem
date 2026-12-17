@@ -535,8 +535,12 @@ export type ClientWsMessage =
   | { type: 'send_chat'; text: string }
   | { type: 'ping' };
 
+export type HandHistorySyncPayload =
+  | { mode: 'unchanged' }
+  | { mode: 'patch'; records: HandReplayRecord[]; maxRecords: number };
+
 export type ServerWsMessage =
-  | { type: 'table_state'; state: ClientTableView }
+  | { type: 'table_state'; state: ClientTableView; handHistorySync?: HandHistorySyncPayload }
   | { type: 'leaderboard_update'; entries: LeaderboardEntry[] }
   | { type: 'rooms_update'; rooms: RoomSummary[] }
   | { type: 'room_deleted'; roomId: string; reason: string }

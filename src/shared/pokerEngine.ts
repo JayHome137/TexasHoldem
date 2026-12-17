@@ -1662,10 +1662,35 @@ export function computeSidePots(state: TableState): SidePotInfo[] {
   }));
 }
 
+export interface SanitizeTableOptions {
+  includeHandHistory?: boolean;
+}
+
+/**
+ * Produces a player-specific copy of a single completed hand replay record,
+ * hiding unrevealed opponents' hole cards from the viewer.
+ */
+export function sanitizeHandReplayRecord(
+  record: HandReplayRecord,
+  viewerId: string
+): HandReplayRecord {
+  return {
+    ...record,
+    players: record.players.map((sp) => ({
+      ...sp,
+      holeCards: sp.id === viewerId || sp.revealed ? sp.holeCards : null,
+    })),
+  };
+}
+
 /**
  * Produces a player-specific view where opponents' hole cards remain hidden until showdown/all-in runout/reveal.
  */
-export function sanitizeTableForPlayer(state: TableState, viewerId: string): ClientTableView {
+export function sanitizeTableForPlayer(
+  state: TableState,
+  viewerId: string,
+  options: SanitizeTableOptions = {}
+): ClientTableView {
   const showAllContenders =
     (state.phase === 'showdown' || state.allInRunout) && countNonFoldedPlayers(state) >= 2;
 
@@ -1723,13 +1748,10 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
       !alreadyPublicContender
   );
 
-  const sanitizedHistory: HandReplayRecord[] = state.handHistory.map((h) => ({
-    ...h,
-    players: h.players.map((sp) => ({
-      ...sp,
-      holeCards: sp.id === viewerId || sp.revealed ? sp.holeCards : null,
-    })),
-  }));
+  const sanitizedHistory: HandReplayRecord[] =
+    options.includeHandHistory === false
+      ? []
+      : state.handHistory.map((h) => sanitizeHandReplayRecord(h, viewerId));
 
   return {
     roomId: state.roomId,
