@@ -28,7 +28,7 @@ import {
   resolvePlayerAvatarProfile,
   type ResolvedPlayerAvatarProfile,
 } from '../shared/playerProfile';
-import { resolveNextHandStarter } from '../shared/pokerEngine';
+import { canPauseSoloBotTable, resolveNextHandStarter } from '../shared/pokerEngine';
 import { resolveTableHotkeyAction } from '../shared/tableHotkeys';
 import {
   getHandOverviewStats,
@@ -86,6 +86,7 @@ interface PokerTableProps {
   onStartHand: () => void;
   onRevealCards: () => void;
   onToggleAutoNext: (enabled: boolean) => void;
+  onTogglePause: (paused: boolean) => void;
   onNudgePlayer: (targetPlayerId: string) => void;
   onAddBot: () => void;
   onFillBots?: (targetCount?: number) => void;
@@ -146,6 +147,7 @@ export function PokerTable({
   onStartHand,
   onRevealCards,
   onToggleAutoNext,
+  onTogglePause,
   onNudgePlayer,
   onAddBot,
   onFillBots,
@@ -227,13 +229,14 @@ export function PokerTable({
     return () => window.removeEventListener('keydown', onKey);
   }, [leavePromptOpen]);
 
-  // Tick timer for turn countdown AND next-hand countdown
+  // Tick timer for turn countdown AND next-hand countdown (frozen while table is paused)
   useEffect(() => {
+    if (table.isPaused) return;
     if (!table.turnDeadline && !table.nextHandAt) return;
     setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(id);
-  }, [table.turnDeadline, table.nextHandAt]);
+  }, [table.isPaused, table.turnDeadline, table.nextHandAt]);
 
   // Detect player join entrances & action transitions for Canvas dynamic impact bubbles
   useEffect(() => {
@@ -513,6 +516,7 @@ export function PokerTable({
   const canStart =
     hasEnoughPlayersToStart &&
     (!nextHandStarter.starterPlayerId || nextHandStarter.starterPlayerId === myPlayerId);
+  const canTogglePause = canPauseSoloBotTable(table, myPlayerId);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -549,12 +553,17 @@ export function PokerTable({
           canStartHand: canStart,
           isReconnecting,
           hasActiveTurnActions: Boolean(table.myAvailableActions),
+          canTogglePause,
+          isPaused: table.isPaused,
         }
       );
 
       if (resolved === 'toggle_chat') {
         e.preventDefault();
         setChatOpen((prev) => !prev);
+      } else if (resolved === 'toggle_pause') {
+        e.preventDefault();
+        onTogglePause(!table.isPaused);
       } else if (resolved === 'start_next_hand') {
         e.preventDefault();
         onStartHand();
@@ -572,6 +581,9 @@ export function PokerTable({
     canStart,
     isReconnecting,
     table.myAvailableActions,
+    canTogglePause,
+    table.isPaused,
+    onTogglePause,
     onStartHand,
   ]);
 
@@ -650,8 +662,14 @@ export function PokerTable({
   );
 
   const nextHandSeconds =
-    table.phase === 'showdown' && table.autoNextHandEnabled && table.nextHandAt
-      ? Math.max(0, Math.ceil((table.nextHandAt - now) / 1000))
+    table.phase === 'showdown' && table.autoNextHandEnabled
+      ? table.isPaused
+        ? table.pausedNextHandRemainingMs !== null
+          ? Math.max(0, Math.ceil(table.pausedNextHandRemainingMs / 1000))
+          : null
+        : table.nextHandAt
+          ? Math.max(0, Math.ceil((table.nextHandAt - now) / 1000))
+          : null
       : null;
 
   const handleCopyInvite = async () => {
@@ -692,11 +710,19 @@ export function PokerTable({
   };
 
   const getSecondsLeft = (playerId: string): number | null => {
-    if (table.currentTurnPlayerId !== playerId || !table.turnDeadline) return null;
+    if (table.currentTurnPlayerId !== playerId) return null;
+    if (table.isPaused) {
+      if (table.pausedTurnRemainingMs === null) return null;
+      return Math.max(0, Math.ceil(table.pausedTurnRemainingMs / 1000));
+    }
+    if (!table.turnDeadline) return null;
     return Math.max(0, Math.ceil((table.turnDeadline - now) / 1000));
   };
 
   const statusText = useMemo(() => {
+    if (table.isPaused) {
+      return '牌局已暂停 · 全局读秒与行动已冻结';
+    }
     if (table.allInRunout) {
       return '全员全下 · 正在自动逐街翻牌决胜…';
     }
@@ -716,7 +742,7 @@ export function PokerTable({
       return `等待 ${activeTurnPlayer.name} 行动…`;
     }
     return '发牌中…';
-  }, [table.allInRunout, table.phase, table.players.length, table.winners, activeTurnPlayer]);
+  }, [table.isPaused, table.allInRunout, table.phase, table.players.length, table.winners, activeTurnPlayer]);
 
   return (
     <div className="pointer-events-none relative z-10 flex min-h-dvh flex-col justify-between text-[#F3F1EC]">
@@ -1186,7 +1212,7 @@ export function PokerTable({
                   type="button"
                   data-testid="start-hand-btn"
                   title="快捷键：N / Enter / 空格"
-                  disabled={isReconnecting}
+                  disabled={isReconnecting || table.isPaused}
                   onClick={onStartHand}
                   className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded bg-[#D4A853] px-4 text-xs sm:text-sm font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                 >
@@ -1387,10 +1413,17 @@ export function PokerTable({
             myCurrentBet={selfPlayer?.currentBet ?? 0}
             handEvaluationName={table.myHandEvaluation?.categoryName ?? null}
             statusMessage={isReconnecting ? '网络重连中，恢复后可继续操作…' : statusText}
-            disabled={isReconnecting}
-            disabledReason={isReconnecting ? '网络重连中，请稍候…' : undefined}
+            disabled={isReconnecting || table.isPaused}
+            disabledReason={
+              isReconnecting
+                ? '网络重连中，请稍候…'
+                : table.isPaused
+                  ? '牌局已暂停 · 全局读秒与行动已冻结'
+                  : undefined
+            }
             hotkeysDisabled={
               isReconnecting ||
+              table.isPaused ||
               externalModalOpen ||
               inspectedPlayerId !== null ||
               chatOpen ||
@@ -1399,6 +1432,10 @@ export function PokerTable({
               leavePromptOpen ||
               analyticsOpen
             }
+            canPause={canTogglePause}
+            isPaused={table.isPaused}
+            pauseDisabled={isReconnecting}
+            onTogglePause={() => onTogglePause(!table.isPaused)}
             onAction={onAction}
           />
         </section>

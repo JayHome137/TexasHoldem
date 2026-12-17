@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Minus, Plus } from 'lucide-react';
+import { Minus, Pause, Play, Plus } from 'lucide-react';
 import type { AvailableActions, PlayerAction } from '../shared/types';
 
 interface ActionDockProps {
@@ -12,6 +12,10 @@ interface ActionDockProps {
   disabled?: boolean;
   disabledReason?: string;
   hotkeysDisabled?: boolean;
+  canPause?: boolean;
+  isPaused?: boolean;
+  pauseDisabled?: boolean;
+  onTogglePause?: () => void;
   onAction: (action: PlayerAction) => void;
 }
 
@@ -25,6 +29,10 @@ export function ActionDock({
   disabled = false,
   disabledReason,
   hotkeysDisabled = false,
+  canPause = false,
+  isPaused = false,
+  pauseDisabled = false,
+  onTogglePause,
   onAction,
 }: ActionDockProps) {
   const [raiseAmount, setRaiseAmount] = useState<number>(0);
@@ -118,11 +126,51 @@ export function ActionDock({
     return deduped;
   }, [available, min, max, pot, myCurrentBet]);
 
+  const pauseButton =
+    canPause && onTogglePause ? (
+      <button
+        type="button"
+        data-testid="table-pause-toggle-btn"
+        aria-pressed={isPaused}
+        disabled={pauseDisabled}
+        title={isPaused ? '恢复全局读秒与行动 (快捷键 P)' : '冻结全局读秒与陪练行动 (快捷键 P)'}
+        onClick={onTogglePause}
+        className={`touch-manipulation inline-flex h-7 items-center gap-1.5 rounded border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+          isPaused
+            ? 'border-[#D4A853]/80 bg-[#D4A853] font-semibold text-[#0F1210] hover:bg-[#E1B968]'
+            : 'border-white/[0.12] bg-[#14191B] text-[#C8D0CC] hover:border-[#D4A853]/50 hover:text-[#F0DFB3]'
+        }`}
+      >
+        {isPaused ? (
+          <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+        ) : (
+          <Pause className="h-3 w-3" aria-hidden="true" />
+        )}
+        <span>{isPaused ? '继续' : '暂停'}</span>
+        <span className="hidden sm:inline text-[10px] opacity-65">[P]</span>
+      </button>
+    ) : null;
+
   if (!available) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-white/[0.07] bg-[#0B0E10]/88 backdrop-blur-md px-4 py-2.5">
-        <div className="flex items-center gap-2.5 text-xs sm:text-sm text-[#B7C0BB]">
-          <span>{statusMessage}</span>
+      <div
+        data-testid="action-dock-idle"
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-md border bg-[#0B0E10]/88 backdrop-blur-md px-4 py-2.5 transition-colors ${
+          isPaused
+            ? 'border-[#D4A853]/45 shadow-[0_0_24px_rgba(212,168,83,0.12)]'
+            : 'border-white/[0.07]'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 text-xs sm:text-sm text-[#B7C0BB] min-w-0">
+          {isPaused && (
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#D4A853]"
+              aria-hidden="true"
+            />
+          )}
+          <span className={isPaused ? 'font-medium text-[#F0DFB3]' : undefined}>
+            {statusMessage}
+          </span>
           {handEvaluationName && (
             <>
               <span aria-hidden="true" className="text-white/20">·</span>
@@ -132,8 +180,12 @@ export function ActionDock({
             </>
           )}
         </div>
-        <div className="text-[11px] text-[#6E7772] hidden sm:block">
-          F 弃牌 · C/空格 让牌/跟注 · R 下注/加注 · N/Enter 下一局
+        <div className="ml-auto flex items-center gap-3 shrink-0">
+          <div className="text-[11px] text-[#6E7772] hidden sm:block">
+            F 弃牌 · C/空格 让牌/跟注 · R 下注/加注 · N/Enter 下一局
+            {canPause ? ' · P 暂停' : ''}
+          </div>
+          {pauseButton}
         </div>
       </div>
     );
@@ -147,19 +199,33 @@ export function ActionDock({
       data-testid="action-dock"
       aria-disabled={disabled || undefined}
       className={`flex flex-col gap-2.5 rounded-md border bg-[#0B0E10]/94 backdrop-blur-md px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-[0_12px_32px_rgba(0,0,0,0.48)] ${
-        disabled ? 'border-[#D4A853]/20 opacity-85' : 'border-[#D4A853]/30'
+        isPaused
+          ? 'border-[#D4A853]/45'
+          : disabled
+            ? 'border-[#D4A853]/20 opacity-85'
+            : 'border-[#D4A853]/30'
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs">
           <span
             className={`h-1.5 w-1.5 rounded-full ${
-              disabled ? 'bg-[#F59E0B] animate-pulse' : 'bg-[#D4A853]'
+              isPaused
+                ? 'bg-[#D4A853]'
+                : disabled
+                  ? 'bg-[#F59E0B] animate-pulse'
+                  : 'bg-[#D4A853]'
             }`}
             aria-hidden="true"
           />
           <span
-            data-testid={disabled ? 'action-dock-reconnecting' : 'action-dock-turn-label'}
+            data-testid={
+              isPaused
+                ? 'action-dock-paused'
+                : disabled
+                  ? 'action-dock-reconnecting'
+                  : 'action-dock-turn-label'
+            }
             className="font-semibold text-[#F0DFB3]"
           >
             {disabled ? (disabledReason ?? '网络重连中，请稍候…') : '轮到你行动'}
@@ -172,34 +238,42 @@ export function ActionDock({
           )}
         </div>
 
-        {/* Standard Texas Hold'em pot-fraction sizing presets with exact amounts */}
-        {raisePresets.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1">
-            {raisePresets.map((preset) => {
-              const isSelected = clampedRaise === preset.amount;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => setRaiseAmount(preset.amount)}
-                  className={`touch-manipulation inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
-                    preset.accent
-                      ? isSelected
-                        ? 'border-[#D4A853] bg-[#362C19] font-semibold text-[#FAF0D7]'
-                        : 'border-[#D4A853]/40 bg-[#231D12] font-semibold text-[#E8CF96] hover:bg-[#312817]'
-                      : isSelected
-                        ? 'border-[#D4A853]/65 bg-[#D4A853]/15 text-[#F5E4B8]'
-                        : 'border-white/[0.1] bg-[#14191B] text-[#C5CECA] hover:border-[#D4A853]/50 hover:text-white'
-                  }`}
-                >
-                  <span>{preset.label}</span>
-                  <span className="font-mono-num text-[10px] opacity-75">
-                    {preset.amount}
-                  </span>
-                </button>
-              );
-            })}
+        {(raisePresets.length > 0 || pauseButton) && (
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            {/* Standard Texas Hold'em pot-fraction sizing presets with exact amounts */}
+            {raisePresets.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                {raisePresets.map((preset) => {
+                  const isSelected = clampedRaise === preset.amount;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setRaiseAmount(preset.amount)}
+                      className={`touch-manipulation inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
+                        preset.accent
+                          ? isSelected
+                            ? 'border-[#D4A853] bg-[#362C19] font-semibold text-[#FAF0D7]'
+                            : 'border-[#D4A853]/40 bg-[#231D12] font-semibold text-[#E8CF96] hover:bg-[#312817]'
+                          : isSelected
+                            ? 'border-[#D4A853]/65 bg-[#D4A853]/15 text-[#F5E4B8]'
+                            : 'border-white/[0.1] bg-[#14191B] text-[#C5CECA] hover:border-[#D4A853]/50 hover:text-white'
+                      }`}
+                    >
+                      <span>{preset.label}</span>
+                      <span className="font-mono-num text-[10px] opacity-75">
+                        {preset.amount}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {raisePresets.length > 0 && pauseButton && (
+              <span aria-hidden="true" className="hidden sm:inline-block h-4 w-px bg-white/[0.1]" />
+            )}
+            {pauseButton}
           </div>
         )}
       </div>
