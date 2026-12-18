@@ -2298,6 +2298,7 @@ async function startServer() {
                   other.roomId === targetRoomId &&
                   other.playerId === oldId
                 ) {
+                  other.handHistorySync = null;
                   evictReplacedSession(other, targetRoomId, {
                     openReadyState: WebSocket.OPEN,
                     closedReadyState: WebSocket.CLOSED,
@@ -2370,6 +2371,7 @@ async function startServer() {
                   other.roomId === targetRoomId &&
                   other.playerId === cleanId
                 ) {
+                  other.handHistorySync = null;
                   evictReplacedSession(other, targetRoomId, {
                     openReadyState: WebSocket.OPEN,
                     closedReadyState: WebSocket.CLOSED,
@@ -2883,6 +2885,13 @@ async function startServer() {
         if (msg.type === "remove_bot") {
           if (!isRoomHost) {
             sendJson(ws, { type: "error", message: "仅房主可移除陪练" });
+            return;
+          }
+          if (ctx.state.isPaused) {
+            sendJson(ws, {
+              type: "error",
+              message: "牌局已暂停，请先继续后再移除陪练",
+            });
             return;
           }
           if (typeof msg.botId !== "string") return;
