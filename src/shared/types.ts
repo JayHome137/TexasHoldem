@@ -539,8 +539,12 @@ export const WS_CLOSE_SESSION_REPLACED = 4001;
 export const SESSION_REPLACED_REASON =
   '已在其他标签页或设备进入该牌桌，当前页面已自动退出';
 
+export type HandHistorySyncPayload =
+  | { mode: 'unchanged' }
+  | { mode: 'patch'; records: HandReplayRecord[]; maxRecords: number };
+
 export type ServerWsMessage =
-  | { type: 'table_state'; state: ClientTableView }
+  | { type: 'table_state'; state: ClientTableView; handHistorySync?: HandHistorySyncPayload }
   | { type: 'leaderboard_update'; entries: LeaderboardEntry[] }
   | { type: 'rooms_update'; rooms: RoomSummary[] }
   | { type: 'room_deleted'; roomId: string; reason: string }

@@ -42,6 +42,7 @@ import {
   createTableState,
   DEFAULT_BIG_BLIND,
   DEFAULT_SMALL_BLIND,
+  MAX_HAND_HISTORY,
   STARTING_CHIPS,
   rebuyPlayerChips,
   rebindPlayerIdInTable,
@@ -50,6 +51,7 @@ import {
   resolveNextHandStarter,
   revealAllBotCardsInShowdown,
   revealPlayerCards,
+  sanitizeHandReplayRecord,
   sanitizeTableForPlayer,
   startNewHand,
   updateTableBlindSettings,
@@ -62,6 +64,11 @@ import {
   NUDGE_PHRASES,
   sanitizeChatText,
 } from "./src/shared/chatUtils";
+import {
+  clientSupportsHandHistorySync,
+  type HandHistorySyncCursor,
+  planHandHistorySync,
+} from "./src/shared/handHistorySync";
 import {
   applyHandToAchievementStats,
   mergeAchievementDates,
@@ -169,6 +176,7 @@ interface RoomContext {
   botChatInFlight: boolean;
   handRecordedForHandNumber: number;
   opponentProfiler: SessionOpponentProfiler;
+  instanceId: number;
 }
 
 interface ClientSession {
@@ -179,7 +187,26 @@ interface ClientSession {
   verifiedUid: string | null;
   lastChatAt: number;
   nudgeCooldowns: Map<string, number>;
+  supportsHandHistorySync: boolean;
+  handHistorySync: HandHistorySyncCursor | null;
 }
+
+let nextRoomInstanceId = 0;
+
+// Bound per-connection zlib memory while compressing large JSON frames (e.g. initial table_state).
+const WS_PER_MESSAGE_DEFLATE = {
+  zlibDeflateOptions: {
+    level: 3,
+  },
+  zlibInflateOptions: {
+    chunkSize: 10 * 1024,
+  },
+  clientNoContextTakeover: true,
+  serverNoContextTakeover: true,
+  serverMaxWindowBits: 12,
+  concurrencyLimit: 10,
+  threshold: 1024,
+} as const;
 
 const runtimeMetrics = {
   handsCompleted: 0,
@@ -313,6 +340,7 @@ function ensureDefaultClubRoom(): RoomContext {
       botChatInFlight: false,
       handRecordedForHandNumber: 0,
       opponentProfiler: new SessionOpponentProfiler(),
+      instanceId: ++nextRoomInstanceId,
     };
     rooms.set("CLUB01", ctx);
   }
@@ -418,6 +446,7 @@ function createCustomRoom(params: {
     botChatInFlight: false,
     handRecordedForHandNumber: 0,
     opponentProfiler: new SessionOpponentProfiler(),
+    instanceId: ++nextRoomInstanceId,
   };
   rooms.set(id, ctx);
   return { ok: true, ctx };
@@ -496,6 +525,7 @@ function deleteRoomById(roomId: string): { ok: boolean; error?: string } {
     if (session.roomId === id) {
       session.roomId = null;
       session.playerId = null;
+      session.handHistorySync = null;
       sendJson(session.ws, {
         type: "room_deleted",
         roomId: id,
@@ -1106,12 +1136,60 @@ function broadcastRoomState(ctx: RoomContext): void {
   }
 
   for (const session of sessions.values()) {
-    if (session.roomId === ctx.state.roomId && session.playerId) {
+    const playerId = session.playerId;
+    if (
+      session.roomId !== ctx.state.roomId ||
+      !playerId ||
+      session.ws.readyState !== WebSocket.OPEN
+    ) {
+      continue;
+    }
+
+    if (!session.supportsHandHistorySync) {
       sendJson(session.ws, {
         type: "table_state",
-        state: sanitizeTableForPlayer(ctx.state, session.playerId),
+        state: sanitizeTableForPlayer(ctx.state, playerId),
+      });
+      continue;
+    }
+
+    const plan = planHandHistorySync(
+      session.handHistorySync,
+      ctx.instanceId,
+      playerId,
+      ctx.state.handHistory,
+      MAX_HAND_HISTORY,
+    );
+
+    if (plan.kind === "full") {
+      sendJson(session.ws, {
+        type: "table_state",
+        state: sanitizeTableForPlayer(ctx.state, playerId),
+      });
+    } else if (plan.kind === "patch") {
+      sendJson(session.ws, {
+        type: "table_state",
+        state: sanitizeTableForPlayer(ctx.state, playerId, {
+          includeHandHistory: false,
+        }),
+        handHistorySync: {
+          mode: "patch",
+          records: plan.changedRecords.map((rec) =>
+            sanitizeHandReplayRecord(rec, playerId),
+          ),
+          maxRecords: plan.maxRecords,
+        },
+      });
+    } else {
+      sendJson(session.ws, {
+        type: "table_state",
+        state: sanitizeTableForPlayer(ctx.state, playerId, {
+          includeHandHistory: false,
+        }),
+        handHistorySync: { mode: "unchanged" },
       });
     }
+    session.handHistorySync = plan.nextCursor;
   }
 
   scheduleAllInStepIfNeeded(ctx);
@@ -1320,6 +1398,7 @@ function cleanupPlayerFromCurrentRoom(
 
   session.roomId = null;
   session.playerId = null;
+  session.handHistorySync = null;
 
   if (!ctx) return;
   const player = ctx.state.players.find((p) => p.id === playerId);
@@ -1978,6 +2057,7 @@ async function startServer() {
     server,
     path: "/ws",
     maxPayload: 64 * 1024,
+    perMessageDeflate: WS_PER_MESSAGE_DEFLATE,
     verifyClient: (info, done) => {
       if (!ALLOWED_CORS_ORIGINS) {
         done(true);
@@ -1992,7 +2072,7 @@ async function startServer() {
     },
   });
 
-  wss.on("connection", (ws) => {
+  wss.on("connection", (ws, req) => {
     const wsKey = `ws_${crypto.randomBytes(6).toString("hex")}`;
     const session: ClientSession = {
       ws,
@@ -2002,6 +2082,8 @@ async function startServer() {
       verifiedUid: null,
       lastChatAt: 0,
       nudgeCooldowns: new Map(),
+      supportsHandHistorySync: clientSupportsHandHistorySync(req.url),
+      handHistorySync: null,
     };
     sessions.set(ws, session);
 
@@ -2394,6 +2476,7 @@ async function startServer() {
 
           session.roomId = targetRoomId;
           session.playerId = cleanId;
+          session.handHistorySync = null;
           broadcastRoomState(ctx);
           sendJson(ws, {
             type: "chat_history",

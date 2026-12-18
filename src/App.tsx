@@ -22,6 +22,10 @@ import {
 import { sanitizeAvatar } from "./shared/avatarUtils";
 import { appendChatHistory, MAX_CHAT_HISTORY } from "./shared/chatUtils";
 import {
+  applyIncomingTableState,
+  withHandHistorySyncParam,
+} from "./shared/handHistorySync";
+import {
   SESSION_REPLACED_REASON,
   WS_CLOSE_SESSION_REPLACED,
   type BotChatStatus,
@@ -52,13 +56,13 @@ function getWsUrl(): string {
     try {
       const parsed = new URL(SERVER_BASE_URL);
       const protocol = parsed.protocol === "https:" ? "wss:" : "ws:";
-      return `${protocol}//${parsed.host}/ws`;
+      return withHandHistorySyncParam(`${protocol}//${parsed.host}/ws`);
     } catch {
       // Fall back to current origin if VITE_SERVER_URL is invalid
     }
   }
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/ws`;
+  return withHandHistorySyncParam(`${protocol}//${window.location.host}/ws`);
 }
 
 function getOrCreatePlayerId(): string {
@@ -421,7 +425,9 @@ export default function App() {
         } else if (msg.type === "leaderboard_update") {
           setLeaderboard(msg.entries);
         } else if (msg.type === "table_state") {
-          setTable(msg.state);
+          setTable((prev) =>
+            applyIncomingTableState(prev, msg.state, msg.handHistorySync),
+          );
           setScreen("playing");
           setErrorMsg(null);
         } else if (msg.type === "chat_history") {
