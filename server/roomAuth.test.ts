@@ -2,9 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   authorizeRoomDeletion,
+  evictReplacedSession,
   secretsMatch,
+  type EvictableSession,
   type RoomDeleteAuthSubject,
 } from "./roomAuth.ts";
+import {
+  SESSION_REPLACED_REASON,
+  WS_CLOSE_SESSION_REPLACED,
+} from "../src/shared/types.ts";
 
 function makeSubject(
   overrides: Partial<RoomDeleteAuthSubject> = {},
@@ -116,4 +122,70 @@ test("authorizeRoomDeletion protects empty custom room bound to creator credenti
     authorizeRoomDeletion(emptyBound, "creator-A", "creator-secret-A", true).ok,
     true,
   );
+});
+
+test("evictReplacedSession clears binding, sends removed_from_room, and closes with 4001", async () => {
+  const sent: string[] = [];
+  let closeArgs: [number | undefined, string | undefined] | null = null;
+  let terminated = false;
+
+  const session: EvictableSession = {
+    roomId: "CLUB01",
+    playerId: "player-1",
+    ws: {
+      readyState: 1,
+      send(data: string) {
+        sent.push(data);
+      },
+      close(code?: number, reason?: string) {
+        closeArgs = [code, reason];
+      },
+      terminate() {
+        terminated = true;
+      },
+    },
+  };
+
+  evictReplacedSession(session, "CLUB01", { fallbackTerminateMs: 25 });
+
+  assert.equal(session.roomId, null);
+  assert.equal(session.playerId, null);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(JSON.parse(sent[0]), {
+    type: "removed_from_room",
+    roomId: "CLUB01",
+    code: "session_replaced",
+    reason: SESSION_REPLACED_REASON,
+  });
+  assert.deepEqual(closeArgs, [WS_CLOSE_SESSION_REPLACED, "SESSION_REPLACED"]);
+  assert.equal(terminated, false);
+
+  // Fallback terminates socket if peer never completes close handshake
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(terminated, true);
+});
+
+test("evictReplacedSession falls back to terminate immediately if close throws", () => {
+  let terminated = false;
+  const session: EvictableSession = {
+    roomId: "ROOM77",
+    playerId: "player-9",
+    ws: {
+      readyState: 1,
+      send() {
+        throw new Error("socket broken");
+      },
+      close() {
+        throw new Error("cannot close");
+      },
+      terminate() {
+        terminated = true;
+      },
+    },
+  };
+
+  evictReplacedSession(session, "ROOM77", { fallbackTerminateMs: 0 });
+  assert.equal(session.roomId, null);
+  assert.equal(session.playerId, null);
+  assert.equal(terminated, true);
 });

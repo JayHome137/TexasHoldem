@@ -535,11 +535,21 @@ export type ClientWsMessage =
   | { type: 'send_chat'; text: string }
   | { type: 'ping' };
 
+export const WS_CLOSE_SESSION_REPLACED = 4001;
+export const SESSION_REPLACED_REASON =
+  '已在其他标签页或设备进入该牌桌，当前页面已自动退出';
+
 export type ServerWsMessage =
   | { type: 'table_state'; state: ClientTableView }
   | { type: 'leaderboard_update'; entries: LeaderboardEntry[] }
   | { type: 'rooms_update'; rooms: RoomSummary[] }
   | { type: 'room_deleted'; roomId: string; reason: string }
+  | {
+      type: 'removed_from_room';
+      roomId: string;
+      code: 'afk_timeout' | 'session_replaced';
+      reason: string;
+    }
   | { type: 'chat_history'; roomId: string; messages: ChatMessage[] }
   | { type: 'chat_message'; message: ChatMessage }
   | { type: 'bot_chat_status'; roomId: string; status: BotChatStatus }

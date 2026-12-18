@@ -1,4 +1,8 @@
 import crypto from "crypto";
+import {
+  SESSION_REPLACED_REASON,
+  WS_CLOSE_SESSION_REPLACED,
+} from "../src/shared/types";
 
 export interface RoomDeleteAuthSubject {
   isDefault: boolean;
@@ -82,4 +86,83 @@ export function authorizeRoomDeletion(
   }
 
   return { ok: true };
+}
+
+export interface EvictableSocket {
+  readyState: number;
+  send(data: string): void;
+  close(code?: number, data?: string): void;
+  terminate(): void;
+}
+
+export interface EvictableSession {
+  ws: EvictableSocket;
+  roomId: string | null;
+  playerId: string | null;
+}
+
+/**
+ * Gracefully evicts a superseded room session when the same player/account joins
+ * the same table from another tab or device.
+ *
+ * Clears the old session's room binding immediately, sends an explicit
+ * `removed_from_room` frame, and closes the socket with custom close code 4001
+ * so the superseded tab does not enter a reconnect-and-rejoin tug-of-war loop.
+ */
+export function evictReplacedSession(
+  session: EvictableSession,
+  roomId: string,
+  options?: {
+    openReadyState?: number;
+    closedReadyState?: number;
+    fallbackTerminateMs?: number;
+  },
+): void {
+  const openState = options?.openReadyState ?? 1;
+  const closedState = options?.closedReadyState ?? 3;
+  const fallbackMs = options?.fallbackTerminateMs ?? 1500;
+
+  session.roomId = null;
+  session.playerId = null;
+
+  if (session.ws.readyState === openState) {
+    try {
+      session.ws.send(
+        JSON.stringify({
+          type: "removed_from_room",
+          roomId,
+          code: "session_replaced",
+          reason: SESSION_REPLACED_REASON,
+        }),
+      );
+    } catch {
+      // Ignore send errors on broken sockets
+    }
+  }
+
+  try {
+    session.ws.close(WS_CLOSE_SESSION_REPLACED, "SESSION_REPLACED");
+  } catch {
+    try {
+      session.ws.terminate();
+    } catch {
+      // Ignore already-closed zombie socket
+    }
+    return;
+  }
+
+  if (fallbackMs > 0) {
+    const fallbackTimer = setTimeout(() => {
+      if (session.ws.readyState !== closedState) {
+        try {
+          session.ws.terminate();
+        } catch {
+          // Ignore already-closed zombie socket
+        }
+      }
+    }, fallbackMs);
+    if (typeof fallbackTimer.unref === "function") {
+      fallbackTimer.unref();
+    }
+  }
 }

@@ -21,16 +21,18 @@ import {
 } from "./shared/achievements";
 import { sanitizeAvatar } from "./shared/avatarUtils";
 import { appendChatHistory, MAX_CHAT_HISTORY } from "./shared/chatUtils";
-import type {
-  BotChatStatus,
-  ChatMessage,
-  ClientTableView,
-  ClientWsMessage,
-  LeaderboardEntry,
-  PlayerAction,
-  PlayerNudgeEvent,
-  RoomSummary,
-  ServerWsMessage,
+import {
+  SESSION_REPLACED_REASON,
+  WS_CLOSE_SESSION_REPLACED,
+  type BotChatStatus,
+  type ChatMessage,
+  type ClientTableView,
+  type ClientWsMessage,
+  type LeaderboardEntry,
+  type PlayerAction,
+  type PlayerNudgeEvent,
+  type RoomSummary,
+  type ServerWsMessage,
 } from "./shared/types";
 import type { BotChatConfigRequest } from "./components/TableChatPanel";
 import { type ChipActionKind, soundFx } from "./utils/soundFx";
@@ -274,6 +276,28 @@ export default function App() {
     let heartbeatTimer: number | null = null;
     let pongTimeoutTimer: number | null = null;
     let reconnectAttempt = 0;
+    let preserveEvictionNoticeOnReconnect = false;
+
+    const resetLocalRoomState = (nextErrorMsg?: string | null) => {
+      if (lobbyFadeTimerRef.current !== null) {
+        window.clearTimeout(lobbyFadeTimerRef.current);
+        lobbyFadeTimerRef.current = null;
+      }
+      setLobbyFadingOut(false);
+      joinedRoomRef.current = null;
+      setTable(null);
+      setChatMessages([]);
+      setBotChatStatus({
+        enabled: false,
+        configured: false,
+        source: "none",
+      });
+      setLastNudge(null);
+      setScreen("title");
+      if (nextErrorMsg !== undefined) {
+        setErrorMsg(nextErrorMsg);
+      }
+    };
 
     const clearPongTimeout = () => {
       if (pongTimeoutTimer !== null) {
@@ -348,7 +372,11 @@ export default function App() {
         }
         reconnectAttempt = 0;
         setWsStatus("connected");
-        setErrorMsg(null);
+        if (preserveEvictionNoticeOnReconnect) {
+          preserveEvictionNoticeOnReconnect = false;
+        } else {
+          setErrorMsg(null);
+        }
         clearHeartbeat();
         heartbeatTimer = window.setInterval(() => {
           sendHeartbeatPing(ws);
@@ -445,17 +473,15 @@ export default function App() {
             setUnlockedToast(sortedUnlocked);
           }
         } else if (msg.type === "room_deleted") {
-          joinedRoomRef.current = null;
-          setTable(null);
-          setChatMessages([]);
-          setBotChatStatus({
-            enabled: false,
-            configured: false,
-            source: "none",
-          });
-          setLastNudge(null);
-          setScreen("title");
-          setErrorMsg(msg.reason);
+          resetLocalRoomState(msg.reason);
+        } else if (msg.type === "removed_from_room") {
+          if (msg.roomId) {
+            setActiveRoomId(msg.roomId);
+          }
+          if (msg.code === "session_replaced") {
+            preserveEvictionNoticeOnReconnect = true;
+          }
+          resetLocalRoomState(msg.reason);
         } else if (msg.type === "error") {
           setErrorMsg(msg.message);
         }
@@ -466,10 +492,17 @@ export default function App() {
         teardownZombieSocket(ws, "WebSocket error");
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (wsRef.current !== ws) return;
         clearHeartbeat();
         wsRef.current = null;
+        if (event.code === WS_CLOSE_SESSION_REPLACED) {
+          preserveEvictionNoticeOnReconnect = true;
+          if (joinedRoomRef.current) {
+            setActiveRoomId(joinedRoomRef.current.roomId);
+            resetLocalRoomState(SESSION_REPLACED_REASON);
+          }
+        }
         scheduleReconnect();
       };
     };
