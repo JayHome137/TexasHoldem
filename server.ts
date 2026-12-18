@@ -38,6 +38,7 @@ import {
   advanceAllInRunoutStep,
   applyPlayerAction,
   AUTO_NEXT_HAND_DELAY_MS,
+  canPauseSoloBotTable,
   canStartHand,
   createTableState,
   DEFAULT_BIG_BLIND,
@@ -53,6 +54,7 @@ import {
   revealPlayerCards,
   sanitizeHandReplayRecord,
   sanitizeTableForPlayer,
+  setTablePaused,
   startNewHand,
   updateTableBlindSettings,
 } from "./src/shared/pokerEngine";
@@ -504,6 +506,18 @@ function clearRoomTimers(ctx: RoomContext): void {
   }
 }
 
+function syncPauseEligibility(ctx: RoomContext, reason?: string): void {
+  if (!ctx.state.isPaused) return;
+  if (canPauseSoloBotTable(ctx.state)) return;
+  const res = setTablePaused(ctx.state, false, Date.now(), { force: true });
+  if (res.changed && reason) {
+    ctx.state.actionLog.unshift(reason);
+    if (ctx.state.actionLog.length > 24) {
+      ctx.state.actionLog.length = 24;
+    }
+  }
+}
+
 function deleteRoomById(roomId: string): { ok: boolean; error?: string } {
   const id = normalizeRoomId(roomId);
   const ctx = rooms.get(id);
@@ -696,6 +710,7 @@ function scheduleBotChatReaction(
   ctx: RoomContext,
   trigger: BotChatTrigger,
 ): void {
+  if (ctx.state.isPaused) return;
   if (!ctx.botChatEnabled) return;
   const apiKey = getEffectiveDeepSeekKey(ctx);
   if (!apiKey) return;
@@ -728,6 +743,7 @@ function scheduleBotChatReaction(
 
   ctx.botChatTimer = setTimeout(() => {
     ctx.botChatTimer = null;
+    if (ctx.state.isPaused) return;
     const activeKey = getEffectiveDeepSeekKey(ctx);
     if (!ctx.botChatEnabled || !activeKey || ctx.botChatInFlight) return;
     if (!rooms.has(ctx.state.roomId)) return;
@@ -751,7 +767,7 @@ function scheduleBotChatReaction(
       timeoutMs: 9000,
     })
       .then((reply) => {
-        if (!rooms.has(ctx.state.roomId)) return;
+        if (!rooms.has(ctx.state.roomId) || ctx.state.isPaused) return;
         const sentAt = Date.now();
         ctx.lastBotChatAt = sentAt;
         ctx.lastBotChatSpeakerId = stillSeated.id;
@@ -1120,7 +1136,7 @@ function broadcastRoomState(ctx: RoomContext): void {
   recordShowdownIfNeeded(ctx);
 
   const { state } = ctx;
-  if (state.phase === "showdown") {
+  if (state.phase === "showdown" && !state.isPaused) {
     const hasFundedHuman = state.players.some(
       (p) => !p.isBot && p.connected && p.chips > 0,
     );
@@ -1192,6 +1208,11 @@ function broadcastRoomState(ctx: RoomContext): void {
     session.handHistorySync = plan.nextCursor;
   }
 
+  if (state.isPaused) {
+    clearRoomTimers(ctx);
+    return;
+  }
+
   scheduleAllInStepIfNeeded(ctx);
   scheduleAutoNextHandIfNeeded(ctx);
   scheduleBotTurnIfNeeded(ctx);
@@ -1204,6 +1225,7 @@ function scheduleAllInStepIfNeeded(ctx: RoomContext): void {
   }
   const { state } = ctx;
   if (
+    state.isPaused ||
     !state.allInRunout ||
     state.phase === "waiting" ||
     state.phase === "showdown"
@@ -1214,6 +1236,7 @@ function scheduleAllInStepIfNeeded(ctx: RoomContext): void {
   ctx.allInTimer = setTimeout(() => {
     ctx.allInTimer = null;
     if (
+      state.isPaused ||
       !state.allInRunout ||
       state.phase === "showdown" ||
       state.phase === "waiting"
@@ -1232,7 +1255,11 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
     ctx.autoNextTimer = null;
   }
   const { state } = ctx;
-  if (state.phase !== "showdown" || !state.autoNextHandEnabled) {
+  if (
+    state.isPaused ||
+    state.phase !== "showdown" ||
+    !state.autoNextHandEnabled
+  ) {
     return;
   }
   const hasHuman = state.players.some(
@@ -1254,7 +1281,12 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
   const delay = Math.max(400, state.nextHandAt - Date.now());
   ctx.autoNextTimer = setTimeout(() => {
     ctx.autoNextTimer = null;
-    if (state.phase !== "showdown" || !state.autoNextHandEnabled) return;
+    if (
+      state.isPaused ||
+      state.phase !== "showdown" ||
+      !state.autoNextHandEnabled
+    )
+      return;
     autoRebuyBustedBots(state);
     if (!canStartHand(state)) return;
     ctx.departedContributors = [];
@@ -1276,6 +1308,7 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
 
   const { state } = ctx;
   if (
+    state.isPaused ||
     state.phase === "waiting" ||
     state.phase === "showdown" ||
     state.allInRunout ||
@@ -1299,6 +1332,7 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
   ctx.botTimer = setTimeout(() => {
     ctx.botTimer = null;
     if (
+      state.isPaused ||
       state.handNumber !== scheduledHandNumber ||
       state.currentTurnPlayerId !== activePlayer.id
     ) {
@@ -1311,6 +1345,7 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
       elapsed: number,
     ) => {
       if (
+        state.isPaused ||
         state.handNumber !== scheduledHandNumber ||
         state.currentTurnPlayerId !== activePlayer.id
       ) {
@@ -1416,6 +1451,7 @@ function cleanupPlayerFromCurrentRoom(
       clearTimeout(ctx.botTimer);
       ctx.botTimer = null;
     }
+    syncPauseEligibility(ctx);
     broadcastRoomState(ctx);
     broadcastRoomsList();
     return;
@@ -1443,6 +1479,7 @@ function cleanupPlayerFromCurrentRoom(
         ctx.playerUids.delete(playerId);
         ctx.consecutiveTimeouts.delete(playerId);
         ctx.opponentProfiler.resetPlayer(playerId);
+        syncPauseEligibility(ctx);
         broadcastRoomState(ctx);
         broadcastRoomsList();
       }
@@ -2477,6 +2514,7 @@ async function startServer() {
           session.roomId = targetRoomId;
           session.playerId = cleanId;
           session.handHistorySync = null;
+          syncPauseEligibility(ctx, "有新玩家入座，已自动解除暂停");
           broadcastRoomState(ctx);
           sendJson(ws, {
             type: "chat_history",
@@ -2568,6 +2606,13 @@ async function startServer() {
           !ctx.state.hostId || ctx.state.hostId === session.playerId;
 
         if (msg.type === "start_hand") {
+          if (ctx.state.isPaused) {
+            sendJson(ws, {
+              type: "error",
+              message: "牌局已暂停，请先点击继续后再开局",
+            });
+            return;
+          }
           const previewDealer = resolveNextHandSeats(ctx.state).dealerSeatIndex;
           const starter = resolveNextHandStarter(ctx.state, previewDealer);
           if (
@@ -2609,6 +2654,13 @@ async function startServer() {
         }
 
         if (msg.type === "player_action") {
+          if (ctx.state.isPaused) {
+            sendJson(ws, {
+              type: "error",
+              message: "牌局已暂停，请先继续后再行动",
+            });
+            return;
+          }
           if (
             !msg.action ||
             typeof msg.action !== "object" ||
@@ -2723,12 +2775,58 @@ async function startServer() {
             const potentialCount = ctx.state.players.filter(
               (p) => p.chips > 0 || p.isBot,
             ).length;
-            ctx.state.nextHandAt =
-              ctx.state.autoNextHandEnabled && hasFundedHuman && potentialCount >= 2
-                ? Date.now() + AUTO_NEXT_HAND_DELAY_MS
-                : null;
+            if (ctx.state.isPaused) {
+              ctx.state.nextHandAt = null;
+              ctx.state.pausedNextHandRemainingMs =
+                ctx.state.autoNextHandEnabled &&
+                hasFundedHuman &&
+                potentialCount >= 2
+                  ? (ctx.state.pausedNextHandRemainingMs ??
+                    AUTO_NEXT_HAND_DELAY_MS)
+                  : null;
+            } else {
+              ctx.state.nextHandAt =
+                ctx.state.autoNextHandEnabled &&
+                hasFundedHuman &&
+                potentialCount >= 2
+                  ? Date.now() + AUTO_NEXT_HAND_DELAY_MS
+                  : null;
+            }
           }
           broadcastRoomState(ctx);
+          return;
+        }
+
+        if (msg.type === "toggle_pause") {
+          if (!canPauseSoloBotTable(ctx.state, session.playerId)) {
+            sendJson(ws, {
+              type: "error",
+              message: "仅在除你以外全部为陪练时可使用暂停功能",
+            });
+            return;
+          }
+          const targetPaused =
+            typeof msg.paused === "boolean" ? msg.paused : !ctx.state.isPaused;
+          const res = setTablePaused(ctx.state, targetPaused, Date.now());
+          if (!res.ok) {
+            sendJson(ws, {
+              type: "error",
+              message: res.error ?? "当前无法切换暂停状态",
+            });
+            return;
+          }
+          if (res.changed) {
+            if (ctx.state.isPaused) {
+              clearRoomTimers(ctx);
+              ctx.state.actionLog.unshift("已暂停牌局 · 全局读秒与行动已冻结");
+            } else {
+              ctx.state.actionLog.unshift("已恢复牌局 · 继续进行");
+            }
+            if (ctx.state.actionLog.length > 24) {
+              ctx.state.actionLog.length = 24;
+            }
+            broadcastRoomState(ctx);
+          }
           return;
         }
 
@@ -2795,6 +2893,7 @@ async function startServer() {
           removePlayerFromTable(ctx.state, target.id);
           ctx.botStats.delete(target.id);
           ctx.opponentProfiler.resetPlayer(target.id);
+          syncPauseEligibility(ctx, "陪练已清空，已自动解除暂停");
           broadcastRoomState(ctx);
           broadcastRoomsList();
           return;
@@ -2962,6 +3061,7 @@ async function startServer() {
     const now = Date.now();
     for (const ctx of rooms.values()) {
       const { state } = ctx;
+      if (state.isPaused) continue;
       if (
         state.phase !== "waiting" &&
         state.phase !== "showdown" &&

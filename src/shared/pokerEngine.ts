@@ -106,6 +106,9 @@ export function createTableState(
     allInRunout: false,
     nextHandAt: null,
     autoNextHandEnabled: true,
+    isPaused: false,
+    pausedTurnRemainingMs: null,
+    pausedNextHandRemainingMs: null,
     pot: 0,
     deadContributions: [],
     currentBet: 0,
@@ -687,12 +690,98 @@ export function canStartHand(state: TableState): boolean {
   return eligible.length >= 2;
 }
 
+export function canPauseSoloBotTable(
+  state: Pick<TableState, 'players'> | Pick<ClientTableView, 'players'>,
+  actorId?: string
+): boolean {
+  const humans = state.players.filter((p) => !p.isBot);
+  const bots = state.players.filter((p) => p.isBot);
+  if (humans.length !== 1 || bots.length < 1) {
+    return false;
+  }
+  if (actorId && humans[0].id !== actorId) {
+    return false;
+  }
+  return true;
+}
+
+export function setTablePaused(
+  state: TableState,
+  paused: boolean,
+  now: number = Date.now(),
+  options?: { force?: boolean }
+): { ok: boolean; changed: boolean; error?: string } {
+  if (paused) {
+    if (!options?.force && !canPauseSoloBotTable(state)) {
+      return {
+        ok: false,
+        changed: false,
+        error: '仅在除你以外全部为陪练时可使用暂停功能',
+      };
+    }
+    if (state.isPaused) {
+      return { ok: true, changed: false };
+    }
+    if (
+      state.phase !== 'waiting' &&
+      state.phase !== 'showdown' &&
+      !state.allInRunout &&
+      state.currentTurnPlayerId &&
+      state.turnDeadline !== null
+    ) {
+      state.pausedTurnRemainingMs = Math.max(1000, state.turnDeadline - now);
+      state.turnDeadline = null;
+    } else {
+      state.pausedTurnRemainingMs = null;
+    }
+
+    if (state.phase === 'showdown' && state.autoNextHandEnabled && state.nextHandAt !== null) {
+      state.pausedNextHandRemainingMs = Math.max(500, state.nextHandAt - now);
+      state.nextHandAt = null;
+    } else {
+      state.pausedNextHandRemainingMs = null;
+    }
+
+    state.isPaused = true;
+    return { ok: true, changed: true };
+  }
+
+  if (!state.isPaused) {
+    return { ok: true, changed: false };
+  }
+
+  state.isPaused = false;
+  if (
+    state.phase !== 'waiting' &&
+    state.phase !== 'showdown' &&
+    !state.allInRunout &&
+    state.currentTurnPlayerId
+  ) {
+    if (state.pausedTurnRemainingMs !== null) {
+      state.turnDeadline = now + Math.max(1000, state.pausedTurnRemainingMs);
+    } else if (state.turnTimeoutSec > 0 && state.turnDeadline === null) {
+      state.turnDeadline = computeTurnDeadline(state, now);
+    }
+  }
+  state.pausedTurnRemainingMs = null;
+
+  if (state.phase === 'showdown' && state.autoNextHandEnabled && state.pausedNextHandRemainingMs !== null) {
+    state.nextHandAt = now + Math.max(500, state.pausedNextHandRemainingMs);
+  }
+  state.pausedNextHandRemainingMs = null;
+
+  return { ok: true, changed: true };
+}
+
 export function startNewHand(
   state: TableState,
   rng: () => number = Math.random,
   now: number = Date.now(),
   options: EngineOptions = {}
 ): { ok: boolean; error?: string } {
+  if (state.isPaused) {
+    return { ok: false, error: '牌局已暂停，请先继续牌局' };
+  }
   const eligible = getSortedPlayers(state).filter((p) => p.chips > 0);
   if (eligible.length < 2) {
     return { ok: false, error: '至少需要 2 名有筹码的玩家才能开始牌局' };
@@ -708,6 +797,8 @@ export function startNewHand(
   state.phase = 'preflop';
   state.allInRunout = false;
   state.nextHandAt = null;
+  state.pausedTurnRemainingMs = null;
+  state.pausedNextHandRemainingMs = null;
   state.pot = 0;
   state.deadContributions = [];
   state.currentBet = 0;
@@ -885,6 +976,9 @@ export function applyPlayerAction(
   now: number = Date.now(),
   options: EngineOptions = {}
 ): { ok: boolean; error?: string; handFinished?: boolean } {
+  if (state.isPaused) {
+    return { ok: false, error: '牌局已暂停，请先继续牌局' };
+  }
   const available = getAvailableActions(state, playerId);
   if (!available) {
     return { ok: false, error: '当前不是你的行动回合' };
@@ -1200,6 +1294,9 @@ export function advanceAllInRunoutStep(
   state: TableState,
   now: number = Date.now()
 ): { ok: boolean; street?: StreetPhase; finished: boolean } {
+  if (state.isPaused) {
+    return { ok: false, finished: false };
+  }
   if (!state.allInRunout || state.phase === 'waiting' || state.phase === 'showdown') {
     return { ok: false, finished: state.phase === 'showdown' };
   }
@@ -1775,6 +1872,9 @@ export function sanitizeTableForPlayer(
     allInRunout: state.allInRunout,
     nextHandAt: state.nextHandAt,
     autoNextHandEnabled: state.autoNextHandEnabled,
+    isPaused: Boolean(state.isPaused),
+    pausedTurnRemainingMs: state.pausedTurnRemainingMs ?? null,
+    pausedNextHandRemainingMs: state.pausedNextHandRemainingMs ?? null,
     canRevealMyCards,
     pot: state.pot,
     sidePots: computeSidePots(state),

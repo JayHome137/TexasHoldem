@@ -1277,6 +1277,9 @@ export default function App() {
             onToggleAutoNext={(enabled) =>
               sendWs({ type: "toggle_auto_next", enabled })
             }
+            onTogglePause={(paused) =>
+              sendWs({ type: "toggle_pause", paused })
+            }
             onNudgePlayer={(targetPlayerId) =>
               sendWs({ type: "nudge_player", targetPlayerId })
             }

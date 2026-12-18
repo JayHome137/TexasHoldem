@@ -343,6 +343,9 @@ export interface TableState {
   allInRunout: boolean;
   nextHandAt: number | null;
   autoNextHandEnabled: boolean;
+  isPaused: boolean;
+  pausedTurnRemainingMs: number | null;
+  pausedNextHandRemainingMs: number | null;
   pot: number;
   deadContributions?: number[];
   currentBet: number;
@@ -410,6 +413,9 @@ export interface ClientTableView {
   allInRunout: boolean;
   nextHandAt: number | null;
   autoNextHandEnabled: boolean;
+  isPaused: boolean;
+  pausedTurnRemainingMs: number | null;
+  pausedNextHandRemainingMs: number | null;
   canRevealMyCards: boolean;
   pot: number;
   sidePots?: SidePotInfo[];
@@ -521,6 +527,7 @@ export type ClientWsMessage =
   | { type: 'reveal_cards' }
   | { type: 'nudge_player'; targetPlayerId: string }
   | { type: 'toggle_auto_next'; enabled: boolean }
+  | { type: 'toggle_pause'; paused?: boolean }
   | { type: 'toggle_bot_auto_reveal'; enabled: boolean }
   | { type: 'add_bot' }
   | { type: 'fill_bots'; targetCount?: number }

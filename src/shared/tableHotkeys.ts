@@ -14,15 +14,18 @@ export interface TableHotkeyContext {
   canStartHand: boolean;
   isReconnecting: boolean;
   hasActiveTurnActions: boolean;
+  canTogglePause?: boolean;
+  isPaused?: boolean;
 }
 
-export type TableHotkeyResult = 'toggle_chat' | 'start_next_hand' | null;
+export type TableHotkeyResult = 'toggle_chat' | 'start_next_hand' | 'toggle_pause' | null;
 
 /**
  * Resolves table-level keyboard shortcuts safely without colliding with
  * text inputs, modifier combos, open modals, or focused interactive controls.
  *
  * - `T`: toggle table chat (when no modal is open)
+ * - `P`: toggle pause/resume in solo-vs-bots rooms (when chat & modals are closed)
  * - `N` / `Enter` / `Space`: start next hand when the table is in waiting/showdown
  *   and ready to deal (Issue #6)
  */
@@ -40,10 +43,15 @@ export function resolveTableHotkeyAction(
     return 'toggle_chat';
   }
 
+  if (!ctx.chatOpen && !ctx.isReconnecting && ctx.canTogglePause && lowerKey === 'p') {
+    return 'toggle_pause';
+  }
+
   if (
     !ctx.chatOpen &&
     ctx.canStartHand &&
     !ctx.isReconnecting &&
+    !ctx.isPaused &&
     !ctx.hasActiveTurnActions
   ) {
     if (lowerKey === 'n') {

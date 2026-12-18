@@ -4,6 +4,7 @@ import {
   addPlayerToTable,
   advanceAllInRunoutStep,
   applyPlayerAction,
+  canPauseSoloBotTable,
   createTableState,
   DEFAULT_TURN_TIMEOUT_SEC,
   getAvailableActions,
@@ -15,6 +16,7 @@ import {
   revealPlayerCards,
   sanitizeTableForPlayer,
   sanitizeTurnTimeoutSec,
+  setTablePaused,
   startNewHand,
   updateTableBlindSettings,
 } from './pokerEngine';
@@ -747,6 +749,73 @@ test('botAutoReveal automatically reveals bot hole cards at hand end without lea
     assert.equal(revealedBot.handEvaluation, null, 'Folded revealed bot should not show postflop hand evaluation');
   }
   assert.equal(afterToggleView.analytics.handHistory[0].players.find((p) => p.id === 'b1')?.revealed, true);
+});
+
+test('solo-vs-bots pause eligibility, deadline freeze/resume, and action lock', () => {
+  const table = createTableState('ROOM_PAUSE', 10, 20, 2000, 30);
+
+  // Empty room or solo human without bots -> cannot pause
+  assert.equal(canPauseSoloBotTable(table), false);
+  addPlayerToTable(table, { id: 'h1', name: 'Hero', chips: 2000, isBot: false });
+  assert.equal(canPauseSoloBotTable(table, 'h1'), false);
+  assert.equal(setTablePaused(table, true, 1000).ok, false);
+
+  // Add one bot -> now eligible for the lone human only
+  addPlayerToTable(table, { id: 'b1', name: '陈默', chips: 2000, isBot: true });
+  assert.equal(canPauseSoloBotTable(table, 'h1'), true);
+  assert.equal(canPauseSoloBotTable(table, 'b1'), false);
+
+  // Start hand at t=1000 (turnDeadline = 31000)
+  const started = startNewHand(table, () => 0.35, 1000);
+  assert.equal(started.ok, true);
+  assert.equal(table.turnDeadline, 31_000);
+  const currentActorId = table.currentTurnPlayerId!;
+
+  // Pause at t=12500 -> remaining 18500ms snapshotted, turnDeadline cleared
+  const paused = setTablePaused(table, true, 12_500);
+  assert.equal(paused.ok, true);
+  assert.equal(paused.changed, true);
+  assert.equal(table.isPaused, true);
+  assert.equal(table.turnDeadline, null);
+  assert.equal(table.pausedTurnRemainingMs, 18_500);
+
+  // Client view carries frozen state while preserving available actions layout
+  const pausedView = sanitizeTableForPlayer(table, 'h1');
+  assert.equal(pausedView.isPaused, true);
+  assert.equal(pausedView.pausedTurnRemainingMs, 18_500);
+
+  // Actions and new hands are blocked while paused
+  const blockedAction = applyPlayerAction(table, currentActorId, { type: 'fold' }, 13_000);
+  assert.equal(blockedAction.ok, false);
+
+  // Resume at t=60000 -> deadline restored to 60000 + 18500 = 78500
+  const resumed = setTablePaused(table, false, 60_000);
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.changed, true);
+  assert.equal(table.isPaused, false);
+  assert.equal(table.pausedTurnRemainingMs, null);
+  assert.equal(table.turnDeadline, 78_500);
+
+  // Actions succeed again after resume; showdown auto-next countdown also freezes/resumes cleanly
+  const foldRes = applyPlayerAction(table, currentActorId, { type: 'fold' }, 61_000);
+  assert.equal(foldRes.ok, true);
+  assert.equal(table.phase, 'showdown');
+
+  table.nextHandAt = 69_000;
+  const pausedShowdown = setTablePaused(table, true, 64_000);
+  assert.equal(pausedShowdown.ok, true);
+  assert.equal(table.nextHandAt, null);
+  assert.equal(table.pausedNextHandRemainingMs, 5_000);
+  assert.equal(startNewHand(table, () => 0.35, 65_000).ok, false);
+
+  setTablePaused(table, false, 90_000);
+  assert.equal(table.nextHandAt, 95_000);
+  assert.equal(table.pausedNextHandRemainingMs, null);
+
+  // Adding a second human immediately revokes pause eligibility
+  addPlayerToTable(table, { id: 'h2', name: 'Friend', chips: 2000, isBot: false });
+  assert.equal(canPauseSoloBotTable(table, 'h1'), false);
+  assert.equal(setTablePaused(table, true, 91_000).ok, false);
 });
 
 

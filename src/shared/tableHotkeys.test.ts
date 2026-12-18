@@ -70,4 +70,30 @@ test('resolveTableHotkeyAction guards modals, chat, text inputs, active turns, a
     resolveTableHotkeyAction({ key: 't' }, { ...readyCtx, modalBlocked: true }),
     null
   );
+
+  // Pause toggle P works only in eligible solo-vs-bots rooms and suppresses next-hand hotkeys while paused
+  assert.equal(
+    resolveTableHotkeyAction({ key: 'p' }, { ...readyCtx, canTogglePause: false }),
+    null
+  );
+  assert.equal(
+    resolveTableHotkeyAction({ key: 'p' }, { ...readyCtx, canTogglePause: true }),
+    'toggle_pause'
+  );
+  assert.equal(
+    resolveTableHotkeyAction({ key: 'P' }, { ...readyCtx, canTogglePause: true, hasActiveTurnActions: true }),
+    'toggle_pause'
+  );
+  assert.equal(
+    resolveTableHotkeyAction({ key: 'p' }, { ...readyCtx, canTogglePause: true, chatOpen: true }),
+    null
+  );
+  assert.equal(
+    resolveTableHotkeyAction({ key: 'n' }, { ...readyCtx, isPaused: true }),
+    null
+  );
+  assert.equal(
+    resolveTableHotkeyAction({ key: 'Enter' }, { ...readyCtx, isPaused: true }),
+    null
+  );
 });
