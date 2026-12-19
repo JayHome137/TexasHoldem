@@ -142,6 +142,7 @@ export function buildSessionReviewSummary(
     let handOptimals = 0;
 
     for (const d of decisions) {
+      if (d.verdict === 'unpriced') continue;
       totalDecisions += 1;
       if (d.verdict === 'optimal') {
         optimalDecisions += 1;
@@ -390,7 +391,7 @@ export function buildSessionReviewSummary(
     );
   } else if (mistakeDecisions > 0) {
     sessionLeaks.push(
-      `本场出现 ${mistakeDecisions} 次关键失误${inaccuracyDecisions > 0 ? `与 ${inaccuracyDecisions} 次轻微偏差` : ''}，多集中在边际牌防守与底池赔率评估。`
+      `本场出现 ${mistakeDecisions} 次关键失误${inaccuracyDecisions > 0 ? `与 ${inaccuracyDecisions} 次轻微偏差` : ''}，可按街道逐手查看当时的行动和依据。`
     );
   }
 

@@ -72,7 +72,8 @@ export interface BayesianPosteriorMetrics {
 export interface OpponentExploitRead {
   playerId: string;
   handsObserved: number;
-  confidence: number; // 0..1 Bayesian confidence weight
+  confidence: number; // Weight for the evidence behind this particular read
+  metricConfidence: Record<keyof typeof GTO_PRIORS, number>;
   rnrSafetyLambda: number; // 0.70..0.95 Restricted Nash Response safety factor
   archetype: OpponentExploitArchetype;
   label: string;
@@ -150,6 +151,20 @@ const GTO_PRIORS = {
   wsd: { mean: 0.52, kappa: 8 },
   turnBarrel: { mean: 0.54, kappa: 6 },
 } as const;
+
+// Data weight in each Beta posterior. A hand is not an opportunity to
+// fold to a 3-bet unless the player actually faced one.
+function metricWeights(s?: SessionOpponentStats): OpponentExploitRead['metricConfidence'] {
+  const weight = (key: keyof typeof GTO_PRIORS, n = 0) => n / (n + GTO_PRIORS[key].kappa);
+  return {
+    vpip: weight('vpip', s?.handsObserved), pfr: weight('pfr', s?.handsObserved),
+    limp: weight('limp', s?.handsObserved), threeBet: weight('threeBet', s?.threeBetOpps),
+    foldTo3Bet: weight('foldTo3Bet', s?.foldTo3BetOpps),
+    cbet: weight('cbet', s?.cbetOpps), foldToCbet: weight('foldToCbet', s?.foldToCbetOpps),
+    foldToBet: weight('foldToBet', s?.foldToBetOpps), turnBarrel: weight('turnBarrel', s?.turnBarrelOpps),
+    wtsd: weight('wtsd', s?.sawFlopHands), wsd: weight('wsd', s?.showdownHands),
+  };
+}
 
 interface PriorWarmStart {
   vpipMean: number;
@@ -337,6 +352,7 @@ export class SessionOpponentProfiler {
       }
 
       if (action.type === 'raise') {
+        if (facingBet && streetRaises >= 1) stats.foldToBetOpps++;
         scratch.vpipIds.add(playerId);
         scratch.pfrIds.add(playerId);
         scratch.preflopAggressorId = playerId;
@@ -416,6 +432,7 @@ export class SessionOpponentProfiler {
     }
 
     if (action.type === 'raise') {
+      if (facingBet) stats.foldToBetOpps++;
       stats.postflopBetsRaises += 1;
       const desiredTotal = action.amount ?? stateBefore.currentBet + stateBefore.minRaise;
       const added = Math.max(0, desiredTotal - player.currentBet);
@@ -520,6 +537,7 @@ export class SessionOpponentProfiler {
         playerId,
         handsObserved: s?.handsObserved ?? 0,
         confidence: 0,
+        metricConfidence: metricWeights(s),
         rnrSafetyLambda: 0.7,
         archetype: 'unknown',
         label: '样本不足',
@@ -541,8 +559,7 @@ export class SessionOpponentProfiler {
     }
 
     const hands = s.handsObserved;
-    // Smooth Bayesian confidence ramp: ~0.5 by 5 hands, ~0.85 by 12 hands, 1.0 by 18+ hands
-    const confidence = clamp((hands - 1) / 8, 0.14, 1);
+    const metricConfidence = metricWeights(s);
     // Restricted Nash Response safety factor λ: stricter on tiny samples, relaxes with evidence
     const rnrSafetyLambda = Number(clamp(0.72 + (hands / (hands + 14)) * 0.23, 0.72, 0.95).toFixed(2));
 
@@ -605,9 +622,10 @@ export class SessionOpponentProfiler {
     let label = '均衡对手';
 
     if (
+      hands >= 5 && s.postflopBetsRaises >= 4 && (
       (vpipRate >= 0.46 && aggressionFactor >= 2.5 && pfrRate >= 0.3) ||
       (s.showdownBluffsCaught >= 1 && aggressionFactor >= 2.3) ||
-      (s.overbets >= 2 && aggressionFactor >= 2.8)
+      (s.overbets >= 2 && aggressionFactor >= 2.8))
     ) {
       archetype = 'maniac_bluffer';
       label = '高频诈唬/疯狂施压';
@@ -622,7 +640,7 @@ export class SessionOpponentProfiler {
       (hands >= 4 && vpipRate <= 0.2 && foldToBetRate >= 0.5)
     ) {
       archetype = 'overfolder_nit';
-      label = '过度弃牌/紧缩岩石';
+      label = '弃牌较多/紧缩';
     } else if (s.cbetOpps >= 3 && cbetRate >= 0.78) {
       archetype = 'cbet_spammer';
       label = '高频持续下注';
@@ -634,19 +652,28 @@ export class SessionOpponentProfiler {
       label = '高频平跟被动型';
     }
 
+    const confidence = archetype === 'cbet_spammer' ? metricConfidence.cbet
+      : archetype === 'fit_or_fold' ? metricConfidence.foldToCbet
+      : archetype === 'overfolder_nit' || archetype === 'calling_station'
+        ? Math.min(metricConfidence.vpip, metricConfidence.foldToBet)
+      : archetype === 'maniac_bluffer'
+        ? Math.min(metricConfidence.pfr, metricConfidence.wtsd)
+      : metricConfidence.vpip;
+
     const leakTags: string[] = [];
-    if (posterior.foldToBetPosterior >= 0.52) leakTags.push('过度弃牌 (>MDF)');
+    if (posterior.foldToBetPosterior >= 0.52 && s.foldToBetOpps >= 12) leakTags.push('面对下注弃牌较多');
     if (posterior.foldToBetPosterior <= 0.32) leakTags.push('低弃牌粘滞跟注');
     if (posterior.limpPosterior >= 0.18) leakTags.push('高频平跟范围封顶');
     if (posterior.cbetPosterior >= 0.72) leakTags.push('翻牌过度持续下注');
     if (posterior.foldTo3BetPosterior >= 0.65 && s.foldTo3BetOpps >= 2) leakTags.push('面对 3-Bet 过度弃牌');
-    if (s.showdownBluffsCaught >= 1 || aggressionFactor >= 2.8) leakTags.push('高频诈唬倾向');
+    if (archetype === 'maniac_bluffer') leakTags.push('高频诈唬倾向');
     if (posterior.wtsdPosterior >= 0.38 && s.sawFlopHands >= 3) leakTags.push('高摊牌率');
 
     return {
       playerId,
       handsObserved: hands,
       confidence,
+      metricConfidence,
       rnrSafetyLambda,
       archetype,
       label,
@@ -679,7 +706,9 @@ export class SessionOpponentProfiler {
     }
 
     const w = read.confidence;
-    const rnrWeight = clamp(w * read.rnrSafetyLambda, 0.1, 0.95);
+    const rnrWeight = clamp(w * read.rnrSafetyLambda, 0, 0.95);
+    const evidence = (key: keyof typeof GTO_PRIORS) =>
+      Math.min(rnrWeight, read.metricConfidence[key] * read.rnrSafetyLambda);
     let preflopOpenDelta = 0;
     let isoLimpBonus = 0;
     let threeBetBluffDelta = 0;
@@ -751,10 +780,10 @@ export class SessionOpponentProfiler {
       case 'balanced':
       default:
         // Fine-grained continuous Bayesian adjustments even for balanced opponents
-        if (read.posterior.limpPosterior >= 0.14) isoLimpBonus = 0.1 * rnrWeight;
+        if (read.posterior.limpPosterior >= 0.14) isoLimpBonus = 0.1 * evidence('limp');
         if (read.posterior.foldTo3BetPosterior >= 0.62) threeBetBluffDelta = 0.08 * rnrWeight;
-        if (read.posterior.foldToBetPosterior >= 0.5) bluffFreqMult = 1 + 0.22 * rnrWeight;
-        if (read.posterior.foldToBetPosterior <= 0.33) bluffFreqMult = clamp(1 - 0.24 * rnrWeight, 0.72, 1);
+        if (read.posterior.foldToBetPosterior >= 0.5) bluffFreqMult = 1 + 0.22 * evidence('foldToBet');
+        if (read.posterior.foldToBetPosterior <= 0.33) bluffFreqMult = clamp(1 - 0.24 * evidence('foldToBet'), 0.72, 1);
         break;
     }
 
@@ -764,7 +793,7 @@ export class SessionOpponentProfiler {
       targetArchetype: read.archetype,
       preflopOpenDelta: Number(preflopOpenDelta.toFixed(3)),
       isoLimpBonus: Number(isoLimpBonus.toFixed(3)),
-      threeBetBluffDelta: Number(threeBetBluffDelta.toFixed(3)),
+      threeBetBluffDelta: Number((rnrWeight > 0 ? threeBetBluffDelta * evidence('foldTo3Bet') / rnrWeight : 0).toFixed(3)),
       bluffFreqMult: Number(bluffFreqMult.toFixed(3)),
       valueThresholdDelta: Number(valueThresholdDelta.toFixed(3)),
       valueSizeMult: Number(valueSizeMult.toFixed(3)),

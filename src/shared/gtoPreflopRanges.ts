@@ -166,9 +166,9 @@ const RFI_RANGES: Record<GtoPosition, Map<string, number>> = {
   CO: parseRangeSpec(
     'AA-22,AKs-A2s,KQs-K6s,K5s:0.65,QJs-Q8s,JTs-J8s,T9s-T8s,98s-97s,87s-86s,76s-75s,65s,54s,AKo-A9o,A8o:0.45,KQo-KTo,QJo-QTo,JTo'
   ),
-  // ~45% BTN opening range
+  // Multiway table BTN. Keep the weakest suited gaps out of the default open.
   BTN: parseRangeSpec(
-    'AA-22,AKs-A2s,KQs-K2s,QJs-Q4s,Q3s:0.5,JTs-J6s,T9s-T6s,98s-96s,87s-85s,76s-75s,65s-64s,54s-53s,43s:0.65,AKo-A5o,A4o-A2o:0.6,KQo-K8o,K7o:0.4,QJo-Q9o,JTo-J9o,T9o,98o:0.55'
+    'AA-22,AKs-A2s,KQs-K2s,QJs-Q4s,Q3s:0.5,JTs-J6s,T9s-T7s,T6s:0.3,98s-97s,96s:0.35,87s-86s,76s,75s:0.5,65s,54s,AKo-A5o,A4o-A2o:0.6,KQo-K8o,K7o:0.4,QJo-Q9o,JTo-J9o,T9o,98o:0.55'
   ),
   // ~42% SB open / steal range
   SB: parseRangeSpec(
@@ -189,9 +189,11 @@ const HU_BTN_RFI = parseRangeSpec(
 const VS_RFI_3BET_IP = parseRangeSpec(
   'AA-JJ,TT:0.55,AKs-AJs,ATs:0.45,A5s-A4s:0.75,KQs,KJs:0.55,KTs:0.35,QJs:0.5,JTs:0.4,T9s:0.3,76s:0.35,65s:0.35,AKo-AQo,AJo:0.35,KQo:0.45'
 );
+// Flat sparingly with players behind who can squeeze. BB closes action separately.
 const VS_RFI_CALL_IP = parseRangeSpec(
-  'JJ:0.2,TT-44,33-22:0.55,AQs:0.25,AJs-A8s,A7s-A2s:0.45,KQs:0.35,KJs-K9s,QJs-Q9s,JTs-J9s,T9s-T8s,98s,87s,76s,65s,54s:0.6,AQo:0.4,AJo-ATo,KQo:0.55,KJo:0.65,QJo:0.5'
+  'TT-88:0.2,77-66:0.1,ATs:0.1,KJs:0.12,QJs:0.2,JTs:0.2,T9s:0.15,98s:0.1'
 );
+const COLD_4BET = parseRangeSpec('AA-KK,QQ:0.7,AKs:0.85,AKo:0.45,A5s:0.08');
 
 // BB Defense vs Open Raise (wide call + polarized 3-bet because BB closes action with pot odds)
 const BB_VS_RFI_3BET = parseRangeSpec(
@@ -201,12 +203,17 @@ const BB_VS_RFI_CALL = parseRangeSpec(
   'TT:0.25,99-22,AJs:0.25,ATs-A2s,KQs:0.25,KJs-K2s,QJs-Q4s,JTs-J6s,T9s-T6s,98s-96s,87s-85s,76s-75s,65s-64s,54s-53s,43s,AQo:0.3,AJo-A7o,A6o-A2o:0.5,KQo-K9o,K8o:0.45,QJo-Q9o,JTo-J9o,T9o,98o:0.6'
 );
 
+// Additional BB calls against a wide heads-up button. Fade these as the price rises.
+const HU_BB_SMALL_OPEN = parseRangeSpec(
+  'A6o-A2o,K8o-K5o,Q8o-Q7o,J8o-J7o,T8o-T7o,98o-97o,87o,76o,65o:0.5,Q3s-Q2s,J5s-J3s,T5s-T4s,95s,84s,74s,63s,52s'
+);
+
 // SB vs Open Raise (3-bet or fold heavy, tight cold-call to avoid squeeze)
 const SB_VS_RFI_3BET = parseRangeSpec(
   'AA-99,88:0.45,AKs-ATs,A5s-A4s:0.7,KQs-KTs,QJs-QTs,JTs,T9s:0.55,98s:0.45,76s:0.35,AKo-AJo,KQo:0.75'
 );
 const SB_VS_RFI_CALL = parseRangeSpec(
-  '88-55:0.5,AJs:0.2,ATs:0.3,KJs:0.3,QJs:0.3,JTs:0.3,T9s:0.3,98s:0.3,AQo:0.25,KQo:0.2'
+  '88-77:0.1,T9s:0.08,98s:0.08'
 );
 
 // --- vs 3-Bet (Facing 2 Raises): 4-Bet & Call ranges ---
@@ -222,6 +229,8 @@ const VS_4BET_JAM = parseRangeSpec('AA-KK,QQ:0.85,JJ:0.35,AKs:0.9,AKo:0.55');
 const VS_4BET_CALL = parseRangeSpec('QQ:0.15,JJ:0.55,TT:0.55,99:0.25,AKs:0.1,AQs:0.55,AKo:0.35,KQs:0.25');
 
 // --- Short-Stack Nash Push Tiers ---
+// Position filters marginal hands. Scaling the entire range also folds AA.
+const SHORT_OPEN_CORE = parseRangeSpec('AA-77,AKs-ATs,KQs,AKo-AQo');
 const NASH_PUSH_15BB = parseRangeSpec(
   'AA-22,AKs-A2s,KQs-K5s,QJs-Q8s,JTs-J8s,T9s-T8s,98s,87s,76s,65s,AKo-A5o,KQo-K9o,QJo-QTo,JTo'
 );
@@ -236,7 +245,11 @@ const NASH_CALL_SHOVE_12BB = parseRangeSpec(
  * Looks up GTO preflop mixed-strategy frequencies (raise / call / fold) for any canonical
  * 169-hand key ('AA', 'AKs', '72o', etc.).
  */
-export function getGtoPreflopMixForKey(params: {
+interface PreflopSpot {
+  coldFacingThreeBet?: boolean;
+  potOddsPct?: number;
+  activeOpponents?: number;
+  canRaise?: boolean;
   handKey: string;
   position: GtoPosition;
   facingRaises: number; // 0 = unopened (RFI), 1 = facing open, 2 = facing 3-bet, 3+ = facing 4-bet/jam
@@ -244,23 +257,53 @@ export function getGtoPreflopMixForKey(params: {
   effectiveStackBB: number;
   isHeadsUp: boolean;
   canCheck: boolean;
-}): PreflopActionMix {
+}
+
+export function getGtoPreflopMixForKey(params: PreflopSpot): PreflopActionMix {
+  const mix = preflopBlueprint(params);
+  if (params.canRaise !== false) return mix;
+  if (params.canCheck) return { raise: 0, call: 1, fold: 0 };
+  // With one opponent and no betting left, only the outstanding chips are
+  // at risk. A nearly covered all-in can cost less than 1/10 of the final pot.
+  const oneOpponent = params.activeOpponents === 1 ||
+    (params.activeOpponents === undefined && params.isHeadsUp);
+  const price = params.potOddsPct;
+  if (oneOpponent && price !== undefined && price > 0 && price <= 10) {
+    return { raise: 0, call: 1, fold: 0 };
+  }
+  // Closing action against a jam: no fold equity for the bluff part of a re-raise.
+  const value = VS_4BET_JAM.has(params.handKey) || params.handKey === 'AQs';
+  let call = Math.min(1, mix.call + (value ? mix.raise : 0));
+  if (params.isHeadsUp && params.position === 'BB' && params.facingRaises === 1 &&
+      params.facingBetBB <= 3 && price !== undefined && price > 0) {
+    // The BB already covers a large part of a 1–3 BB button shove. Blend
+    // toward the ordinary BB defense range as the amount left to call drops.
+    const defend = Math.min(1, (BB_VS_RFI_CALL.get(params.handKey) ?? 0) +
+      (BB_VS_RFI_3BET.get(params.handKey) ?? 0));
+    const cheap = Math.max(0, Math.min(1, (25 - price) / 15));
+    call = Math.max(call, defend, cheap);
+  }
+  return { raise: 0, call, fold: 1 - call };
+}
+
+function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
   const { handKey: key, position, facingRaises, facingBetBB, effectiveStackBB, isHeadsUp, canCheck } = params;
+
+  if (facingRaises === 2 && params.coldFacingThreeBet && params.canRaise !== false) {
+    const raise = (facingBetBB >= 30 ? VS_4BET_JAM : COLD_4BET).get(key) ?? 0;
+    return { raise, call: 0, fold: 1 - raise };
+  }
 
   // 1. Short-stack Nash push/fold regime (effective stack <= 15 BB)
   if (effectiveStackBB <= 15) {
     if (facingRaises === 0) {
       const shoveRange = effectiveStackBB <= 9 ? NASH_PUSH_9BB : NASH_PUSH_15BB;
       const baseShove = shoveRange.get(key) ?? 0;
-      const posScale =
-        position === 'BTN' || position === 'SB' || isHeadsUp
-          ? 1.15
-          : position === 'CO'
-            ? 0.95
-            : position === 'HJ'
-              ? 0.72
-              : 0.55;
-      const raise = Math.min(1, baseShove * posScale);
+      const late = isHeadsUp || position === 'BTN' || position === 'SB';
+      const inPositionRange = RFI_RANGES[position].get(key) ?? 0;
+      const fringe = effectiveStackBB <= 9 ? 0.35 : 0.15;
+      const raise = late || SHORT_OPEN_CORE.has(key) ? baseShove
+        : baseShove * (fringe + (1 - fringe) * inPositionRange);
       const call = canCheck ? 1 - raise : 0;
       return { raise, call, fold: Math.max(0, 1 - raise - call) };
     }
@@ -303,8 +346,12 @@ export function getGtoPreflopMixForKey(params: {
     const callMap = isBB ? BB_VS_RFI_CALL : isSB ? SB_VS_RFI_CALL : VS_RFI_CALL_IP;
 
     const posTighten = position === 'UTG' || position === 'HJ' ? 0.78 : position === 'CO' ? 0.9 : 1.0;
-    const rawRaise = (threeBetMap.get(key) ?? 0) * (isBB || isSB ? 1.0 : posTighten);
-    const rawCall = (callMap.get(key) ?? 0) * sizeTighten * (isBB ? 1.0 : posTighten);
+    const premium = key === 'AA' || key === 'KK' || key === 'QQ' || key === 'AKs';
+    const rawRaise = (threeBetMap.get(key) ?? 0) * (isBB || isSB || premium ? 1.0 : posTighten);
+    const extra = isHeadsUp && isBB && params.canRaise !== false && effectiveStackBB > 15
+      ? (HU_BB_SMALL_OPEN.get(key) ?? 0) * Math.min(1, Math.max(0, (3.5 - facingBetBB) / 1.5))
+      : 0;
+    const rawCall = Math.max(extra, callMap.get(key) ?? 0) * sizeTighten * (isBB ? 1.0 : posTighten);
 
     const raise = Math.min(1, rawRaise);
     const call = Math.min(1 - raise, rawCall);
@@ -333,24 +380,10 @@ export function getGtoPreflopMixForKey(params: {
 /**
  * Looks up GTO preflop mixed-strategy frequencies directly from 2 hole cards.
  */
-export function getGtoPreflopMix(params: {
-  holeCards: Card[];
-  position: GtoPosition;
-  facingRaises: number;
-  facingBetBB: number;
-  effectiveStackBB: number;
-  isHeadsUp: boolean;
-  canCheck: boolean;
-}): PreflopActionMix {
-  return getGtoPreflopMixForKey({
-    handKey: toCanonicalHandKey(params.holeCards),
-    position: params.position,
-    facingRaises: params.facingRaises,
-    facingBetBB: params.facingBetBB,
-    effectiveStackBB: params.effectiveStackBB,
-    isHeadsUp: params.isHeadsUp,
-    canCheck: params.canCheck,
-  });
+export function getGtoPreflopMix(
+  params: Omit<PreflopSpot, 'handKey'> & { holeCards: Card[] }
+): PreflopActionMix {
+  return getGtoPreflopMixForKey({ ...params, handKey: toCanonicalHandKey(params.holeCards) });
 }
 
 /**

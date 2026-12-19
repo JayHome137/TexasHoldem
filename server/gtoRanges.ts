@@ -8,7 +8,7 @@
  * - noambrown/poker_solver & Pluribus-style mixed-strategy sampling + fast rollouts
  */
 
-import type { Card, Suit } from '../src/shared/types';
+import type { Card, OpponentLine, Suit } from '../src/shared/types';
 import {
   getGtoPreflopMix,
   getGtoPreflopMixForKey,
@@ -205,41 +205,23 @@ export function evaluateBlockers(
 ): BlockerProfile {
   let hasNutFlushBlocker = false;
   let hasSecondNutFlushBlocker = false;
-  let hasTopCardBlocker = false;
   let hasStraightBlocker = false;
 
   if (texture.flushSuit) {
-    const boardHasAceOfSuit = board.some(
-      (c) => c.suit === texture.flushSuit && Number(c.rank) === 14
-    );
-    const boardHasKingOfSuit = board.some(
-      (c) => c.suit === texture.flushSuit && Number(c.rank) === 13
-    );
-    for (const h of holeCards) {
-      if (h.suit === texture.flushSuit) {
-        const r = Number(h.rank);
-        if (r === 14 || (boardHasAceOfSuit && r === 13)) {
-          hasNutFlushBlocker = true;
-        } else if (r === 13 || (boardHasAceOfSuit && boardHasKingOfSuit && r === 12)) {
-          hasSecondNutFlushBlocker = true;
-        }
-      }
-    }
+    const onBoard = new Set(board.filter(c => c.suit === texture.flushSuit).map(c => Number(c.rank)));
+    const missing = Array.from({ length: 13 }, (_, i) => 14 - i).filter(rank => !onBoard.has(rank));
+    hasNutFlushBlocker = holeCards.some(h => h.suit === texture.flushSuit && h.rank === missing[0]);
+    hasSecondNutFlushBlocker = holeCards.some(h => h.suit === texture.flushSuit && h.rank === missing[1]);
   }
-
-  for (const h of holeCards) {
-    const r = Number(h.rank);
-    if (r === texture.highRank || r === 14) {
-      hasTopCardBlocker = true;
-    }
-    // Check if hole card sits in the middle of a connected board cluster
-    const neighbors = board.filter((b) => {
-      const diff = Math.abs(Number(b.rank) - r);
-      return diff >= 1 && diff <= 2;
-    }).length;
-    if (neighbors >= 2 && texture.connectedness >= 0.4) {
-      hasStraightBlocker = true;
-    }
+  const hasTopCardBlocker = holeCards.some(h => h.rank === texture.highRank || h.rank === 14);
+  // Only missing ranks of a straight an opponent could actually make count.
+  const ranks = new Set<number>(board.map(c => c.rank));
+  for (let high = 14; high >= 5; high--) {
+    const missing = Array.from({ length: 5 }, (_, i) => high - i === 1 ? 14 : high - i)
+      .filter(r => !ranks.has(r));
+    if (missing.length > 2) continue;
+    hasStraightBlocker = missing.some(r => holeCards.some(h => h.rank === r));
+    break;
   }
 
   let bluffScore = 0.1;
@@ -300,123 +282,174 @@ export function encodeCardInt(card: Card): number {
   return SUIT_INDEX[card.suit] * 13 + (Number(card.rank) - 2);
 }
 
-// Reusable scratch buffers for zero-GC Monte Carlo simulation
-const SCRATCH_RANK_COUNTS = new Int32Array(13);
-const SCRATCH_SUIT_MASKS = new Int32Array(4);
-const SCRATCH_SUIT_COUNTS = new Int32Array(4);
+// 13-bit rank masks, built once. 32 KiB for kickers, 8 KiB for straights.
+const topFive = new Uint32Array(8192);
+const runs = new Int8Array(8192);
+for (let i = 0; i < 8192; i++) {
+  topFive[i] = topKFromMask(i, 5);
+  runs[i] = highestStraightBit(i);
+}
+const suits = new Int32Array(4);
+const high = (bits: number) => 31 - Math.clz32(bits);
 
-/**
- * Evaluates exact 5-to-7-card Texas Hold'em hand rank in O(1) without enumerating 21 combinations.
- * Strictly order-preserving with official Texas Hold'em rules (including A-2-3-4-5 wheel).
- */
+// Each suit is a bit set. Intersections recover pairs, trips and quads
+// without rebuilding rank histograms for each 5-, 6- or 7-card evaluation.
 export function evaluateCardsFast(cardInts: Int32Array | number[], count: number): number {
-  SCRATCH_RANK_COUNTS.fill(0);
-  SCRATCH_SUIT_MASKS.fill(0);
-  SCRATCH_SUIT_COUNTS.fill(0);
-
-  let allRankMask = 0;
+  suits[0] = suits[1] = suits[2] = suits[3] = 0;
   for (let i = 0; i < count; i++) {
-    const id = cardInts[i];
-    const suit = (id / 13) | 0;
-    const r = id - suit * 13; // 0..12 (2..A)
-    const bit = 1 << r;
-    SCRATCH_RANK_COUNTS[r]++;
-    SCRATCH_SUIT_MASKS[suit] |= bit;
-    SCRATCH_SUIT_COUNTS[suit]++;
-    allRankMask |= bit;
+    const id = cardInts[i], s = (id / 13) | 0;
+    suits[s] |= 1 << (id - 13 * s);
   }
+  const a = suits[0], b = suits[1], c = suits[2], d = suits[3];
+  const x = a | b, y = c | d, l = a & b, r = c & d, m = x | y;
+  const flush = topFive[a] & 15 ? a : topFive[b] & 15 ? b : topFive[c] & 15 ? c : topFive[d] & 15 ? d : 0;
+  if (flush) {
+    const sf = runs[flush];
+    if (sf >= 0) return ((sf === 12 ? 9 : 8) << 20) | ((sf + 2) << 16);
+    return (5 << 20) | topFive[flush];
+  }
+  if (l & r) {
+    const q = high(l & r);
+    return (7 << 20) | ((q + 2) << 16) | (topFive[m ^ (1 << q)] >>> 16 << 12);
+  }
+  const pairs = l | r | (x & y), trips = (l & y) | (r & x);
+  const t = high(trips);
+  if (trips && (pairs ^ (1 << t))) {
+    return (6 << 20) | ((t + 2) << 16) | ((high(pairs ^ (1 << t)) + 2) << 12);
+  }
+  const st = runs[m];
+  if (st >= 0) return (4 << 20) | ((st + 2) << 16);
+  if (trips) return (3 << 20) | ((t + 2) << 16) | (topFive[m ^ (1 << t)] >>> 12 << 8);
+  if (pairs) {
+    const p = high(pairs), rest = pairs ^ (1 << p), other = m ^ (1 << p);
+    if (rest) {
+      const q = high(rest);
+      return (2 << 20) | ((p + 2) << 16) | ((q + 2) << 12) | (topFive[other ^ (1 << q)] >>> 16 << 8);
+    }
+    return (1 << 20) | ((p + 2) << 16) | (topFive[other] >>> 8 << 4);
+  }
+  return topFive[m];
+}
 
-  // 1. Check Flush & Straight Flush
-  let flushSuit = -1;
-  for (let s = 0; s < 4; s++) {
-    if (SCRATCH_SUIT_COUNTS[s] >= 5) {
-      flushSuit = s;
-      break;
+// The preflop prior is shared by combos of the same 169 hand class.
+// After blockers, evaluate each remaining suit-specific pair against the
+// public board on each completed street. No player IDs or shown cards enter.
+const priorCache = new Map<string, Float64Array>();
+function comboIndex(a: number, b: number): number {
+  const high = Math.max(a % 13, b % 13);
+  const low = Math.min(a % 13, b % 13);
+  return Math.floor(a / 13) === Math.floor(b / 13) ? low * 13 + high : high * 13 + low;
+}
+
+function preflopWeights(line: OpponentLine): Float64Array {
+  const key = [line.position, line.headsUp, line.opener, line.depthBB, ...line.preflop,
+    ...(line.facingBB ?? [])].join('/');
+  const cached = priorCache.get(key);
+  if (cached) return cached;
+  const weights = new Float64Array(169).fill(1);
+  const ranks = '23456789TJQKA';
+  for (let index = 0; index < weights.length; index++) {
+    const a = Math.floor(index / 13), b = index % 13;
+    const handKey = ranks[Math.max(a, b)] + ranks[Math.min(a, b)] + (a === b ? '' : a < b ? 's' : 'o');
+    for (let i = 0; i < line.preflop.length; i++) {
+      const action = line.preflop[i];
+      const facingRaises = action === 'open' ? 0 : action === 'threeBet' || action === 'flat' ? 1
+        : action === 'call4' ? 3 : 2;
+      const mix = getGtoPreflopMixForKey({
+        handKey, position: line.position, isHeadsUp: !!line.headsUp, canCheck: false,
+        effectiveStackBB: line.depthBB || 100, facingRaises,
+        facingBetBB: line.facingBB?.[i] ?? [1, 2.5, 9, 22][facingRaises],
+        coldFacingThreeBet: facingRaises === 2 && i === 0,
+      });
+      const frequency = action === 'flat' || action === 'call3' || action === 'call4' ? mix.call : mix.raise;
+      // Allow off-chart play. A single surprising action should never rule out a combo.
+      const early = line.opener === 'UTG' || line.opener === 'HJ';
+      const marginal = a !== b && (Math.max(a, b) < 11 || Math.min(a, b) < 8);
+      const adjust = early && marginal && facingRaises > 0 ? 0.72 : 1;
+      weights[index] *= (0.12 + 0.88 * frequency) * adjust;
     }
   }
-  if (flushSuit !== -1) {
-    const sfHigh = highestStraightBit(SCRATCH_SUIT_MASKS[flushSuit]);
-    if (sfHigh !== -1) {
-      const cat = sfHigh === 12 ? 9 : 8;
-      return (cat << 20) | ((sfHigh + 2) << 16);
+  if (priorCache.size >= 128) priorCache.delete(priorCache.keys().next().value!);
+  priorCache.set(key, weights);
+  return weights;
+}
+
+function lineWeight(line: OpponentLine, board: Card[]) {
+  const prior = preflopWeights(line);
+  const cards = new Int32Array(6);
+  cards.set(board.slice(0, 4).map(encodeCardInt), 2);
+  // Use just the exposed prefix for historical decisions. A missed flush
+  // on the river was still a live draw when the player called on the flop.
+  const update = (street: 'flop' | 'turn', count: number) => {
+    const action = line[street];
+    const category = evaluateCardsFast(cards, count + 2) >> 20;
+    const size = (street === 'flop' ? line.flopSize : line.turnSize) ?? 0.5;
+    const raised = street === 'flop' ? line.flopRaised : line.turnRaised;
+    let draw = false;
+    for (let h = 0; h < 2 && category < 4; h++) {
+      const suit = Math.floor(cards[h] / 13);
+      let suited = 0;
+      for (let j = 0; j < count + 2; j++) if (Math.floor(cards[j] / 13) === suit) suited++;
+      if (suited === 4) draw = true;
     }
-  }
+    const strong = category >= 2;
+    const pressure = Math.min(1.75, size + (raised ? 0.65 : 0));
+    if (action === 'check') return strong ? 0.8 : 1;
+    if (action === 'bet') return strong ? 1.4 + pressure
+      : draw ? 1.2 : category === 1 ? 1.25 - pressure * 0.2 : 0.85 - pressure * 0.34;
+    return strong ? 1.1 + pressure * 0.3 : draw ? 1.35 : category === 1
+      ? 1.4 - pressure * 0.35 : 0.72 - pressure * 0.3;
+  };
+  return (c1: number, c2: number) => {
+    cards[0] = c1;
+    cards[1] = c2;
+    let weight = prior[comboIndex(c1, c2)];
+    if (line.flop && board.length >= 4) weight *= update('flop', 3);
+    if (line.turn && board.length >= 5) weight *= update('turn', 4);
+    return weight;
+  };
+}
 
-  // 2. Scan rank multiplicities from Ace (12) down to Deuce (0)
-  let quad = -1;
-  let trip1 = -1;
-  let trip2 = -1;
-  let pair1 = -1;
-  let pair2 = -1;
+export type RangeTilt = Partial<Record<'sets' | 'twoPair' | 'strong' | 'topPair' | 'pair' | 'draws' | 'air', number>>;
 
-  for (let r = 12; r >= 0; r--) {
-    const c = SCRATCH_RANK_COUNTS[r];
-    if (c === 4) {
-      quad = r;
-    } else if (c === 3) {
-      if (trip1 === -1) trip1 = r;
-      else if (trip2 === -1) trip2 = r;
-    } else if (c === 2) {
-      if (pair1 === -1) pair1 = r;
-      else if (pair2 === -1) pair2 = r;
+export function comboWeight(board: Card[], line: OpponentLine | undefined, villainTightness: number, tilt?: RangeTilt) {
+  const suitCounts = [0, 0, 0, 0];
+  if (tilt) for (const card of board) suitCounts[SUIT_INDEX[card.suit]]++;
+  const topRank = Math.max(...board.map(c => Number(c.rank))) - 2;
+  // Approximate the betting range using only cards visible on this street.
+  const history = line && lineWeight(line, board);
+  return (c1: number, c2: number, cat: number) => {
+    let prior = history?.(c1, c2) ?? 1;
+    const r1 = c1 % 13;
+    const r2 = c2 % 13;
+    const topPair = r1 === topRank || r2 === topRank || (r1 === r2 && r1 > topRank);
+    const suited = Math.floor(c1 / 13) === Math.floor(c2 / 13);
+    if (tilt) {
+      const flushDraw = cat < 2 && suitCounts.some((n, i) =>
+        n + Number(i === Math.floor(c1 / 13)) + Number(i === Math.floor(c2 / 13)) === 4 && n < 4);
+      const factor = cat >= 4 ? tilt.strong : cat === 3 ? tilt.sets ?? tilt.strong
+        : cat === 2 ? tilt.twoPair ?? tilt.strong : topPair && cat === 1 ? tilt.topPair
+        : flushDraw ? tilt.draws : cat === 1 ? tilt.pair : tilt.air;
+      prior *= factor ?? 1;
     }
-  }
-
-  // 3. Four of a Kind
-  if (quad !== -1) {
-    const kickerMask = allRankMask & ~(1 << quad);
-    const kicker = topKFromMask(kickerMask, 1);
-    return (7 << 20) | ((quad + 2) << 16) | (kicker << 12);
-  }
-
-  // 4. Full House
-  if (trip1 !== -1 && (trip2 !== -1 || pair1 !== -1)) {
-    const fhPair = trip2 !== -1 ? Math.max(trip2, pair1) : pair1;
-    return (6 << 20) | ((trip1 + 2) << 16) | ((fhPair + 2) << 12);
-  }
-
-  // 5. Flush
-  if (flushSuit !== -1) {
-    return (5 << 20) | topKFromMask(SCRATCH_SUIT_MASKS[flushSuit], 5);
-  }
-
-  // 6. Straight
-  const stHigh = highestStraightBit(allRankMask);
-  if (stHigh !== -1) {
-    return (4 << 20) | ((stHigh + 2) << 16);
-  }
-
-  // 7. Three of a Kind
-  if (trip1 !== -1) {
-    const kickers = topKFromMask(allRankMask & ~(1 << trip1), 2);
-    return (3 << 20) | ((trip1 + 2) << 16) | (kickers << 8);
-  }
-
-  // 8. Two Pair
-  if (pair1 !== -1 && pair2 !== -1) {
-    const kicker = topKFromMask(allRankMask & ~((1 << pair1) | (1 << pair2)), 1);
-    return (2 << 20) | ((pair1 + 2) << 16) | ((pair2 + 2) << 12) | (kicker << 8);
-  }
-
-  // 9. One Pair
-  if (pair1 !== -1) {
-    const kickers = topKFromMask(allRankMask & ~(1 << pair1), 3);
-    return (1 << 20) | ((pair1 + 2) << 16) | (kickers << 4);
-  }
-
-  // 10. High Card
-  return topKFromMask(allRankMask, 5);
+    const t = villainTightness;
+    if (cat >= 2) return prior * (1 + 4 * t * t);
+    if (topPair) return prior * (1 + t);
+    if (cat === 1) return prior * (1 - t * 0.6);
+    return prior * (1 - t * (suited || Math.max(r1, r2) >= 11 ? 0.88 : 1.08));
+  };
 }
 
 /**
- * Fast Monte Carlo postflop equity simulator against N opponents.
- * Runs 160 rollouts in < 2ms using zero-allocation integer evaluation.
+ * Enumerate heads-up turns and rivers. Sample flops and multiway boards.
  * Supports optional range bias (stronger villain range when facing aggressive bets).
  */
 export function estimatePostflopEquity(params: {
   holeCards: Card[];
   board: Card[];
   opponentCount: number;
+  opponentLines?: OpponentLine[];
+  tilt?: RangeTilt;
   villainTightness?: number; // 0 = random hand, 0.35 = reasonable defending range, 0.65 = strong value/betting range
   iterations?: number;
   rng?: () => number;
@@ -456,8 +489,67 @@ export function estimatePostflopEquity(params: {
   const neededCards = runoutNeeded + opponents * 2;
   if (remLen < neededCards) return 0.5;
 
+  const histories = params.opponentLines;
+  const weights = Array.from({ length: opponents }, (_, o) =>
+    comboWeight(board, histories?.[o], villainTightness, opponents === 1 ? params.tilt : undefined));
+  const rangeWeight = weights[0];
   let equitySum = 0;
   let totalWeight = 0;
+
+  // 1,035 possible opponent hands, each with 44 legal rivers. Weight the
+  // current six-card hand once, before the river. Cache our 46 final scores.
+  if (runoutNeeded === 1 && opponents === 1) {
+    const heroScores = new Int32Array(remLen);
+    for (let r = 0; r < remLen; r++) {
+      heroHand[6] = remainingDeck[r];
+      heroScores[r] = evaluateCardsFast(heroHand, 7);
+    }
+    oppHand.set(heroHand);
+    const weights = new Float64Array(remLen * remLen);
+    for (let i = 0; i < remLen - 1; i++) {
+      oppHand[0] = remainingDeck[i];
+      for (let j = i + 1; j < remLen; j++) {
+        oppHand[1] = remainingDeck[j];
+        const weight = rangeWeight(oppHand[0], oppHand[1], evaluateCardsFast(oppHand, 6) >> 20);
+        weights[i * remLen + j] = weight;
+        totalWeight += (remLen - 2) * weight;
+      }
+    }
+    // For each unseen triple, villain's final seven cards are identical for
+    // all three choices of river. Only our score and the pair weight change.
+    const share = (hero: number, villain: number) => hero > villain ? 1 : hero === villain ? 0.5 : 0;
+    for (let i = 0; i < remLen - 2; i++) {
+      oppHand[0] = remainingDeck[i];
+      for (let j = i + 1; j < remLen - 1; j++) {
+        oppHand[1] = remainingDeck[j];
+        for (let k = j + 1; k < remLen; k++) {
+          oppHand[6] = remainingDeck[k];
+          const score = evaluateCardsFast(oppHand, 7);
+          equitySum += share(heroScores[k], score) * weights[i * remLen + j]
+            + share(heroScores[j], score) * weights[i * remLen + k]
+            + share(heroScores[i], score) * weights[j * remLen + k];
+        }
+      }
+    }
+    return equitySum / totalWeight;
+  }
+
+  // With only 45 unseen cards, enumerate all 990 heads-up river combos.
+  if (!runoutNeeded && opponents === 1) {
+    const heroScore = evaluateCardsFast(heroHand, 7);
+    oppHand.set(heroHand);
+    for (let i = 0; i < remLen - 1; i++) {
+      oppHand[0] = remainingDeck[i];
+      for (let j = i + 1; j < remLen; j++) {
+        oppHand[1] = remainingDeck[j];
+        const score = evaluateCardsFast(oppHand, 7);
+        const weight = rangeWeight(oppHand[0], oppHand[1], score >> 20);
+        totalWeight += weight;
+        if (heroScore >= score) equitySum += heroScore === score ? weight / 2 : weight;
+      }
+    }
+    return equitySum / totalWeight;
+  }
 
   for (let iter = 0; iter < iterations; iter++) {
     // Partial Fisher-Yates shuffle for only the cards needed in this rollout
@@ -479,6 +571,7 @@ export function estimatePostflopEquity(params: {
     }
 
     let bestOppScore = -1;
+    let ties = 1;
     let oppQualityWeight = 1;
 
     for (let o = 0; o < opponents; o++) {
@@ -487,22 +580,15 @@ export function estimatePostflopEquity(params: {
       oppHand[0] = c1;
       oppHand[1] = c2;
       const oScore = evaluateCardsFast(oppHand, 7);
+      if (oScore === heroScore) ties++;
       if (oScore > bestOppScore) {
         bestOppScore = oScore;
       }
 
-      // Range weighting: when villain has shown aggression, down-weight total air combos
-      if (villainTightness > 0) {
-        const oCat = oScore >> 20;
-        const r1 = c1 % 13;
-        const r2 = c2 % 13;
-        const highCards = (r1 >= 9 ? 1 : 0) + (r2 >= 9 ? 1 : 0);
-        const isPairOrSuited = r1 === r2 || ((c1 / 13) | 0) === ((c2 / 13) | 0);
-        if (oCat === 0 && highCards === 0 && !isPairOrSuited) {
-          oppQualityWeight *= 1 - villainTightness * 0.72;
-        } else if (oCat >= 2) {
-          oppQualityWeight *= 1 + villainTightness * 0.55;
-        }
+      // Weight only what the opponent could hold now, never a future runout.
+      if (villainTightness > 0 || histories?.[o]) {
+        const cat = (runoutNeeded ? evaluateCardsFast(oppHand, board.length + 2) : oScore) >> 20;
+        oppQualityWeight *= weights[o](c1, c2, cat);
       }
     }
 
@@ -510,7 +596,7 @@ export function estimatePostflopEquity(params: {
     if (heroScore > bestOppScore) {
       equitySum += oppQualityWeight;
     } else if (heroScore === bestOppScore) {
-      equitySum += oppQualityWeight * 0.5;
+      equitySum += oppQualityWeight / ties;
     }
   }
 

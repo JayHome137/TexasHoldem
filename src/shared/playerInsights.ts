@@ -180,9 +180,9 @@ export const SESSION_PATTERN_META: Record<
     adaptationTip: '继续保持混合频率与尺度一致性。',
   },
   overfolder_nit: {
-    label: '过度弃牌 / 紧缩',
+    label: '弃牌较多 / 紧缩',
     counterRisk: '对手/陪练会提高对你的偷盲、3-Bet 轻度施压与持续下注诈唬频率',
-    adaptationTip: '面对 1/2 池以下下注守住 MDF 防线，适当用带阻断牌的听牌反加反制。',
+    adaptationTip: '分位置和下注尺度查看弃牌记录，结合后续下注压力判断能否实现胜率。',
   },
   calling_station: {
     label: '粘滞跟注站',
@@ -1060,13 +1060,13 @@ export function buildPlayerPersonaReport(
   }
 
   if (foldToBetPct !== null) {
-    if (foldToBetPct >= 62) {
+    if (foldToBetPct >= 62 && s.foldToBetOpps >= 20) {
       weaknesses.push({
         id: 'weak-overfold',
-        title: '面对加注/下注弃牌过快',
+        title: '复核面对下注时的弃牌选择',
         evidence: `面对下注弃牌率 ${foldToBetPct}%`,
-        detail: '防守频率低于最小防守频率（MDF），一旦被激进对手察觉，会遭到高频率的持续偷池剥削。',
-        actionableTip: '面对 1/2 底池下注至少应防守约 67% 的到达范围，保留带后门听牌和顶对/中对继续跟注。',
+        detail: '这个比例合并了不同位置、人数和下注尺度，单凭总弃牌率无法判断防守是否合理。',
+        actionableTip: '选几手有位置、单挑且面对小注的牌，逐手核对赔率、对手范围和后续下注压力。',
       });
     } else if (foldToBetPct <= 24 && s.foldToBetOpps >= 6 && (wsdPct ?? 50) < 50) {
       weaknesses.push({

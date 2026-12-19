@@ -155,14 +155,62 @@ export interface HandReplayRecord {
   potTimeline: PotTimelinePoint[];
 }
 
-export type DecisionVerdict = 'optimal' | 'acceptable' | 'inaccuracy' | 'mistake';
+export type DecisionVerdict = 'unpriced' | 'optimal' | 'acceptable' | 'inaccuracy' | 'mistake';
 
-export interface HandReviewDecisionEvidence {
+export interface OpponentLine {
+  position: import('./gtoPreflopRanges').GtoPosition;
+  headsUp?: boolean;
+  depthBB?: number;
+  facingBB?: number[];
+  opener?: import('./gtoPreflopRanges').GtoPosition;
+  flopSize?: number;
+  turnSize?: number;
+  flopRaised?: boolean;
+  turnRaised?: boolean;
+  preflop: ('open' | 'flat' | 'threeBet' | 'call3' | 'fourBet' | 'call4')[];
+  flop?: 'check' | 'call' | 'bet';
+  turn?: 'check' | 'call' | 'bet';
+}
+
+/** Local postflop CFR+ result. The historical name is retained for replay compatibility. */
+export interface RiverSolution {
+  equity?: number;
+  runouts?: number; // Public boards before removing private blockers, absent on the river.
+  buckets?: number;
+  iterations: number;
+  gapPctPot: number;
+  actions: {
+    key: PlayerActionType;
+    amount: number; // New chips invested by the acting player
+    frequency: number;
+    evChips: number;
+  }[];
+}
+
+export interface DecisionContext {
+  heroLine?: OpponentLine;
+  opponentLines?: OpponentLine[];
+  canRaise?: boolean;
+  coldFacingThreeBet?: boolean;
+  activeOpponents?: number;
+  inPosition?: boolean;
+  isDonkSpot?: boolean;
+  checkedBeforeBet?: boolean;
+  priorBarrels?: number;
+}
+
+export interface HandReviewDecisionEvidence extends DecisionContext {
+  effectiveStackChips?: number;
   potBefore: number;
   toCall: number;
   potOddsPct: number;
   mdfPct: number;
   estimatedEquityPct: number | null;
+  cfr?: RiverSolution;
+  actionChips?: number;
+  showdownEquity?: number; // Unrounded share of a contested pot, including ties.
+  guaranteedSplit?: boolean;
+  postflopMix?: Record<'raise' | 'check' | 'call' | 'fold', number>;
   preflopMix: { raise: number; call: number; fold: number } | null;
   betToPotPct: number | null;
   spr: number;

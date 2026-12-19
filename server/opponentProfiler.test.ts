@@ -165,3 +165,15 @@ test('SessionOpponentProfiler applies Beta-Binomial Bayesian posterior shrinkage
     'More observed hands should increase RNR exploit weight'
   );
 });
+
+test('nine hands cannot saturate the profile or establish a read on unseen spots', () => {
+  const p = new SessionOpponentProfiler();
+  for (let i = 0; i < 9; i++) playControlledHand(p, 'nit', i);
+  const read = p.getOpponentRead('hero');
+  assert.ok(read.confidence > 0 && read.confidence < 0.7);
+  assert.equal(read.metricConfidence.cbet, 0);
+  assert.equal(read.metricConfidence.turnBarrel, 0);
+  assert.equal(read.metricConfidence.foldTo3Bet, 0);
+  assert.ok(read.metricConfidence.foldToBet > 0);
+  assert.equal(p.buildExploitPlan('hero').threeBetBluffDelta, 0);
+});

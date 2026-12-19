@@ -955,7 +955,9 @@ export function getAvailableActions(state: TableState, playerId: string): Availa
     maxTotalBet,
     isOpeningBet ? state.bigBlind : state.currentBet + state.minRaise
   );
-  const canRaise = !isRaiseLocked && maxTotalBet > state.currentBet;
+  const canRaise = !isRaiseLocked && maxTotalBet > state.currentBet &&
+    state.players.some(p => p.id !== playerId && p.inHand && !p.folded && !p.allIn &&
+      p.currentBet + p.chips > state.currentBet);
 
   return {
     canFold: true,

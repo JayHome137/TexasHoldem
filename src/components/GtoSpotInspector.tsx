@@ -41,6 +41,7 @@ interface GtoSpotInspectorProps {
 }
 
 const EV_GRADE_COLOR: Record<GtoEvGrade, string> = {
+  unavailable: 'text-[#98A49F]',
   best: 'text-[#8CC9AA]',
   good: 'text-[#8CC9AA]',
   inaccuracy: 'text-[#E8CF96]',
@@ -66,7 +67,9 @@ export function GtoSpotInspector({
 }: GtoSpotInspectorProps) {
   const allDecisions = useMemo(() => {
     const recorded = collectReportHeroDecisions(report);
-    return recorded.length > 0 ? recorded : [createFallbackPreflopDecision(report)];
+    // A blind can consume the entire stack. Do not invent a raise for a player who never acted.
+    if (recorded.length || report.streets.some(street => street.events.length > 0)) return recorded;
+    return [createFallbackPreflopDecision(report)];
   }, [report]);
 
   const activeEntry = useMemo(() => {
@@ -138,8 +141,8 @@ export function GtoSpotInspector({
 
   // Hydrate live server 3-tier GTO solver (POST /api/gto/spot-analysis)
   useEffect(() => {
+    setServerSpotData(null);
     if (!activeEntry) {
-      setServerSpotData(null);
       return;
     }
     let cancelled = false;
@@ -165,10 +168,8 @@ export function GtoSpotInspector({
 
   // Hydrate live server Bayesian RNR Node-Lock solver (POST /api/gto/node-lock)
   useEffect(() => {
-    if (!activeEntry || viewMode !== 'nodelock') {
-      setServerExploit(null);
-      return;
-    }
+    setServerExploit(null);
+    if (!activeEntry || viewMode !== 'nodelock' || activeEntry.decision.evidence.canRaise === false) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       const spotRequest = buildSpotAnalysisRequestPayload(report, activeEntry.decision, roomId);
@@ -230,6 +231,9 @@ export function GtoSpotInspector({
           ...localWorkbench,
           source: serverSpotData.source,
           solverMeta: serverSpotData.solverMeta,
+          evBasis: serverSpotData.evBasis,
+          bestActionEvBB: serverSpotData.bestActionEvBB,
+          heroActionEvBB: serverSpotData.heroActionEvBB,
           evLossBB: serverSpotData.evLossBB,
           evLossPctPot: serverSpotData.evLossPctPot,
           evGrade: serverSpotData.evGrade,
@@ -238,13 +242,13 @@ export function GtoSpotInspector({
           gtoMatrix: serverSpotData.gtoMatrix,
         }
       : localWorkbench;
-    return serverExploit
+    return serverExploit && activeEntry?.decision.evidence.canRaise !== false
       ? {
           ...mergedBase,
           exploit: serverExploit,
         }
       : mergedBase;
-  }, [localWorkbench, serverSpotData, serverExploit]);
+  }, [localWorkbench, serverSpotData, serverExploit, activeEntry]);
 
   if (!activeEntry || !workbench) {
     return (
@@ -254,6 +258,7 @@ export function GtoSpotInspector({
     );
   }
 
+  const mostFrequent = workbench.actionOptions.find(o => o.isRecommended);
   const handleSelectOpponentRead = (opponentId: string) => {
     setSelectedOpponentId(opponentId);
     if (opponentId === 'custom') return;
@@ -289,7 +294,7 @@ export function GtoSpotInspector({
                   ? 'bg-[#E8CF96]'
                   : decision.verdict === 'inaccuracy'
                     ? 'bg-[#D4A853]'
-                    : 'bg-[#E07A7A]';
+                    : decision.verdict === 'unpriced' ? 'bg-[#98A49F]' : 'bg-[#E07A7A]';
 
             return (
               <button
@@ -313,7 +318,7 @@ export function GtoSpotInspector({
         </div>
 
         <span className="font-mono-num text-[10px] text-[#7D8782]">
-          {workbench.solverMeta.canonicalBoardKey} · {workbench.heroPosition}
+          {workbench.displayBoard} · {workbench.heroPosition}
           {workbench.heroCanonicalHand ? ` · ${workbench.heroCanonicalHand}` : ''}
         </span>
       </div>
@@ -326,19 +331,19 @@ export function GtoSpotInspector({
           {/* Unboxed 5-Column Hairline EV & Range Geometry Ledger */}
           <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.08] border-y border-white/[0.08] py-3">
             <div className="pb-2.5 sm:pb-0 sm:pr-3">
-              <div className="text-[10px] text-[#7E8883]">EV Loss 五级评级</div>
+              <div className="text-[10px] text-[#7E8883]">{workbench.evBasis === 'cfr' ? '局部 CFR+ EV 损失' : workbench.evBasis === 'split' ? '平分底池 EV 损失' : '估算 EV 损失'}</div>
               <div className="mt-1 flex items-baseline gap-1.5">
                 <span
                   className={`font-mono-num text-sm font-bold leading-none ${EV_GRADE_COLOR[workbench.evGrade]}`}
                 >
-                  {workbench.evLossBB > 0 ? `-${workbench.evLossBB.toFixed(2)} BB` : '0.00 BB'}
+                  {workbench.evLossBB == null ? '—' : workbench.evLossBB > 0 ? `-${workbench.evLossBB.toFixed(2)} BB` : '0.00 BB'}
                 </span>
                 <span className={`text-[11px] font-semibold ${EV_GRADE_COLOR[workbench.evGrade]}`}>
                   {workbench.evGradeLabel}
                 </span>
               </div>
               <div className="mt-1 font-mono-num text-[10px] text-[#7D8782]">
-                占底池 {workbench.evLossPctPot}%
+                {workbench.evLossPctPot == null ? '部分行动价值未知' : '占底池 ' + workbench.evLossPctPot + '%'}
               </div>
             </div>
 
@@ -369,25 +374,42 @@ export function GtoSpotInspector({
             </div>
 
             <div className="pt-2.5 sm:pt-0 sm:px-3">
-              <div className="text-[10px] text-[#7E8883]">几何下注尺度</div>
-              <div className="mt-1 font-mono-num text-sm font-bold leading-none text-[#E8CF96]">
-                {workbench.geometry.geometricSizing.betPotPct}% 池
-              </div>
-              <div className="mt-1 font-mono-num text-[10px] text-[#7D8782]">
-                剩余 {workbench.geometry.geometricSizing.streetsRemaining} 街等比打光
-              </div>
+              {workbench.evBasis === 'cfr' && mostFrequent ? (
+                <>
+                  <div className="text-[10px] text-[#7E8883]">局部策略最高频行动</div>
+                  <div className="mt-1 text-sm font-semibold text-[#E8CF96]">{mostFrequent.label}</div>
+                  <div className="mt-1 font-mono-num text-[10px] text-[#7D8782]">
+                    频率 {mostFrequent.gtoFreqPct}%
+                  </div>
+                </>
+              ) : activeEntry.decision.evidence.canRaise === false ? (
+                <>
+                  <div className="text-[10px] text-[#7E8883]">可选行动</div>
+                  <div className="mt-1 text-sm font-semibold text-[#E8CF96]">
+                    {activeEntry.decision.evidence.toCall ? '跟注或弃牌' : '过牌'}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-[10px] text-[#7E8883]">几何下注尺度</div>
+                  <div className="mt-1 font-mono-num text-sm font-bold leading-none text-[#E8CF96]">
+                    {workbench.geometry.geometricSizing.betPotPct}% 池
+                  </div>
+                  <div className="mt-1 font-mono-num text-[10px] text-[#7D8782]">
+                    剩余 {workbench.geometry.geometricSizing.streetsRemaining} 街等比打光
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="pt-2.5 pl-3 sm:pt-0 sm:px-3">
-              <div className="text-[10px] text-[#7E8883]">MDF · 偷鸡平衡 α</div>
+              <div className="text-[10px] text-[#7E8883]">跟注所需胜率</div>
               <div className="mt-1 font-mono-num text-sm font-bold leading-none text-[#F3F1EC]">
-                {workbench.geometry.mdfPct}%
-                <span className="ml-1.5 text-[11px] font-normal text-[#9AA5A0]">
-                  α {workbench.geometry.bluffAlphaPct}%
-                </span>
+                {activeEntry.decision.evidence.toCall ? activeEntry.decision.evidence.potOddsPct + '%' : '无需跟注'}
               </div>
               <div className="mt-1 text-[10px] text-[#7D8782]">
-                对手弃牌 &gt; α 即自动盈利
+                {activeEntry.decision.evidence.activeOpponents != null &&
+                  '对手 ' + activeEntry.decision.evidence.activeOpponents + ' 人'}
               </div>
             </div>
 
@@ -406,7 +428,7 @@ export function GtoSpotInspector({
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.12fr)_minmax(0,0.88fr)]">
             <RangeStrategyMatrix
               cells={workbench.gtoMatrix}
-              title={`${workbench.streetLabel} GTO 均衡范围矩阵 (13×13)`}
+              title={`${workbench.streetLabel} 策略参考矩阵 (13×13)`}
               subtitle={`${workbench.heroPosition} 视角`}
               mode="gto"
               heroCanonicalHand={workbench.heroCanonicalHand}
@@ -417,13 +439,41 @@ export function GtoSpotInspector({
               {/* Action EV & Frequency Breakdown Table */}
               <div className="space-y-2.5">
                 <div className="flex items-baseline justify-between">
-                  <h4 className="text-xs font-semibold text-[#EAE6DC]">动作频次与期望收益 (EV)</h4>
+                  <h4 className="text-xs font-semibold text-[#EAE6DC]">
+                    {workbench.evBasis === 'cfr' ? workbench.solverMeta.engineLabel + ' · 行动 EV' : '行动频率与估算 EV'}
+                  </h4>
                   <span className="font-mono-num text-[10px] text-[#7E8883]">
-                    最优 {workbench.bestActionEvBB >= 0 ? '+' : ''}
-                    {workbench.bestActionEvBB.toFixed(2)} BB
+                    {workbench.bestActionEvBB == null
+                      ? '— 表示未求解'
+                      : '最优 +' + workbench.bestActionEvBB.toFixed(2) + ' BB'}
                   </span>
                 </div>
 
+                {workbench.evBasis === 'range' && workbench.street === 'preflop' && (
+                  <div className="text-[11px] leading-relaxed text-[#98A49F]" data-testid="preflop-call-ev-info">
+                    按对手全下范围抽样估算跟注 EV{workbench.solverMeta.iterations ? '（' + workbench.solverMeta.iterations + ' 次）' : ''}。行动建议依据底池赔率和估算份额，频率来自翻前参考表。
+                  </div>
+                )}
+                {workbench.evBasis === 'cfr' && (
+                  <div className="text-[11px] leading-relaxed text-[#98A49F]" data-testid={workbench.street + '-cfr-info'}>
+                    单挑 · {workbench.solverMeta.iterations} 轮
+                    {workbench.solverMeta.buckets ? ' · ' + workbench.solverMeta.buckets + ' 个牌力组' : ''}
+                    {workbench.street === 'flop' ? ' · 最多两次加注' : ' · 最多一次加注'}
+                    {workbench.solverMeta.runouts && (
+                      <div className="text-[#D9BF8B]">
+                        {workbench.street === 'flop'
+                          ? '抽取 ' + workbench.solverMeta.runouts + ' 组转河牌，排除持牌冲突。跟注 EV 考虑位置和剩余筹码，未展开后两街下注。'
+                          : workbench.solverMeta.runouts === 48
+                            ? '枚举全部合法河牌，按 8 类牌面求解河牌过牌或约 75% 池下注。'
+                            : '按 ' + workbench.solverMeta.runouts + ' 张代表性河牌估算行动 EV。'}
+                      </div>
+                    )}
+                    <div title="仅衡量当前下注树和分组内的收敛情况">
+                      树内双方最优回应增益合计 {workbench.solverMeta.localGapPctPot?.toFixed(2)}% 池
+                    </div>
+                    <div>建议行动取策略中频率最高的一项。评分按这手牌的估算 EV 差计算，两者可能不同。矩阵其余格为参考频率。</div>
+                  </div>
+                )}
                 <div className="divide-y divide-white/[0.06] border-y border-white/[0.08]">
                   {workbench.actionOptions.map((opt) => {
                     const barColor =
@@ -452,7 +502,7 @@ export function GtoSpotInspector({
                             <span className="font-medium text-[#F3F1EC] truncate">{opt.label}</span>
                             {opt.isRecommended && (
                               <span className="text-[10px] font-semibold text-[#8CC9AA]">
-                                均衡首选
+                                建议行动
                               </span>
                             )}
                             {opt.isHeroAction && (
@@ -463,13 +513,13 @@ export function GtoSpotInspector({
                           </div>
 
                           <div className="flex items-center gap-3 font-mono-num text-[11px] shrink-0">
-                            <span className="text-[#C6D0CB]">{opt.gtoFreqPct}%</span>
+                            <span className="text-[#C6D0CB]">{opt.id === 'off-tree' ? '—' : opt.gtoFreqPct + '%'}</span>
                             <span
                               className={`w-16 text-right font-semibold ${
-                                opt.evBB >= 0 ? 'text-[#8CC9AA]' : 'text-[#E07A7A]'
+                                opt.evBB == null ? 'text-[#98A49F]' : opt.evBB >= 0 ? 'text-[#8CC9AA]' : 'text-[#E07A7A]'
                               }`}
                             >
-                              {opt.evBB >= 0 ? `+${opt.evBB.toFixed(2)}` : opt.evBB.toFixed(2)} BB
+                              {opt.evBB == null ? '—' : (opt.evBB >= 0 ? '+' : '') + opt.evBB.toFixed(2) + ' BB'}
                             </span>
                           </div>
                         </div>
@@ -478,7 +528,7 @@ export function GtoSpotInspector({
                           <div
                             className="h-full rounded-full transition-all"
                             style={{
-                              width: `${Math.max(2, opt.gtoFreqPct)}%`,
+                              width: `${opt.gtoFreqPct}%`,
                               backgroundColor: barColor,
                             }}
                           />
@@ -681,7 +731,7 @@ export function GtoSpotInspector({
             </div>
 
             <div className="pt-2.5 pl-3 sm:pt-0 sm:pl-3">
-              <div className="text-[10px] text-[#7E8883]">Node-Lock 预期 EV 增益</div>
+              <div className="text-[10px] text-[#7E8883]">Node-Lock 启发式估算</div>
               <div
                 data-testid="nodelock-ev-gain"
                 className="mt-1 font-mono-num text-sm font-bold text-[#8CC9AA]"
@@ -689,7 +739,7 @@ export function GtoSpotInspector({
                 +{workbench.exploit.evGainBB.toFixed(2)} BB
               </div>
               <div className="mt-1 font-mono-num text-[10px] text-[#7D8782]">
-                相对 GTO +{workbench.exploit.evGainPctPot}% 池
+                频率偏移模型，未求解收益
               </div>
             </div>
           </div>

@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { addPlayerToTable, applyPlayerAction, createTableState, startNewHand } from './pokerEngine';
+import { exportHandHistory } from './handExport';
+
+test('JSON exports only participated hands, visible cards and anonymous seats, including checks, folds and refunds', () => {
+  const table = createTableState('privateRoom', 10, 20, 2000);
+  for (const id of ['heroId', 'otherId']) addPlayerToTable(table, { id, name: 'privateName' + id, chips: 2000 });
+  startNewHand(table, () => 0.42, 1000);
+  table.players[0].holeCards = [{ rank: 14, suit: 'spades' }, { rank: 10, suit: 'hearts' }];
+  table.players[1].holeCards = [{ rank: 11, suit: 'diamonds' }, { rank: 11, suit: 'clubs' }];
+  applyPlayerAction(table, 'heroId', { type: 'raise', amount: 60 });
+  applyPlayerAction(table, 'otherId', { type: 'call' });
+  table.communityCards = [{ rank: 12, suit: 'diamonds' }, { rank: 5, suit: 'clubs' }, { rank: 2, suit: 'hearts' }];
+  applyPlayerAction(table, 'otherId', { type: 'check' });
+  applyPlayerAction(table, 'heroId', { type: 'raise', amount: 80 });
+  applyPlayerAction(table, 'otherId', { type: 'fold' });
+  const raw = table.handHistory[0];
+  const json = JSON.stringify(exportHandHistory([raw], 'heroId'));
+  assert.doesNotMatch(json, /privateName|privateRoom|heroId|otherId|Jd|Jc/);
+  const [hand] = JSON.parse(json).hands;
+  assert.deepEqual(hand.players[0].holeCards, ['As', 'Th']);
+  assert.equal(hand.players[1].holeCards, null);
+  assert.deepEqual(hand.board.flop, ['Qd', '5c', '2h']);
+  assert.equal(hand.board.river, null);
+  assert.equal(hand.heroSeat, 0);
+  assert.equal(hand.players[0].startingStack, 2000);
+  assert.equal(hand.players[0].netChange, 60);
+  assert.equal(hand.actions[2].amountAdded, 50);
+  assert.equal(hand.actions[2].streetTotal, 60);
+  assert.equal(hand.actions[3].toCall, 40);
+  assert.deepEqual(hand.actions.slice(-4).map((a: { type: string }) => a.type), ['check', 'bet', 'fold', 'refund']);
+  assert.equal(hand.actions.at(-1).potAfter, hand.pot);
+  assert.equal(hand.actions.at(-1).amountAdded, -80);
+  assert.equal(exportHandHistory([raw], 'spectator').hands.length, 0);
+  raw.players[1].revealed = true;
+  assert.deepEqual(exportHandHistory([raw], 'heroId').hands[0].players[1].holeCards, ['Jd', 'Jc']);
+});
+
+test('short all-in call preserves the actual price, contestable pot and strength of the closing action', () => {
+  const table = createTableState('short', 10, 20, 2000);
+  addPlayerToTable(table, { id: 'sb', name: 'sb', chips: 2000 });
+  addPlayerToTable(table, { id: 'bb', name: 'bb', chips: 180 });
+  startNewHand(table, () => 0.42, 1000);
+  applyPlayerAction(table, 'sb', { type: 'raise', amount: 400 });
+  applyPlayerAction(table, 'bb', { type: 'call' });
+  const [hand] = exportHandHistory(table.handHistory, 'bb').hands;
+  const call = hand.actions[3];
+  assert.equal(call.type, 'call');
+  assert.equal(call.allIn, true);
+  assert.equal(call.toCall, 160);
+  assert.equal(call.contestablePot, 200);
+  assert.equal(call.canRaise, false);
+  assert.equal(hand.pot, 360);
+  assert.equal(hand.board.flop.length, 3);
+  assert.ok(hand.board.river);
+});

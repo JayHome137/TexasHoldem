@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Bookmark, Loader2, LogOut, X } from 'lucide-react';
+import { exportHandHistory } from '../shared/handExport';
+import { ArrowRight, Bookmark, Download, Loader2, LogOut, X } from 'lucide-react';
 import {
   buildSessionReviewSummary,
   type SessionKeyHandItem,
@@ -7,6 +8,7 @@ import {
 } from '../shared/sessionReview';
 import type {
   DecisionVerdict,
+  HandReplayRecord,
   HandReviewReport,
   HandReviewStreetSection,
 } from '../shared/types';
@@ -30,6 +32,8 @@ export interface SessionReviewFetchResult {
 }
 
 interface HandReviewModalProps {
+  handHistory: HandReplayRecord[];
+  myPlayerId: string;
   open: boolean;
   roomId?: string;
   mode?: 'browse' | 'leaving';
@@ -43,6 +47,7 @@ interface HandReviewModalProps {
 }
 
 const VERDICT_TEXT_CLASS: Record<DecisionVerdict, string> = {
+  unpriced: 'text-[#98A49F]',
   optimal: 'text-[#8CC9AA]',
   acceptable: 'text-[#E8CF96]',
   inaccuracy: 'text-[#D4A853]',
@@ -50,6 +55,7 @@ const VERDICT_TEXT_CLASS: Record<DecisionVerdict, string> = {
 };
 
 const VERDICT_DOT_CLASS: Record<DecisionVerdict, string> = {
+  unpriced: 'bg-[#98A49F]',
   optimal: 'bg-[#8CC9AA]',
   acceptable: 'bg-[#D4A853]',
   inaccuracy: 'bg-[#D4A853]',
@@ -57,6 +63,7 @@ const VERDICT_DOT_CLASS: Record<DecisionVerdict, string> = {
 };
 
 const EV_GRADE_TEXT_CLASS: Record<GtoEvGrade, string> = {
+  unavailable: 'text-[#98A49F]',
   best: 'text-[#8CC9AA]',
   good: 'text-[#8CC9AA]',
   inaccuracy: 'text-[#E8CF96]',
@@ -70,6 +77,8 @@ type DetailViewTab = 'streets' | 'gto' | 'nodelock';
 
 export function HandReviewModal({
   open,
+  handHistory,
+  myPlayerId,
   roomId,
   mode = 'browse',
   initialHandNumber = null,
@@ -160,6 +169,21 @@ export function HandReviewModal({
       : summary?.defaultSelectedHandNumber ?? null;
   const report: HandReviewReport | null =
     activeHandNumber !== null ? reportsByHand[activeHandNumber] ?? null : null;
+
+  const reviewedHands = handHistory.filter(h => reportsByHand[h.handNumber] && h.players.some(p => p.id === myPlayerId));
+  const downloadHistory = (handNumber?: number) => {
+    const records = handNumber == null ? reviewedHands : reviewedHands.filter(r => r.handNumber === handNumber);
+    if (!records.length) return;
+    const data = exportHandHistory(records, myPlayerId);
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = handNumber == null ? 'holdem-session.json' : 'holdem-hand-' + handNumber + '.json';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
 
   const isSelectedBookmarked =
     report !== null && bookmarkedHands.includes(report.handNumber);
@@ -274,15 +298,25 @@ export function HandReviewModal({
             )}
           </div>
 
-          <button
-            type="button"
-            data-testid="close-hand-review-btn"
-            onClick={onClose}
-            aria-label="关闭复盘"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-white/[0.08] text-[#9AA5A0] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <div className="ml-auto flex items-center gap-2">
+            {!loading && reviewedHands.length > 0 && (
+              <button type="button" data-testid="export-session-json" onClick={() => downloadHistory()}
+                title="下载本场已复盘手牌。仅包含可见底牌，以座位号代替昵称。"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded border border-white/10 px-2.5 text-xs text-[#E8CF96] transition-colors hover:bg-white/5">
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                导出本场 JSON（{reviewedHands.length} 手）
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="close-hand-review-btn"
+              onClick={onClose}
+              aria-label="关闭复盘"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-white/[0.08] text-[#9AA5A0] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         </header>
 
         {/* Scrollable Editorial Ledger Body */}
@@ -528,8 +562,16 @@ export function HandReviewModal({
                           {report.overallSummary}
                         </p>
 
-                        {onToggleBookmark && (
-                          <div className="pt-1">
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {reviewedHands.some(h => h.handNumber === report.handNumber) && (
+                            <button type="button" data-testid="export-hand-json" onClick={() => downloadHistory(report.handNumber)}
+                              title="下载当前手牌，包含行动顺序、筹码和可见底牌"
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-white/10 px-2.5 py-1 text-[11px] text-[#E8CF96] transition-colors hover:bg-white/5">
+                              <Download className="h-3 w-3" aria-hidden="true" />
+                              导出本手 JSON
+                            </button>
+                          )}
+                          {onToggleBookmark && (
                             <button
                               type="button"
                               data-testid="review-toggle-bookmark-btn"
@@ -546,8 +588,8 @@ export function HandReviewModal({
                               />
                               <span>{isSelectedBookmarked ? '已标记为重点手牌' : '标记为重点手牌'}</span>
                             </button>
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </div>
 
                       {/* Hero & Board Cards */}
@@ -796,12 +838,20 @@ export function HandReviewModal({
                                     sessionProfileContext:
                                       report.sessionProfileContext ?? summary.sessionProfileContext,
                                   });
+                                  const best = quickWb.actionOptions.find(o => o.evBB != null && o.evBB === quickWb.bestActionEvBB);
                                   return (
                                     <div
                                       key={`dec-${st.street}-${dec.step}`}
                                       data-testid={`review-decision-${st.street}-${dec.step}`}
                                       className="py-2.5 first:pt-0 last:pb-0 space-y-1.5"
                                     >
+                                      {best && quickWb.heroActionEvBB != null && (
+                                        <div className="font-mono-num text-[11px] text-[#98A49F]">
+                                          你的行动 EV {quickWb.heroActionEvBB.toFixed(2)} BB · 估算最高 {best.label} {best.evBB!.toFixed(2)} BB
+                                          {quickWb.solverMeta.runouts && (quickWb.street === 'flop' ? ' · 转河牌抽样'
+                                            : quickWb.solverMeta.runouts === 48 ? ' · 河牌全枚举' : ' · 代表性河牌抽样')}
+                                        </div>
+                                      )}
                                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                                         <div className="flex flex-wrap items-center gap-2">
                                           <span
@@ -823,7 +873,9 @@ export function HandReviewModal({
                                           <span
                                             className={`font-mono-num text-[11px] font-semibold ${EV_GRADE_TEXT_CLASS[quickWb.evGrade]}`}
                                           >
-                                            EV {quickWb.evLossBB > 0 ? `-${quickWb.evLossBB.toFixed(2)}` : '0.00'} BB（{quickWb.evGradeLabel}）
+                                            {quickWb.evLossBB == null ? 'EV 未求解' :
+                                              (quickWb.evBasis === 'cfr' ? '局部 CFR+ 损失 ' : quickWb.evBasis === 'split' ? '平分底池损失 ' : '估算损失 ') +
+                                              quickWb.evLossBB.toFixed(2) + ' BB（' + quickWb.evGradeLabel + '）'}
                                           </span>
                                         </div>
 
@@ -862,13 +914,8 @@ export function HandReviewModal({
                                             </strong>
                                           </span>
                                         )}
-                                        {dec.evidence.toCall > 0 && (
-                                          <span>
-                                            MDF{' '}
-                                            <strong className="font-medium text-[#D2DCD7]">
-                                              {dec.evidence.mdfPct}%
-                                            </strong>
-                                          </span>
+                                        {dec.evidence.canRaise === false && dec.evidence.toCall > 0 && (
+                                          <span>仅可跟注或弃牌</span>
                                         )}
                                         {dec.evidence.estimatedEquityPct !== null && (
                                           <span>

@@ -11,6 +11,7 @@ import {
   validateSpotRequest,
 } from './gtoSolver';
 import { SessionOpponentProfiler } from './opponentProfiler';
+import { postflopStrategy, showdownGuarantee } from './postflopStrategy';
 import { generateHandReview } from './handReview';
 import {
   addPlayerToTable,
@@ -154,7 +155,14 @@ test('solveGtoSpotServer produces consistent suit-isomorphic results, 169 normal
   assert.equal(resB.ok, true);
   if (!resB.ok) return;
   assert.equal(resB.data.solverMeta.cacheHit, true);
-  assert.equal(Math.abs(resA.data.evLossBB - resB.data.evLossBB) < 0.01, true);
+  const swapped = await solveGtoSpotServer({ ...reqA, heroHoleCards: [...reqA.heroHoleCards].reverse() }, { cache });
+  assert.ok(swapped.ok && swapped.data.solverMeta.cacheHit);
+  assert.equal(resA.data.displayBoard, 'Ks8s3d');
+  assert.equal(resB.data.displayBoard, 'Kh8h3c');
+  assert.match(JSON.stringify(resB.data.blockers), /♥/);
+  assert.equal(resA.data.evLossBB, null);
+  assert.equal(resB.data.evLossBB, resA.data.evLossBB);
+  assert.equal(resA.data.evGrade, 'unavailable');
 });
 
 test('solveNodeLockServer applies Bayesian Dirichlet-Beta shrinkage and RNR safety margin accurately', async () => {
@@ -210,6 +218,9 @@ test('solveNodeLockServer applies Bayesian Dirichlet-Beta shrinkage and RNR safe
     'Larger sample over-fold observation should pull posterior further from GTO prior'
   );
   assert.equal(largeSample.exploit!.exploitMatrix.length, 169);
+  const noDeviation = await solveNodeLockServer({ spotRequest, presetId: 'over_fold', observedDeviationPct: 0, sampleHands: 100 });
+  assert.equal(noDeviation.exploit?.evGainBB, 0);
+  assert.ok(noDeviation.exploit?.exploitMatrix.every(c => c.deltaRaisePct === 0 && c.deltaCallPct === 0));
 });
 
 test('buildTexasSolverScript sanitizes cards and aggregateConcreteStrategyTo169 normalizes frequencies', async () => {
@@ -290,4 +301,79 @@ test('auditSessionGtoLeaks summarizes EV loss grades and street breakdown from h
   assert.equal(audit.handsAudited, 1);
   assert.ok(audit.decisionsAudited >= 1);
   assert.ok(audit.totalEvLossBB >= 0);
+});
+
+test('turn replay and multiway flop mixes do not depend on which hole card is dealt first', () => {
+  // Three-handed live hand, BB checked and faced a second barrel.
+  const holeCards: Card[] = [{ rank: 10, suit: 'diamonds' }, { rank: 13, suit: 'hearts' }];
+  const board: Card[] = [
+    { rank: 12, suit: 'clubs' }, { rank: 2, suit: 'clubs' },
+    { rank: 10, suit: 'clubs' }, { rank: 7, suit: 'diamonds' },
+  ];
+  for (const activeOpponents of [1, 2]) {
+    const spot = {
+      holeCards, board: board.slice(0, activeOpponents === 1 ? 4 : 3),
+      activeOpponents, pot: 280, toCall: 110, raises: 1, stackBehind: 1850,
+      inPosition: false, heroIsPfa: false, checkedBeforeBet: true, priorBarrels: 1,
+    };
+    const original = postflopStrategy(spot);
+    const reversed = postflopStrategy({ ...spot, holeCards: [...holeCards].reverse() });
+    assert.equal(original.equity, reversed.equity);
+    assert.deepEqual(original.mix, reversed.mix);
+  }
+});
+
+test('paired boards and pocket pairs break suit ties using card ranks, not input order', () => {
+  const flop: Card[] = [
+    { rank: 12, suit: 'hearts' }, { rank: 12, suit: 'diamonds' }, { rank: 5, suit: 'diamonds' },
+  ];
+  const pair: Card[] = [{ rank: 8, suit: 'clubs' }, { rank: 8, suit: 'hearts' }];
+  const a = canonicalizeSuitIsomorphism(flop, pair);
+  const b = canonicalizeSuitIsomorphism([...flop].reverse(), [...pair].reverse());
+  assert.deepEqual(a.canonicalBoard, b.canonicalBoard);
+  assert.deepEqual(a.canonicalHoleCards, b.canonicalHoleCards);
+  for (const card of [...flop, ...pair]) assert.equal(a.inverseSuitMap[a.suitMap[card.suit]], card.suit);
+});
+
+test('public opponent lines distinguish opening positions, previous streets and solver cache entries', async () => {
+  const cache = new LruSolverCache<any>(32);
+  const spot = {
+    handNumber: 1, decisionStep: 9, street: 'river' as const, heroPosition: 'BB',
+    heroHoleCards: [{ rank: 13, suit: 'diamonds' }, { rank: 8, suit: 'clubs' }] as Card[],
+    communityCards: [
+      { rank: 13, suit: 'hearts' }, { rank: 4, suit: 'hearts' }, { rank: 2, suit: 'diamonds' },
+      { rank: 11, suit: 'clubs' }, { rank: 6, suit: 'diamonds' },
+    ] as Card[],
+    potBeforeChips: 600, toCallChips: 200, effectiveStackChips: 200, bigBlind: 20,
+    heroActualAction: 'call' as const, heroActualLabel: '跟注', activeOpponents: 1,
+  };
+  const get = async (position: 'UTG' | 'BTN', turn: 'check' | 'bet') => {
+    const res = await solveGtoSpotServer({ ...spot, opponentLines: [{
+      position, preflop: ['open', 'call3'], flop: 'call', turn,
+    }] }, { cache });
+    assert.ok(res.ok);
+    assert.equal(res.data.solverMeta.cacheHit, false);
+    return res.data.actionOptions.find(a => a.key === 'call')!.evBB!;
+  };
+  const early = await get('UTG', 'check');
+  const late = await get('BTN', 'check');
+  assert.notEqual(early, late);
+  assert.ok((await get('BTN', 'bet')) < late);
+});
+
+test('guaranteed splits are certified across multiple opponents and distinguished from beatable board straights', () => {
+  const board: Card[] = [
+    { rank: 14, suit: 'clubs' }, { rank: 13, suit: 'diamonds' }, { rank: 12, suit: 'hearts' },
+    { rank: 11, suit: 'clubs' }, { rank: 10, suit: 'hearts' },
+  ];
+  const holeCards: Card[] = [{ rank: 7, suit: 'spades' }, { rank: 2, suit: 'diamonds' }];
+  const spot = { holeCards, board, activeOpponents: 3, pot: 900, toCall: 300,
+    stackBehind: 750, heroIsPfa: false, raises: 2 };
+  assert.equal(showdownGuarantee(holeCards, board), 'split');
+  assert.deepEqual(postflopStrategy(spot).mix, { call: 100, fold: 0, raise: 0, check: 0 });
+  assert.equal(postflopStrategy({ ...spot, toCall: 0 }).mix.check, 100);
+  board[0] = { rank: 9, suit: 'clubs' };
+  assert.equal(showdownGuarantee(holeCards, board), null);
+  holeCards[0] = { rank: 14, suit: 'hearts' };
+  assert.equal(showdownGuarantee(holeCards, board), 'unbeatable');
 });

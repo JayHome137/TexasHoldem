@@ -1,3 +1,7 @@
+import { preflopShowdown, PREFLOP_RUNOUTS } from './preflopShowdown';
+import { parseOpponentLines } from './opponentLines';
+import { cardCode } from '../src/shared/cardNotation';
+import { postflopStrategy, gradePostflop } from './postflopStrategy';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -5,8 +9,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Card, HandReviewReport, Rank, Suit } from '../src/shared/types';
 import {
+  analyzeHeroBlockers,
   buildGtoSpotWorkbench,
-  classifyEvLossGrade,
   computeBayesianPosterior,
   NODE_LOCK_PRESETS,
   type GtoActionKey,
@@ -24,14 +28,11 @@ import {
   type RangeMatrixMix,
 } from '../src/shared/gtoWorkbench';
 import {
-  analyzeBoardTexture,
   computeMdf,
   encodeCardInt,
-  estimatePostflopEquity,
-  evaluateBlockers,
   getGtoPreflopMix,
+  normalizeToGtoPosition,
   toCanonicalHandKey,
-  type GtoPosition,
 } from './gtoRanges';
 import {
   aggregateConcreteStrategyTo169,
@@ -120,7 +121,7 @@ export function validateSpotRequest(
   const potBeforeChips = Math.max(bigBlind, Math.min(10_000_000, Number(r.potBeforeChips) || bigBlind * 1.5));
   const toCallChips = Math.max(0, Math.min(10_000_000, Number(r.toCallChips) || 0));
   const effectiveStackChips = Math.max(
-    bigBlind,
+    1,
     Math.min(10_000_000, Number(r.effectiveStackChips) || bigBlind * 100)
   );
 
@@ -155,42 +156,19 @@ export function validateSpotRequest(
       facingRaises: typeof r.facingRaises === 'number' && Number.isFinite(r.facingRaises) ? Math.max(0, Math.min(5, Math.floor(r.facingRaises))) : undefined,
       facingBetBB: typeof r.facingBetBB === 'number' && Number.isFinite(r.facingBetBB) ? Math.max(0, Math.min(500, r.facingBetBB)) : undefined,
       isHeadsUp: typeof r.isHeadsUp === 'boolean' ? r.isHeadsUp : undefined,
+      canRaise: r.canRaise !== false && toCallChips < effectiveStackChips,
+      coldFacingThreeBet: r.coldFacingThreeBet === true,
+      activeOpponents: Math.max(1, Math.min(21, Math.floor(Number(r.activeOpponents) || 1))),
+      inPosition: typeof r.inPosition === 'boolean' ? r.inPosition : undefined,
+      isDonkSpot: r.isDonkSpot === true,
+      checkedBeforeBet: r.checkedBeforeBet === true,
+      heroLine: r.heroLine ? parseOpponentLines([r.heroLine], street)?.[0] : undefined,
+      opponentLines: parseOpponentLines(r.opponentLines, street),
+      priorBarrels: Math.max(0, Math.min(2, Math.floor(Number(r.priorBarrels) || 0))),
       heroIsPfa: typeof r.heroIsPfa === 'boolean' ? r.heroIsPfa : undefined,
       allowAsyncSolver: Boolean(r.allowAsyncSolver),
     },
   };
-}
-
-function mapPositionToGto(rawPos: string): GtoPosition {
-  const upper = rawPos.toUpperCase();
-  if (upper === 'UTG' || upper === 'HJ' || upper === 'CO' || upper === 'BTN' || upper === 'SB' || upper === 'BB') {
-    return upper;
-  }
-  if (upper.includes('BTN') || upper.includes('庄')) return 'BTN';
-  if (upper.includes('SB') || upper.includes('小盲')) return 'SB';
-  if (upper.includes('BB') || upper.includes('大盲')) return 'BB';
-  if (upper.includes('CO') || upper.includes('关煞')) return 'CO';
-  if (upper.includes('HJ') || upper.includes('劫位')) return 'HJ';
-  return 'UTG';
-}
-
-function createSeededRng(seed: number): () => number {
-  let a = seed | 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function hashString(str: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
 }
 
 function round2(n: number): number {
@@ -304,7 +282,7 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
     req.heroHoleCards.length === 2 ? toCanonicalHandKey(req.heroHoleCards) : null;
   const facingBet = req.toCallChips > 0;
   const potOddsPct = facingBet
-    ? Math.round((req.toCallChips / Math.max(1, req.potBeforeChips + req.toCallChips)) * 100)
+    ? round1((req.toCallChips / Math.max(1, req.potBeforeChips + req.toCallChips)) * 100)
     : 0;
   const mdfPct = facingBet
     ? Math.round(computeMdf(Math.max(1, req.potBeforeChips - req.toCallChips), req.toCallChips) * 100)
@@ -313,11 +291,13 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
 
   // Compute real server-side Monte Carlo equity or preflop blueprint mix
   let estimatedEquityPct: number | null = null;
+  let preflopShare: number | undefined;
   let preflopMix: { raise: number; call: number; fold: number } | null = null;
   let recommendedAction: GtoActionKey = facingBet ? 'call' : 'check';
   let recommendedLabel = facingBet ? '跟注防守' : '过牌控池';
 
-  const gtoPos = mapPositionToGto(req.heroPosition);
+  const gtoPos = normalizeToGtoPosition(req.heroPosition);
+  let strategy: ReturnType<typeof postflopStrategy> | undefined;
   const effectiveStackBB = req.effectiveStackChips / Math.max(1, req.bigBlind);
   const resolvedFacingRaises =
     req.facingRaises !== undefined
@@ -330,6 +310,10 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
   const resolvedIsHeadsUp = Boolean(req.isHeadsUp);
 
   if (req.street === 'preflop' && req.heroHoleCards.length === 2) {
+    if (req.canRaise === false && req.activeOpponents === 1 && facingBet) {
+      preflopShare = preflopShowdown(req.heroHoleCards, req.opponentLines?.[0], resolvedFacingBetBB);
+      if (preflopShare != null) estimatedEquityPct = round1(preflopShare * 100);
+    }
     const mix = getGtoPreflopMix({
       holeCards: req.heroHoleCards,
       position: gtoPos,
@@ -337,16 +321,23 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
       facingBetBB: resolvedFacingBetBB,
       effectiveStackBB,
       isHeadsUp: resolvedIsHeadsUp,
+      activeOpponents: req.activeOpponents,
+      potOddsPct,
       canCheck: !facingBet,
+      canRaise: req.canRaise,
+      coldFacingThreeBet: req.coldFacingThreeBet,
     });
     preflopMix = {
       raise: Math.round(mix.raise * 100),
       call: Math.round(mix.call * 100),
       fold: Math.round(mix.fold * 100),
     };
-    if (mix.raise >= mix.call && mix.raise >= mix.fold && mix.raise > 0.2) {
+    if (preflopShare != null) {
+      recommendedAction = preflopShare * (req.potBeforeChips + req.toCallChips) >= req.toCallChips ? 'call' : 'fold';
+      recommendedLabel = recommendedAction === 'call' ? '跟注防守' : '弃牌';
+    } else if (mix.raise >= mix.call && mix.raise >= mix.fold && mix.raise > 0.2) {
       recommendedAction = 'raise';
-      recommendedLabel = effectiveStackBB <= 15 ? 'Nash 短码全下' : resolvedFacingRaises === 0 ? '标准开池加注' : '价值/均衡 3-Bet';
+      recommendedLabel = effectiveStackBB <= 15 ? 'Nash 短码全下' : resolvedFacingRaises === 0 ? '标准开池加注' : resolvedFacingRaises === 1 ? '3-Bet 反加' : '4-Bet 或更高加注';
     } else if (!facingBet) {
       recommendedAction = 'check';
       recommendedLabel = '大盲过牌看翻牌';
@@ -358,49 +349,14 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
       recommendedLabel = '遵循范围纪律弃牌';
     }
   } else if (visibleBoard.length >= 3 && req.heroHoleCards.length === 2) {
-    const iso = canonicalizeSuitIsomorphism(visibleBoard, req.heroHoleCards);
-    const seed = hashString(`${iso.canonicalBoardKey}:${canonicalHand}:${req.potBeforeChips}:${req.toCallChips}`);
-    const villainTightness = facingBet
-      ? Math.min(0.68, 0.25 + (req.toCallChips / Math.max(1, req.potBeforeChips)) * 0.25)
-      : 0.24;
-    const mcEq = estimatePostflopEquity({
-      holeCards: iso.canonicalHoleCards,
-      board: iso.canonicalBoard,
-      opponentCount: 1,
-      villainTightness,
-      iterations: 220,
-      rng: createSeededRng(seed),
+    strategy = postflopStrategy({
+      ...req, holeCards: req.heroHoleCards, board: visibleBoard, pot: req.potBeforeChips,
+      toCall: req.toCallChips, raises: resolvedFacingRaises, heroIsPfa: !!req.heroIsPfa,
+      stackBehind: req.effectiveStackChips,
     });
-    estimatedEquityPct = Math.round(mcEq * 100);
-    const texture = analyzeBoardTexture(visibleBoard);
-    const blockers = evaluateBlockers(req.heroHoleCards, visibleBoard, texture);
-
-    if (!facingBet) {
-      if (mcEq >= 0.64) {
-        recommendedAction = 'raise';
-        recommendedLabel =
-          texture.isDryHighBoard && req.street === 'flop'
-            ? '33% 池高频范围持续下注'
-            : '66% 池价值下注';
-      } else if (req.street === 'river' && mcEq <= 0.25 && blockers.bluffScore >= 0.48) {
-        recommendedAction = 'raise';
-        recommendedLabel = '带阻断牌 75% 池极化偷池';
-      } else {
-        recommendedAction = 'check';
-        recommendedLabel = '过牌控池保护过牌范围';
-      }
-    } else {
-      if (mcEq >= 0.78) {
-        recommendedAction = 'raise';
-        recommendedLabel = '强牌价值加注建立底池';
-      } else if (mcEq * 100 >= potOddsPct + 2) {
-        recommendedAction = 'call';
-        recommendedLabel = '满足赔率与 MDF 跟注防守';
-      } else {
-        recommendedAction = 'fold';
-        recommendedLabel = '胜率低于底池赔率纪律弃牌';
-      }
-    }
+    estimatedEquityPct = round1(strategy.equity * 100);
+    recommendedAction = strategy.recommendedAction;
+    recommendedLabel = strategy.recommendedLabel;
   }
 
   return {
@@ -447,7 +403,9 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
             actualActionLabel: req.heroActualLabel,
             recommendedAction,
             recommendedLabel,
-            verdict: req.heroActualAction === recommendedAction ? 'optimal' : 'inaccuracy',
+            verdict: strategy
+              ? gradePostflop(strategy, req.heroActualAction, (req.heroBetChips ?? 0) / req.potBeforeChips * 100, req.heroBetChips)
+              : req.heroActualAction === recommendedAction ? 'optimal' : 'inaccuracy',
             verdictLabel: req.heroActualAction === recommendedAction ? '最优决策' : '存在偏离',
             evidence: {
               potBefore: req.potBeforeChips,
@@ -455,7 +413,11 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
               potOddsPct,
               mdfPct,
               estimatedEquityPct,
+              cfr: strategy?.cfr, actionChips: req.heroBetChips,
+              showdownEquity: strategy?.equity ?? preflopShare,
+              guaranteedSplit: strategy?.guarantee === 'split',
               preflopMix,
+              postflopMix: strategy?.mix,
               betToPotPct:
                 req.heroBetChips && req.potBeforeChips > 0
                   ? Math.round((req.heroBetChips / req.potBeforeChips) * 100)
@@ -466,6 +428,15 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
               effectiveStackBB: round1(effectiveStackBB),
               isHeadsUp: resolvedIsHeadsUp,
               heroIsPfa: req.heroIsPfa,
+              canRaise: req.canRaise,
+              coldFacingThreeBet: req.coldFacingThreeBet,
+              activeOpponents: req.activeOpponents,
+              inPosition: req.inPosition,
+              isDonkSpot: req.isDonkSpot,
+              checkedBeforeBet: req.checkedBeforeBet,
+              heroLine: req.heroLine,
+              opponentLines: req.opponentLines,
+              priorBarrels: req.priorBarrels,
             },
             analysis: '',
             suggestion: '',
@@ -506,30 +477,33 @@ export async function solveGtoSpotServer(
   const visibleBoard = req.communityCards.slice(0, visibleBoardCount);
   const iso = canonicalizeSuitIsomorphism(visibleBoard, req.heroHoleCards);
   const potBB = req.potBeforeChips / Math.max(1, req.bigBlind);
-  const spr = req.effectiveStackChips / Math.max(1, req.potBeforeChips);
-  const heroCanonKey =
-    iso.canonicalHoleCards.length === 2 ? toCanonicalHandKey(iso.canonicalHoleCards) : 'NONE';
-
   const cacheKey = [
-    'gto:v3',
+    'gto:v8', JSON.stringify(req.heroLine), JSON.stringify(req.opponentLines),
+    req.canRaise === false ? 'locked' : 'open',
+    req.coldFacingThreeBet, req.activeOpponents, req.inPosition, req.isDonkSpot,
+    req.checkedBeforeBet, req.priorBarrels, req.heroIsPfa, req.facingBetBB, req.heroBetChips,
+    req.potBeforeChips, req.toCallChips, req.effectiveStackChips, req.bigBlind,
+    iso.canonicalHoleCards.map(encodeCardInt).join(','),
     req.street,
     iso.canonicalBoardKey,
-    bucketPotBB(potBB),
-    bucketSpr(spr),
     req.heroPosition,
-    req.toCallChips > 0 ? 'facing_bet' : 'unopened',
     `r${req.facingRaises ?? (req.toCallChips > req.bigBlind ? 1 : 0)}`,
     req.isHeadsUp ? 'hu' : '6max',
-    heroCanonKey,
     req.heroActualAction,
   ].join(':');
 
+  // Cache equivalent strategies, but display the original suits and deal order.
+  const presentation = {
+    displayBoard: visibleBoard.map(cardCode).join('') || 'PREFLOP',
+    blockers: analyzeHeroBlockers(req.heroHoleCards, visibleBoard, req.street),
+  };
   const cached = cache.get(cacheKey);
   if (cached) {
     return {
       ok: true,
       data: {
         ...cached,
+        ...presentation,
         handNumber: req.handNumber,
         decisionStep: req.decisionStep,
         heroActualLabel: req.heroActualLabel,
@@ -558,16 +532,30 @@ export async function solveGtoSpotServer(
 
   // Layer 1 (Preflop Blueprint) vs Layer 2 (Monte Carlo + Range/Nut Engine) vs Layer 3 (TexasSolver)
   let source: GtoEngineSource = req.street === 'preflop' ? 'blueprint' : 'heuristic';
+  const headsUp = (req.activeOpponents ?? 1) === 1;
+  const headsUpTurn = headsUp && req.street === 'turn';
+  const headsUpRiver = headsUp && req.street === 'river';
   let engineLabel =
     req.street === 'preflop'
       ? 'Server Preflop Blueprint (6-Max/HU 169 Matrix)'
-      : 'Server Monte Carlo + Range/Nut GTO Engine';
-  let exploitabilityPctPot: number | null = req.street === 'preflop' ? 0.15 : 0.95;
-  let iterations: number | null = req.street === 'preflop' ? null : 220;
+      : headsUpTurn ? 'Server Turn Range Enumeration'
+      : headsUpRiver ? 'Server River Range Enumeration' : 'Server Monte Carlo + Range/Nut GTO Engine';
+  const exploitabilityPctPot = null;
+  let iterations: number | null = req.street === 'preflop' ? null : headsUpTurn ? 45540 : headsUpRiver ? 990 : 220;
   let finalMatrix = baseData.gtoMatrix;
 
+  if (req.street === 'preflop' && decision.evidence.showdownEquity != null) {
+    engineLabel = '翻前全下范围抽样';
+    iterations = PREFLOP_RUNOUTS;
+  }
+  const cfr = decision.evidence.cfr;
+  if (cfr) {
+    source = 'cfr';
+    engineLabel = baseData.solverMeta.engineLabel;
+    iterations = cfr.iterations;
+  }
   const binPath = (options.texasSolverBin ?? process.env.TEXASSOLVER_BIN ?? '').trim();
-  if (binPath && req.street !== 'preflop' && iso.canonicalBoard.length >= 3) {
+  if (!cfr && req.canRaise !== false && binPath && req.street !== 'preflop' && iso.canonicalBoard.length >= 3) {
     const tsResult = await tryRunTexasSolverBinary({
       binaryPath: binPath,
       potBB,
@@ -578,8 +566,8 @@ export async function solveGtoSpotServer(
     if (tsResult) {
       source = 'texassolver';
       engineLabel = 'TexasSolver DCFR Worker';
-      exploitabilityPctPot = 0.42;
-      iterations = 160;
+      // This adapter returns strategy frequencies only.
+      iterations = null;
       finalMatrix = aggregateConcreteStrategyTo169(
         baseData.gtoMatrix,
         tsResult.actions,
@@ -588,17 +576,12 @@ export async function solveGtoSpotServer(
     }
   }
 
-  // Recompute actionOptions & EV Loss from server-calibrated Hero cell when available
+  // A frequency-only response cannot supply a missing action EV.
   const heroCell = baseData.heroCanonicalHand
     ? finalMatrix.find((c) => c.hand === baseData.heroCanonicalHand) ?? null
     : null;
   let actionOptions: GtoActionOption[] = baseData.actionOptions;
-  let evLossBB = baseData.evLossBB;
-  let evLossPctPot = baseData.evLossPctPot;
-  let evGrade = baseData.evGrade;
-  let evGradeLabel = baseData.evGradeLabel;
-
-  if (heroCell) {
+  if (heroCell && !cfr) {
     const raiseOpts = baseData.actionOptions.filter((o) => o.key === 'raise');
     const prevRaiseTotal = raiseOpts.reduce((sum, o) => sum + o.gtoFreqPct, 0);
     const raiseTarget = heroCell.mix.raise;
@@ -630,33 +613,22 @@ export async function solveGtoSpotServer(
           ? (raiseAlloc.get(opt.id ?? `raise-${idx}`) ?? heroCell.mix.raise)
           : heroCell.mix[opt.key],
     }));
-    const bestEv = Math.max(...actionOptions.map((o) => o.evBB));
-    const heroOpt =
-      actionOptions.find((o) => o.isHeroAction) ??
-      actionOptions.find((o) => o.key === req.heroActualAction);
-    const heroEv = heroOpt ? heroOpt.evBB : baseData.heroActionEvBB;
-    evLossBB = round2(Math.max(0, bestEv - heroEv));
-    const gradeInfo = classifyEvLossGrade(evLossBB, potBB);
-    evLossPctPot = gradeInfo.pctOfPot;
-    evGrade = gradeInfo.grade;
-    evGradeLabel = gradeInfo.label;
   }
 
   const resultData: GtoSpotWorkbenchData = {
     ...baseData,
+    ...presentation,
     source,
     solverMeta: {
       engineLabel,
+      runouts: cfr?.runouts, buckets: cfr?.buckets,
+      localGapPctPot: cfr?.gapPctPot,
       exploitabilityPctPot,
       iterations,
       solveTimeMs: Math.max(1, Date.now() - startedAt),
       cacheHit: false,
       canonicalBoardKey: iso.canonicalBoardKey,
     },
-    evLossBB,
-    evLossPctPot,
-    evGrade,
-    evGradeLabel,
     actionOptions,
     gtoMatrix: finalMatrix,
   };
@@ -707,7 +679,7 @@ export async function solveNodeLockServer(
   let sampleHands = Math.max(1, Math.min(500, Math.floor(Number(req.sampleHands) || 12)));
   let observedDeviationPct = clamp(
     Number(req.observedDeviationPct ?? presetDef.defaultDeviationPct),
-    2,
+    0,
     50
   );
   let targetPlayerName =
@@ -723,21 +695,21 @@ export async function solveNodeLockServer(
         const liveFoldPct = Math.round(liveRead.foldToBetRate * 100);
         observedDeviationPct = clamp(
           Math.max(observedDeviationPct, liveFoldPct - presetDef.gtoBaselinePct),
-          4,
+          0,
           45
         );
       } else if (presetId === 'calling_station') {
         const liveCallPct = Math.round((1 - liveRead.foldToBetRate) * 100);
         observedDeviationPct = clamp(
           Math.max(observedDeviationPct, liveCallPct - presetDef.gtoBaselinePct),
-          4,
+          0,
           45
         );
       } else if (presetId === 'passive_limper') {
         const liveLimpPct = Math.round(liveRead.limpRate * 100);
         observedDeviationPct = clamp(
           Math.max(observedDeviationPct, liveLimpPct - presetDef.gtoBaselinePct),
-          4,
+          0,
           45
         );
       }
@@ -756,12 +728,14 @@ export async function solveNodeLockServer(
     sampleHands,
     priorKappa
   );
-  const rnrWeight = clamp(bayesian.confidenceWeight * safetyLambda, 0.05, 0.95);
-  const intensity = clamp(observedDeviationPct / 28, 0.2, 1.0) * rnrWeight;
+  const rnrWeight = clamp(bayesian.confidenceWeight * safetyLambda, 0, 0.95);
+  const intensity = clamp(observedDeviationPct / 28, 0, 1.0) * rnrWeight;
 
   // Apply Restricted Nash Response blend: σ_exploit = (1 - λw) * σ_GTO + λw * σ_BR(θ_post)
   const facingBet = (req.spotRequest?.toCallChips ?? 0) > 0;
+  const canRaise = baseData.actionOptions.some(option => option.key === 'raise');
   const exploitMatrix: RangeMatrixCell[] = baseData.gtoMatrix.map((cell) => {
+    if (!canRaise || !intensity) return { ...cell, deltaRaisePct: 0, deltaCallPct: 0, evGainBB: 0 };
     const gto = cell.mix;
     let br: RangeMatrixMix = { ...gto };
 
@@ -855,7 +829,7 @@ export async function solveNodeLockServer(
     ? exploitMatrix.find((c) => c.hand === baseData.heroCanonicalHand)
     : null;
 
-  const legalKeys: GtoActionKey[] = facingBet ? ['raise', 'call', 'fold'] : ['raise', 'check'];
+  const legalKeys = [...new Set(baseData.actionOptions.map(option => option.key))];
   const labels: Record<GtoActionKey, string> = {
     raise: facingBet ? '加注' : '下注',
     call: '跟注',
@@ -879,9 +853,7 @@ export async function solveNodeLockServer(
     };
   });
 
-  const avgGain =
-    exploitMatrix.reduce((s, c) => s + (c.evGainBB ?? 0), 0) / Math.max(1, exploitMatrix.length);
-  const evGainBB = round2(Math.max(0.05, heroExp?.evGainBB ? heroExp.evGainBB * 1.4 : avgGain * 1.8));
+  const evGainBB = canRaise ? heroExp?.evGainBB ?? 0 : 0;
   const evGainPctPot = round1((evGainBB / Math.max(1, potBB)) * 100);
 
   const counterSummaries: Record<NodeLockPresetId, string> = {
@@ -908,7 +880,7 @@ export async function solveNodeLockServer(
     evGainBB,
     evGainPctPot,
     actionDiffs,
-    counterStrategySummary: counterSummaries[presetId],
+    counterStrategySummary: canRaise ? counterSummaries[presetId] : baseData.geometry.recommendedStructure,
     marginOfSafetyWarning: `依据 Restricted Nash Response (λ=${safetyLambda.toFixed(2)})，保留 ${Math.round((1 - rnrWeight) * 100)}% GTO 均衡基准，防止小样本读牌误差导致被反剥削。`,
     exploitMatrix,
   };
@@ -928,6 +900,7 @@ export interface SessionEvAuditResult {
   ok: true;
   handsAudited: number;
   decisionsAudited: number;
+  decisionsWithEv: number;
   totalEvLossBB: number;
   avgEvLossPerDecisionBB: number;
   gradeBreakdown: Record<GtoEvGrade, number>;
@@ -943,6 +916,7 @@ export interface SessionEvAuditResult {
 
 export function auditSessionGtoLeaks(reports: HandReviewReport[]): SessionEvAuditResult {
   const gradeBreakdown: Record<GtoEvGrade, number> = {
+    unavailable: 0,
     best: 0,
     good: 0,
     inaccuracy: 0,
@@ -963,14 +937,17 @@ export function auditSessionGtoLeaks(reports: HandReviewReport[]): SessionEvAudi
 
   let totalEvLossBB = 0;
   let decisionsAudited = 0;
+  let decisionsWithEv = 0;
 
   for (const report of reports) {
     for (const st of report.streets) {
       for (const dec of st.heroDecisions) {
         const wb = buildGtoSpotWorkbench({ report, decision: dec });
         decisionsAudited += 1;
-        totalEvLossBB += wb.evLossBB;
         gradeBreakdown[wb.evGrade] += 1;
+        if (wb.evLossBB == null) continue;
+        decisionsWithEv++;
+        totalEvLossBB += wb.evLossBB;
         streetEvLossBB[wb.street] = round2(streetEvLossBB[wb.street] + wb.evLossBB);
 
         if (wb.evGrade === 'inaccuracy' || wb.evGrade === 'mistake' || wb.evGrade === 'blunder') {
@@ -978,14 +955,14 @@ export function auditSessionGtoLeaks(reports: HandReviewReport[]): SessionEvAudi
           const isOverCall = wb.heroActualAction === 'call' && wb.recommendedAction === 'fold';
           const isMissedValue = wb.heroActualAction === 'check' && wb.recommendedAction === 'raise';
           const category = isOverFold
-            ? `${wb.streetLabel}面对施压过度弃牌`
+            ? `${wb.streetLabel}弃牌决策待复核`
             : isOverCall
               ? `${wb.streetLabel}赔率不足勉强跟注`
               : isMissedValue
                 ? `${wb.streetLabel}错失价值/持续下注`
                 : `${wb.streetLabel}频率与尺度偏离`;
           const drill = isOverFold
-            ? `复盘时核对 MDF (${wb.geometry.mdfPct}%)，优先用带阻断牌的听牌与中等对子防守。`
+            ? `核对底池赔率、位置和后续下注压力，评估对手该尺度下的价值与诈唬组合。`
             : isOverCall
               ? `跟注前先算底池赔率与对手极化范围，河牌缺乏阻断牌时果断止损。`
               : isMissedValue
@@ -1018,9 +995,10 @@ export function auditSessionGtoLeaks(reports: HandReviewReport[]): SessionEvAudi
     ok: true,
     handsAudited: reports.length,
     decisionsAudited,
+    decisionsWithEv,
     totalEvLossBB: round2(totalEvLossBB),
     avgEvLossPerDecisionBB:
-      decisionsAudited > 0 ? round2(totalEvLossBB / decisionsAudited) : 0,
+      decisionsWithEv > 0 ? round2(totalEvLossBB / decisionsWithEv) : 0,
     gradeBreakdown,
     streetEvLossBB,
     topLeaks,

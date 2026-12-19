@@ -241,3 +241,14 @@ test('buildSessionReviewSummary pins latest hand as default and exposes opponent
   assert.equal(summary.allHands[0].handNumber, 2);
   assert.equal(summary.allHands[0].opponentPositions, 'vs BB');
 });
+
+test('an unpriced river size is excluded from accuracy and mistakes', () => {
+  const s = buildSessionReviewSummary({ reports: [makeMockReport({
+    handNumber: 1, netChips: 10, verdicts: [
+      { street: 'flop', verdict: 'optimal' }, { street: 'river', verdict: 'unpriced' },
+    ],
+  })] });
+  assert.equal(s.totalDecisions, 1);
+  assert.equal(s.decisionAccuracyPct, 100);
+  assert.equal(s.mistakeDecisions, 0);
+});

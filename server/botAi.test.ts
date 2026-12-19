@@ -770,3 +770,76 @@ test('short-stack all-in caller scales squeeze cleanly and 200 random legal game
   }
 });
 
+
+test('100BB cold action is distinct from BB defense and calling a 3-bet after opening', () => {
+  const btn = { position: 'BTN' as const, effectiveStackBB: 100, isHeadsUp: false, canCheck: false };
+  const holeCards: Card[] = [{ rank: 8, suit: 'clubs' }, { rank: 5, suit: 'clubs' }];
+  assert.equal(getGtoPreflopMix({ ...btn, holeCards, facingRaises: 0, facingBetBB: 1 }).fold, 1);
+  const vsOpen = { ...btn, holeCards, facingRaises: 1, facingBetBB: 2.5 };
+  assert.ok(getGtoPreflopMix({ ...vsOpen, position: 'BB' }).call > 0);
+  const broadway: Card[] = [{ rank: 13, suit: 'hearts' }, { rank: 11, suit: 'hearts' }];
+  assert.ok(getGtoPreflopMix({ ...vsOpen, holeCards: broadway }).call <= 0.2);
+  const pair: Card[] = [{ rank: 10, suit: 'spades' }, { rank: 10, suit: 'hearts' }];
+  const vsThreeBet = { ...btn, holeCards: pair, facingRaises: 2, facingBetBB: 9 };
+  assert.equal(getGtoPreflopMix({ ...vsThreeBet, coldFacingThreeBet: true }).call, 0);
+  assert.ok(getGtoPreflopMix({ ...vsThreeBet, coldFacingThreeBet: false }).call > 0.5);
+});
+
+test('heads-up river equity enumerates every opponent combo without sampling noise', () => {
+  const board: Card[] = [
+    { rank: 14, suit: 'spades' }, { rank: 13, suit: 'spades' }, { rank: 12, suit: 'spades' },
+    { rank: 11, suit: 'spades' }, { rank: 2, suit: 'diamonds' },
+  ];
+  const holeCards: Card[] = [{ rank: 9, suit: 'spades' }, { rank: 8, suit: 'clubs' }];
+  // Only Ts beats the hero. 44 of the 990 remaining combinations contain it.
+  const equity = estimatePostflopEquity({ board, holeCards, opponentCount: 1, villainTightness: 0, rng: () => 0 });
+  assert.ok(Math.abs(equity - 946 / 990) < 1e-10);
+});
+
+test('short-stack premiums always open, while marginal shoves depend on position', () => {
+  const table = createTableState('SHORT_UTG', 10, 20, 240);
+  for (let i = 0; i < 6; i++) addPlayerToTable(table, { id: String(i), name: 'Bot' + i, chips: 240, isBot: true });
+  assert.ok(startNewHand(table, () => 0.4, 1000).ok);
+  const utg = table.players.find(p => p.id === table.currentTurnPlayerId)!;
+  utg.holeCards = [{ rank: 14, suit: 'hearts' }, { rank: 14, suit: 'clubs' }];
+  assert.deepEqual(chooseBotAction(table, utg.id, () => 0.9999), { type: 'raise', amount: 240 });
+
+  const base = { facingRaises: 0, facingBetBB: 1, isHeadsUp: false, canCheck: false };
+  for (const effectiveStackBB of [8, 12, 15]) {
+    for (const position of ['UTG', 'HJ', 'CO', 'BTN', 'SB'] as const) {
+      for (const [high, low] of [[14, 14], [13, 13], [12, 12], [14, 13]] as const) {
+        const holeCards: Card[] = [{ rank: high, suit: 'hearts' }, { rank: low, suit: 'clubs' }];
+        assert.equal(getGtoPreflopMix({ ...base, position, effectiveStackBB, holeCards }).raise, 1);
+      }
+    }
+  }
+  const marginal = { ...base, effectiveStackBB: 12, holeCards: [
+    { rank: 14, suit: 'clubs' }, { rank: 5, suit: 'hearts' },
+  ] as Card[] };
+  assert.ok(getGtoPreflopMix({ ...marginal, position: 'UTG' }).raise <
+    getGtoPreflopMix({ ...marginal, position: 'BTN' }).raise);
+});
+
+test('heads-up turn equity counts all river cards and split pots without sampling', () => {
+  const board: Card[] = (['clubs', 'diamonds', 'hearts', 'spades'] as const).map(suit => ({ rank: 2, suit }));
+  const holeCards: Card[] = [{ rank: 14, suit: 'hearts' }, { rank: 5, suit: 'spades' }];
+  // With quads on board we win unless any of the two villain cards or river is an ace.
+  const win = (43 * 42 * 41) / (46 * 45 * 44);
+  const equity = estimatePostflopEquity({ board, holeCards, opponentCount: 1, villainTightness: 0,
+    rng: () => assert.fail('Unexpected sample') });
+  assert.ok(Math.abs(equity - (win + (1 - win) / 2)) < 1e-10);
+});
+
+test('heads-up BB defends more against small opens, without loosening full-ring calls or big jams', () => {
+  const base = { position: 'BB' as const, facingRaises: 1, effectiveStackBB: 100, canCheck: false,
+    isHeadsUp: true, facingBetBB: 2, holeCards: [
+      { rank: 12, suit: 'clubs' }, { rank: 8, suit: 'hearts' },
+    ] as Card[] };
+  const small = getGtoPreflopMix(base);
+  const medium = getGtoPreflopMix({ ...base, facingBetBB: 2.5 });
+  const large = getGtoPreflopMix({ ...base, facingBetBB: 4 });
+  assert.equal(small.call, 1);
+  assert.ok(medium.call < small.call && medium.call > large.call);
+  assert.equal(getGtoPreflopMix({ ...base, isHeadsUp: false }).call, 0);
+  assert.equal(getGtoPreflopMix({ ...base, facingBetBB: 100, canRaise: false }).call, 0);
+});

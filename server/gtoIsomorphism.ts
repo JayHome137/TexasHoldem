@@ -1,4 +1,4 @@
-import type { Card, Rank, Suit } from '../src/shared/types';
+import type { Card, Suit } from '../src/shared/types';
 import type { RangeMatrixCell, RangeMatrixMix } from '../src/shared/gtoWorkbench';
 
 const CANONICAL_SUIT_ORDER: Suit[] = ['spades', 'hearts', 'diamonds', 'clubs'];
@@ -35,40 +35,37 @@ export interface CanonicalIsomorphismResult {
 
 /**
  * Suit Isomorphism Canonicalizer (reduces 22,100 flops -> 1,755 canonical flops).
- * Sorts board cards by rank descending, maps first-seen suit -> spades (s),
- * second -> hearts (h), third -> diamonds (d), fourth -> clubs (c), and applies
- * the exact same permutation to Hero hole cards.
+ * Rank each suit by its board ranks first, then its hole ranks. Equal masks
+ * are interchangeable. Sorting both outputs also fixes the order of the RNG
+ * seed and cache key without reordering the original cards for display.
  */
 export function canonicalizeSuitIsomorphism(
   board: Card[],
   holeCards: Card[]
 ): CanonicalIsomorphismResult {
-  const sortedBoard = [...board].sort((a, b) => Number(b.rank) - Number(a.rank));
+  const masks = (cards: Card[]) => {
+    const result: Record<Suit, number> = { spades: 0, hearts: 0, diamonds: 0, clubs: 0 };
+    for (const card of cards) result[card.suit] |= 1 << card.rank;
+    return result;
+  };
+  const boardMasks = masks(board);
+  const holeMasks = masks(holeCards);
+  const suits = [...CANONICAL_SUIT_ORDER].sort((a, b) =>
+    boardMasks[b] - boardMasks[a] || holeMasks[b] - holeMasks[a]);
   const suitMap = {} as Record<Suit, Suit>;
   const inverseSuitMap = {} as Record<Suit, Suit>;
-  let nextIdx = 0;
-
-  const assignSuit = (s: Suit): Suit => {
-    if (!suitMap[s]) {
-      const mapped = CANONICAL_SUIT_ORDER[nextIdx++];
-      suitMap[s] = mapped;
-      inverseSuitMap[mapped] = s;
-    }
-    return suitMap[s];
-  };
-
-  for (const card of sortedBoard) assignSuit(card.suit);
-  for (const card of holeCards) assignSuit(card.suit);
-  for (const s of CANONICAL_SUIT_ORDER) assignSuit(s);
-
-  const canonicalBoard: Card[] = sortedBoard.map((c) => ({
-    suit: suitMap[c.suit],
-    rank: Number(c.rank) as Rank,
-  }));
-  const canonicalHoleCards: Card[] = holeCards.map((c) => ({
-    suit: suitMap[c.suit],
-    rank: Number(c.rank) as Rank,
-  }));
+  suits.forEach((suit, i) => {
+    suitMap[suit] = CANONICAL_SUIT_ORDER[i];
+    inverseSuitMap[CANONICAL_SUIT_ORDER[i]] = suit;
+  });
+  const canonicalize = (cards: Card[]) => cards
+    .map(c => ({ rank: c.rank, suit: suitMap[c.suit] }))
+    .sort((a, b) => b.rank - a.rank ||
+      CANONICAL_SUIT_ORDER.indexOf(a.suit) - CANONICAL_SUIT_ORDER.indexOf(b.suit));
+  // Flop order is immaterial. Preserve later streets for action-conditioned ranges.
+  const canonicalBoard = [...canonicalize(board.slice(0, 3)),
+    ...board.slice(3).map(c => ({ rank: c.rank, suit: suitMap[c.suit] }))];
+  const canonicalHoleCards = canonicalize(holeCards);
   const canonicalBoardKey =
     canonicalBoard.length > 0
       ? canonicalBoard.map((c) => `${RANK_TO_CHAR[Number(c.rank)]}${SUIT_TO_CHAR[c.suit]}`).join('')

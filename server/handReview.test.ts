@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { buildGtoSpotWorkbench, buildSpotAnalysisRequestPayload } from '../src/shared/gtoWorkbench';
+import { solveGtoSpotServer, solveNodeLockServer } from './gtoSolver';
+import { chooseBotAction } from './botAi';
 import { generateHandReview } from './handReview';
 import { SessionOpponentProfiler } from './opponentProfiler';
 import {
   addPlayerToTable,
   applyPlayerAction,
   createTableState,
+  getAvailableActions,
   startNewHand,
 } from '../src/shared/pokerEngine';
 
@@ -284,4 +288,302 @@ test('generateHandReview recognizes postflop nut flush draw semi-bluff rather th
   assert.match(flopDec.evidence.drawLabel ?? '', /坚果同花听牌/);
   assert.equal(flopDec.verdict, 'optimal');
   assert.match(flopDec.analysis, /半诈唬/);
+});
+
+test('a short jam can only be called or folded, including an all-in call and server / node-lock results', async () => {
+  for (const stack of [2000, 240, 180]) {
+    const t = createTableState('short', 10, 20, 2000);
+    addPlayerToTable(t, { id: 'sb', name: 'SB', chips: 240 });
+    addPlayerToTable(t, { id: 'bb', name: 'BB', chips: stack });
+    startNewHand(t, () => 0.4, 1000);
+    t.players[1].holeCards = [{ suit: 'spades', rank: 14 }, { suit: 'diamonds', rank: 14 }];
+    assert.ok(applyPlayerAction(t, 'sb', { type: 'raise', amount: 240 }, 1100).ok);
+    assert.equal(getAvailableActions(t, 'bb')?.canRaise, false);
+    assert.ok(applyPlayerAction(t, 'bb', { type: 'call' }, 1200).ok);
+    const report = generateHandReview({ record: t.handHistory[0], heroId: 'bb', startingChips: 2000 })!;
+    const decision = report.streets[0].heroDecisions[0];
+    assert.equal(decision.actualActionType, 'call');
+    assert.equal(decision.recommendedAction, 'call');
+    assert.equal(decision.evidence.effectiveStackBB, Math.min(stack, 240) / 20);
+    assert.equal(decision.evidence.toCall, Math.min(stack, 240) - 20);
+    assert.equal(decision.evidence.potBefore, Math.min(stack, 240) + 20);
+    const spotRequest = buildSpotAnalysisRequestPayload(report, decision);
+    const server = await solveGtoSpotServer(spotRequest);
+    assert.ok(server.ok);
+    const local = buildGtoSpotWorkbench({ report, decision });
+    assert.equal(local.evBasis, 'range');
+    assert.ok(local.heroActionEvBB! > 0);
+    assert.equal(local.evLossBB, 0);
+    assert.equal(server.data.heroActionEvBB, local.heroActionEvBB);
+    for (const wb of [local, server.data]) {
+      assert.deepEqual(wb.actionOptions.map(o => o.key), ['call', 'fold']);
+      assert.ok(wb.gtoMatrix.every(c => c.mix.raise === 0));
+      assert.ok(wb.exploit?.exploitMatrix.every(c => c.mix.raise === 0));
+    }
+    const lock = await solveNodeLockServer({ spotRequest, presetId: 'over_fold' });
+    assert.ok(lock.ok);
+    assert.ok(lock.exploit!.exploitMatrix.every(c => c.mix.raise === 0));
+  }
+});
+
+test('a flop defender checks top pair to the raiser and can check-raise a set or strong draw', async () => {
+  for (const hand of ['top pair', 'set', 'draw']) {
+    const t = createTableState('defense', 10, 20, 2000);
+    addPlayerToTable(t, { id: 'sb', name: 'SB', chips: 2000 });
+    addPlayerToTable(t, { id: 'bb', name: 'BB', chips: 2000 });
+    startNewHand(t, () => 0.4, 1000);
+    t.players[1].holeCards = hand === 'top pair'
+      ? [{ rank: 13, suit: 'hearts' }, { rank: 10, suit: 'hearts' }]
+      : hand === 'set' ? [{ rank: 8, suit: 'hearts' }, { rank: 8, suit: 'clubs' }]
+        : [{ rank: 14, suit: 'spades' }, { rank: 12, suit: 'spades' }];
+    assert.ok(applyPlayerAction(t, 'sb', { type: 'raise', amount: 60 }).ok);
+    assert.ok(applyPlayerAction(t, 'bb', { type: 'call' }).ok);
+    t.communityCards = [{ rank: 13, suit: 'spades' }, { rank: 8, suit: 'diamonds' },
+      { rank: 3, suit: hand === 'draw' ? 'spades' : 'clubs' }];
+    const rolls = Array.from({ length: 20 }, (_, i) => (i + 0.5) / 20);
+    const raises = () => rolls.filter(r => chooseBotAction(t, 'bb', () => r).type === 'raise').length;
+    assert.ok(raises() <= 2, hand + ' leads too often');
+    assert.ok(applyPlayerAction(t, 'bb', { type: 'check' }).ok);
+    assert.ok(applyPlayerAction(t, 'sb', { type: 'raise', amount: 40 }).ok);
+    if (hand === 'top pair') assert.ok(raises() <= 2);
+    else assert.ok(raises() > 0 && raises() < 20, hand + ' must mix check-raises');
+    assert.ok(applyPlayerAction(t, 'bb', { type: 'raise', amount: 160 }).ok);
+    assert.ok(applyPlayerAction(t, 'sb', { type: 'fold' }).ok);
+    const report = generateHandReview({ record: t.handHistory[0], heroId: 'bb' })!;
+    const [first, second] = report.streets[1].heroDecisions;
+    assert.equal(first.recommendedAction, 'check');
+    assert.equal(first.verdict, 'optimal');
+    if (hand !== 'top pair') assert.match(second.analysis, /过牌加注/);
+    const wb = await solveGtoSpotServer(buildSpotAnalysisRequestPayload(report, first));
+    assert.ok(wb.ok);
+    assert.ok(wb.data.gtoMatrix.every(cell => cell.mix.raise <= 10));
+  }
+});
+
+test('river reviews distinguish nut removal from missed draws and never suggest future protection', async () => {
+  const t = createTableState('river', 10, 20, 2000);
+  addPlayerToTable(t, { id: 'sb', name: 'SB', chips: 2000 });
+  addPlayerToTable(t, { id: 'bb', name: 'BB', chips: 2000 });
+  startNewHand(t, () => 0.4, 1000);
+  assert.ok(applyPlayerAction(t, 'sb', { type: 'raise', amount: 60 }).ok);
+  assert.ok(applyPlayerAction(t, 'bb', { type: 'call' }).ok);
+  for (let i = 0; i < 5; i++) assert.ok(applyPlayerAction(t, t.currentTurnPlayerId!, { type: 'check' }).ok);
+  t.communityCards = [{ rank: 13, suit: 'hearts' }, { rank: 8, suit: 'hearts' },
+    { rank: 3, suit: 'diamonds' }, { rank: 10, suit: 'clubs' }, { rank: 6, suit: 'hearts' }];
+  t.players[0].holeCards = [{ rank: 14, suit: 'hearts' }, { rank: 5, suit: 'clubs' }];
+  assert.ok(applyPlayerAction(t, 'sb', { type: 'raise', amount: 90 }).ok);
+  assert.ok(applyPlayerAction(t, 'bb', { type: 'fold' }).ok);
+  const record = t.handHistory[0];
+  const review = () => generateHandReview({ record, heroId: 'sb' })!;
+  const report = review();
+  const river = report.streets[3].heroDecisions[0];
+  assert.match(river.analysis, /阻断/);
+  assert.ok(river.evidence.cfr);
+  const request = buildSpotAnalysisRequestPayload(report, river);
+  const bluff = await solveGtoSpotServer(request);
+  assert.ok(bluff.ok);
+  // Measure the benefit of removing nut flushes, without requiring every
+  // blocker to bluff when checking still wins at showdown.
+  assert.equal(bluff.data.source, 'cfr');
+  const noBlocker = await solveGtoSpotServer({ ...request,
+    heroHoleCards: [{ rank: 14, suit: 'spades' }, { rank: 5, suit: 'clubs' }] });
+  assert.ok(noBlocker.ok);
+  assert.equal(noBlocker.data.recommendedAction, 'check');
+  const betEV = (options: typeof bluff.data.actionOptions) =>
+    options.find(o => o.key === 'raise' && o.sizePctPot === 75)!.evBB!;
+  assert.ok(betEV(bluff.data.actionOptions) > betEV(noBlocker.data.actionOptions));
+  assert.equal(bluff.data.recommendedAction, river.recommendedAction);
+  assert.equal(bluff.data.heroActionEvBB, betEV(bluff.data.actionOptions));
+  assert.equal(river.verdict, 'mistake');
+  const bet = record.actions!.find(a => a.street === 'river' && a.playerId === 'sb')!;
+  bet.amountAdded = 91;
+  const offTree = review().streets[3].heroDecisions[0];
+  assert.equal(offTree.verdict, 'unpriced');
+  assert.match(offTree.analysis, /树外/);
+  bet.amountAdded = 90;
+  record.players[0].holeCards = [{ rank: 14, suit: 'hearts' }, { rank: 5, suit: 'hearts' }];
+  const value = review().streets[3].heroDecisions[0];
+  assert.doesNotMatch(value.analysis + value.suggestion, /追牌|听牌|免费看牌|后续街道|反超风险/);
+});
+
+test('turn draw facing an overbet jam can fold without MDF or implied odds penalties', () => {
+  const t = createTableState('turn', 10, 20, 2000);
+  addPlayerToTable(t, { id: 'sb', name: 'SB', chips: 2000 });
+  addPlayerToTable(t, { id: 'bb', name: 'BB', chips: 2000 });
+  startNewHand(t, () => 0.4, 1000);
+  applyPlayerAction(t, 'sb', { type: 'raise', amount: 60 });
+  applyPlayerAction(t, 'bb', { type: 'call' });
+  applyPlayerAction(t, 'bb', { type: 'check' });
+  applyPlayerAction(t, 'sb', { type: 'check' });
+  t.communityCards = [{ rank: 13, suit: 'spades' }, { rank: 9, suit: 'spades' },
+    { rank: 7, suit: 'hearts' }, { rank: 2, suit: 'diamonds' }];
+  applyPlayerAction(t, 'bb', { type: 'check' });
+  applyPlayerAction(t, 'sb', { type: 'raise', amount: 1940 });
+  for (const rank of [5, 7, 9, 13] as const) {
+    t.players[1].holeCards = [{ rank, suit: 'spades' }, { rank: 4, suit: 'spades' }];
+    if (rank === 9 || rank === 13) t.players[1].holeCards[0].suit = 'clubs';
+    assert.equal(chooseBotAction(t, 'bb', () => 0.5).type, 'fold', String(rank));
+  }
+  t.players[1].holeCards = [{ rank: 5, suit: 'spades' }, { rank: 4, suit: 'spades' }];
+  assert.ok(applyPlayerAction(t, 'bb', { type: 'fold' }).ok);
+  const report = generateHandReview({ record: t.handHistory[0], heroId: 'bb' })!;
+  const decision = report.streets[2].heroDecisions[1];
+  assert.equal(decision.recommendedAction, 'fold');
+  assert.equal(decision.verdict, 'optimal');
+  assert.doesNotMatch(JSON.stringify(report), /MDF|最低防守|最小防守|过度弃牌/);
+});
+
+test('middle pair faces less pressure after two checks than after two barrels, including on the server', async () => {
+  const spot = async (barrels: boolean) => {
+    const t = createTableState('pressure', 10, 20, 5000);
+    addPlayerToTable(t, { id: 'sb', name: 'SB', chips: 5000 });
+    addPlayerToTable(t, { id: 'bb', name: 'BB', chips: 5000 });
+    startNewHand(t, () => 0.4, 1000);
+    t.players[1].holeCards = [{ rank: 8, suit: 'hearts' }, { rank: 9, suit: 'hearts' }];
+    applyPlayerAction(t, 'sb', { type: 'raise', amount: 60 });
+    applyPlayerAction(t, 'bb', { type: 'call' });
+    for (let i = 0; i < 2; i++) {
+      applyPlayerAction(t, 'bb', { type: 'check' });
+      if (barrels) {
+        applyPlayerAction(t, 'sb', { type: 'raise', amount: t.pot / 2 });
+        applyPlayerAction(t, 'bb', { type: 'call' });
+      } else applyPlayerAction(t, 'sb', { type: 'check' });
+    }
+    t.communityCards = [{ rank: 13, suit: 'spades' }, { rank: 8, suit: 'diamonds' },
+      { rank: 3, suit: 'clubs' }, { rank: 2, suit: 'spades' }, { rank: 6, suit: 'hearts' }];
+    applyPlayerAction(t, 'bb', { type: 'check' });
+    applyPlayerAction(t, 'sb', { type: 'raise', amount: t.pot * 2 / 3 });
+    const action = chooseBotAction(t, 'bb', () => 0.5);
+    assert.ok(applyPlayerAction(t, 'bb', { type: 'fold' }).ok);
+    const report = generateHandReview({ record: t.handHistory[0], heroId: 'bb' })!;
+    const decision = report.streets[3].heroDecisions[1];
+    const solved = await solveGtoSpotServer(buildSpotAnalysisRequestPayload(report, decision));
+    assert.ok(solved.ok);
+    assert.equal(solved.data.recommendedAction, decision.recommendedAction);
+    return { action, decision, solved: solved.data };
+  };
+  assert.equal((await spot(false)).action.type, 'call');
+  const triple = await spot(true);
+  assert.equal(triple.action.type, 'fold');
+  assert.equal(triple.decision.recommendedAction, 'fold');
+  // Recheck the concrete EVs after refining river convergence.
+  assert.equal(triple.decision.verdict, 'optimal');
+  assert.equal(triple.solved.evGrade, 'best');
+  assert.equal(triple.solved.heroActionEvBB, 0);
+  assert.ok(triple.solved.actionOptions.find(a => a.key === 'call')!.evBB! < 0);
+  assert.ok(triple.solved.evLossBB! <= 0.05);
+});
+
+test('a real cold 3-bet node excludes calls without suppressing the opener’s defense', async () => {
+  const table = createTableState('three-bet', 10, 20, 2000);
+  for (const id of ['btn', 'sb', 'bb', 'hj', 'co']) {
+    addPlayerToTable(table, { id, name: id, chips: 2000 });
+  }
+  startNewHand(table, () => 0.4, 1000);
+  table.players[0].holeCards = [{ rank: 10, suit: 'clubs' }, { rank: 10, suit: 'spades' }];
+  table.players[3].holeCards = [{ rank: 10, suit: 'hearts' }, { rank: 10, suit: 'diamonds' }];
+  assert.ok(applyPlayerAction(table, 'hj', { type: 'raise', amount: 50 }).ok);
+  assert.ok(applyPlayerAction(table, 'co', { type: 'raise', amount: 180 }).ok);
+  assert.equal(chooseBotAction(table, 'btn', () => 0.01).type, 'fold');
+  for (const id of ['btn', 'sb', 'bb']) assert.ok(applyPlayerAction(table, id, { type: 'fold' }).ok);
+  assert.equal(chooseBotAction(table, 'hj', () => 0.5).type, 'call');
+  assert.ok(applyPlayerAction(table, 'hj', { type: 'fold' }).ok);
+  for (const heroId of ['btn', 'hj']) {
+    const report = generateHandReview({ record: table.handHistory[0], heroId })!;
+    const decision = report.streets[0].heroDecisions.at(-1)!;
+    const solved = await solveGtoSpotServer(buildSpotAnalysisRequestPayload(report, decision));
+    assert.ok(solved.ok);
+    if (heroId === 'btn') {
+      assert.equal(decision.recommendedAction, 'fold');
+      assert.ok(solved.data.gtoMatrix.every(c => c.mix.call === 0));
+      assert.match(decision.analysis, /冷接/);
+    } else {
+      assert.equal(decision.recommendedAction, 'call');
+      assert.ok(solved.data.gtoMatrix.find(c => c.hand === 'TT')!.mix.call > 50);
+    }
+  }
+});
+
+test('postflop short all-in does not prevent a legal raise with a live third player', async () => {
+  const t = createTableState('side-pot', 10, 20, 2000);
+  for (const id of ['btn', 'sb', 'bb']) addPlayerToTable(t, { id, name: id, chips: id === 'sb' ? 140 : 2000 });
+  startNewHand(t, () => 0.4, 1000);
+  applyPlayerAction(t, 'btn', { type: 'raise', amount: 60 });
+  applyPlayerAction(t, 'sb', { type: 'call' });
+  applyPlayerAction(t, 'bb', { type: 'call' });
+  t.communityCards = [{ rank: 8, suit: 'hearts' }, { rank: 3, suit: 'diamonds' }, { rank: 2, suit: 'clubs' }];
+  t.players[0].holeCards = [{ rank: 8, suit: 'diamonds' }, { rank: 8, suit: 'spades' }];
+  assert.ok(applyPlayerAction(t, 'sb', { type: 'raise', amount: 80 }).ok);
+  assert.equal(getAvailableActions(t, 'bb')?.canRaise, true);
+  assert.ok(applyPlayerAction(t, 'bb', { type: 'fold' }).ok);
+  assert.equal(getAvailableActions(t, 'btn')?.canRaise, false);
+  assert.ok(applyPlayerAction(t, 'btn', { type: 'call' }).ok);
+  const record = t.handHistory[0];
+  const bb = generateHandReview({ record, heroId: 'bb' })!;
+  assert.equal(bb.streets[1].heroDecisions[0].evidence.canRaise, true);
+  const report = generateHandReview({ record, heroId: 'btn' })!;
+  const call = report.streets[1].heroDecisions[0];
+  assert.equal(call.recommendedAction, 'call');
+  const result = await solveGtoSpotServer(buildSpotAnalysisRequestPayload(report, call));
+  assert.ok(result.ok);
+  assert.equal(result.data.recommendedAction, 'call');
+  assert.deepEqual(result.data.actionOptions.map(o => o.key), ['call', 'fold']);
+});
+
+test('a tiny heads-up shove uses the remaining price in bot, review and both matrices', async () => {
+  const t = createTableState('tiny', 10, 20, 2000);
+  addPlayerToTable(t, { id: 'sb', name: 'SB', chips: 22 });
+  addPlayerToTable(t, { id: 'bb', name: 'BB', chips: 2000 });
+  startNewHand(t, () => 0.4, 1000);
+  t.players[1].holeCards = [{ rank: 7, suit: 'spades' }, { rank: 2, suit: 'hearts' }];
+  assert.ok(applyPlayerAction(t, 'sb', { type: 'raise', amount: 22 }).ok);
+  assert.equal(chooseBotAction(t, 'bb', () => 0.99).type, 'call');
+  assert.ok(applyPlayerAction(t, 'bb', { type: 'call' }).ok);
+  const report = generateHandReview({ record: t.handHistory[0], heroId: 'bb', startingChips: 2000 })!;
+  const decision = report.streets[0].heroDecisions[0];
+  assert.equal(decision.evidence.toCall, 2);
+  assert.equal(decision.evidence.potOddsPct, 4.5);
+  assert.equal(decision.recommendedAction, 'call');
+  const server = await solveGtoSpotServer(buildSpotAnalysisRequestPayload(report, decision));
+  assert.ok(server.ok);
+  for (const wb of [buildGtoSpotWorkbench({ report, decision }), server.data]) {
+    assert.deepEqual(wb.gtoMatrix.find(c => c.hand === '72o')?.mix, { call: 100, raise: 0, fold: 0, check: 0 });
+  }
+});
+
+test('royal flush on board always calls and the same action keeps its EV across both replays', async () => {
+  for (const action of ['call', 'fold'] as const) {
+    const t = createTableState('split', 5, 10, 550);
+    addPlayerToTable(t, { id: 'hero', name: 'Hero', chips: 550 });
+    addPlayerToTable(t, { id: 'villain', name: 'Villain', chips: 550 });
+    startNewHand(t, () => 0.4, 1000);
+    const play = (type: 'raise' | 'call' | 'fold' | 'check', amount?: number) =>
+      assert.ok(applyPlayerAction(t, t.currentTurnPlayerId!, { type, amount }).ok);
+    play('raise', 50);
+    play('call');
+    for (let i = 0; i < 4; i++) play('check');
+    t.communityCards = ([10, 11, 12, 13, 14] as const).map(rank => ({ rank, suit: 'spades' }));
+    t.players[0].holeCards = [{ rank: 7, suit: 'hearts' }, { rank: 2, suit: 'clubs' }];
+    t.players[1].holeCards = [{ rank: 4, suit: 'clubs' }, { rank: 4, suit: 'hearts' }];
+    play('raise', 500);
+    assert.equal(t.pot, 600);
+    assert.equal(t.currentTurnPlayerId, 'hero');
+    if (action === 'call') {
+      const decisions = Array.from({ length: 1000 }, (_, i) => chooseBotAction(t, 'hero', () => (i + 0.5) / 1000));
+      assert.equal(decisions.filter(a => a.type === 'call').length, 1000);
+    }
+    play(action);
+    assert.equal(t.players[0].chips, action === 'call' ? 550 : 500);
+    const report = generateHandReview({ record: t.handHistory[0], heroId: 'hero', startingChips: 550 })!;
+    const decision = report.streets.find(s => s.street === 'river')!.heroDecisions[0];
+    const req = buildSpotAnalysisRequestPayload(report, decision);
+    const server = await solveGtoSpotServer(req);
+    assert.ok(server.ok);
+    for (const wb of [buildGtoSpotWorkbench({ report, decision }), server.data]) {
+      assert.equal(wb.actionOptions.find(o => o.key === 'fold')?.evBB, 0);
+      assert.equal(wb.actionOptions.find(o => o.key === 'call')?.evBB, 5);
+      assert.equal(wb.evLossBB, action === 'fold' ? 5 : 0);
+      assert.equal(wb.actionOptions.find(o => o.key === 'call')?.gtoFreqPct, 100);
+    }
+  }
 });

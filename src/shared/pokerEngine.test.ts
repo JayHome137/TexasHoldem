@@ -365,8 +365,8 @@ test('WSOP/TDA Rule 47: incomplete short all-in does NOT reopen raising for play
 
 test('uncalled excess bet is refunded cleanly at showdown without falsely crediting a showdown win', () => {
   const table = createTableState('ROOM_UNCALLED', 10, 20, 2000);
-  addPlayerToTable(table, { id: 'short', name: 'Short', chips: 100 });
   addPlayerToTable(table, { id: 'deep', name: 'Deep', chips: 1000 });
+  addPlayerToTable(table, { id: 'short', name: 'Short', chips: 100 });
 
   startNewHand(table, () => 0.4, 1000);
   // Force deterministic hands so Short wins main pot (A-A) while Deep loses (7-2)
@@ -392,9 +392,9 @@ test('uncalled excess bet is refunded cleanly at showdown without falsely credit
     { suit: 'hearts', rank: 12 },
   ];
 
-  // Short (SB/Dealer) goes all-in for 100, Deep raises to 400 (300 uncalled excess!)
-  applyPlayerAction(table, 'short', { type: 'raise', amount: 100 }, 1100);
-  applyPlayerAction(table, 'deep', { type: 'raise', amount: 400 }, 1200);
+  // Deep opens for 400, Short can only call 100. The remaining 300 must be refunded.
+  assert.ok(applyPlayerAction(table, 'deep', { type: 'raise', amount: 400 }, 1100).ok);
+  assert.ok(applyPlayerAction(table, 'short', { type: 'call' }, 1200).ok);
 
   assert.equal(table.phase, 'showdown');
   // Only Short won the 200 main pot; Deep's 300 uncalled excess is refunded, NOT a win!

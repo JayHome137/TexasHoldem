@@ -275,14 +275,6 @@ export function RangeStrategyMatrix({
             {activeCell.mix.fold > 0 && (
               <span className="text-[#8A9490]">弃牌 {activeCell.mix.fold}%</span>
             )}
-            <span aria-hidden="true" className="text-white/20">|</span>
-            <span
-              className={`font-semibold ${
-                activeCell.evBB >= 0 ? 'text-[#8CC9AA]' : 'text-[#E07A7A]'
-              }`}
-            >
-              EV {activeCell.evBB >= 0 ? `+${activeCell.evBB.toFixed(2)}` : activeCell.evBB.toFixed(2)} BB
-            </span>
             {mode === 'exploit' && typeof activeCell.deltaRaisePct === 'number' && (
               <span
                 className={`font-semibold ${

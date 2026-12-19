@@ -1,12 +1,10 @@
-import type { Card, Rank, Suit } from '../src/shared/types';
+import { postflopStrategy } from './postflopStrategy';
+import type { Card, DecisionContext, Rank, Suit } from '../src/shared/types';
 import {
-  analyzeBoardTexture,
   computeGeometricBetFraction,
   computeMdf,
   computeOptimalBluffRatio,
   encodeCardInt,
-  estimatePostflopEquity,
-  evaluateBlockers,
   getGtoPreflopMix,
   toCanonicalHandKey,
   type BlockerProfile,
@@ -19,7 +17,8 @@ import type { ExploitPlan, OpponentExploitRead } from './opponentProfiler';
 const VALID_SUITS = new Set<Suit>(['spades', 'hearts', 'diamonds', 'clubs']);
 const VALID_POSITIONS = new Set<GtoPosition>(['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB']);
 
-export interface GtoCoachRequest {
+export interface GtoCoachRequest extends DecisionContext {
+  heroIsPfa?: boolean;
   holeCards: Card[];
   communityCards?: Card[];
   position?: GtoPosition;
@@ -133,7 +132,11 @@ export function evaluateGtoSpot(
       facingBetBB: (toCall + bigBlind) / bigBlind,
       effectiveStackBB,
       isHeadsUp: opponents === 1,
+      activeOpponents: opponents,
+      potOddsPct: Number((potOdds * 100).toFixed(1)),
       canCheck: toCall === 0,
+      coldFacingThreeBet: raw.coldFacingThreeBet === true,
+      canRaise: raw.canRaise !== false && toCall < effectiveStack,
     });
 
     let recommendedAction: 'raise' | 'call' | 'check' | 'fold' = 'fold';
@@ -156,7 +159,7 @@ export function evaluateGtoSpot(
 
     const rationale =
       effectiveStackBB <= 15
-        ? `短码 ${effectiveStackBB}BB Nash 均衡区间：${position} 持 ${canonicalHand}，全下频率 ${Math.round(mix.raise * 100)}%，跟注 ${Math.round(mix.call * 100)}%。`
+        ? `短码 ${effectiveStackBB}BB 参考范围，${position} 持 ${canonicalHand}，全下频率 ${Math.round(mix.raise * 100)}%，跟注 ${Math.round(mix.call * 100)}%。`
         : `${position} 位持 ${canonicalHand}（面对 ${facingRaises} 次加注）：GTO 混合策略 加注 ${Math.round(mix.raise * 100)}% / 跟注 ${Math.round(mix.call * 100)}% / 弃牌 ${Math.round(mix.fold * 100)}%。`;
 
     return {
@@ -183,54 +186,24 @@ export function evaluateGtoSpot(
   const street =
     communityCards.length === 3 ? 'flop' : communityCards.length === 4 ? 'turn' : 'river';
   const streetsRemaining = street === 'flop' ? 3 : street === 'turn' ? 2 : 1;
-  const boardTexture = analyzeBoardTexture(communityCards);
-  const blockers = evaluateBlockers(holeCards, communityCards, boardTexture);
+  const strategy = postflopStrategy({
+    holeCards, board: communityCards, bigBlind, pot, toCall, raises: facingRaises,
+    heroIsPfa: raw.heroIsPfa === true, activeOpponents: opponents, stackBehind: effectiveStack,
+    canRaise: raw.canRaise !== false, checkedBeforeBet: raw.checkedBeforeBet === true,
+    inPosition: raw.inPosition ?? position === 'BTN', isDonkSpot: raw.isDonkSpot === true,
+    priorBarrels: Math.max(0, Math.min(2, Math.floor(Number(raw.priorBarrels) || 0))),
+  });
+  const { recommendedAction, texture: boardTexture, blockers } = strategy;
+  const equity = Number(strategy.equity.toFixed(4));
   const geometricBetFraction = Number(
     computeGeometricBetFraction(pot, effectiveStack, streetsRemaining).toFixed(3)
   );
-  const villainTightness = toCall > 0 ? Math.min(0.65, 0.25 + (toCall / potBeforeBet) * 0.25) : 0.22;
-  const equity = Number(
-    estimatePostflopEquity({
-      holeCards,
-      board: communityCards,
-      opponentCount: opponents,
-      villainTightness,
-      iterations: 220,
-    }).toFixed(4)
-  );
-
-  let recommendedAction: 'raise' | 'call' | 'check' | 'fold';
-  let recommendedSizeBB: number | null = null;
-  let rationale: string;
-
-  if (toCall === 0) {
-    if (equity >= 0.66) {
-      recommendedAction = 'raise';
-      const frac = boardTexture.isDryHighBoard && street === 'flop' ? 0.33 : Math.min(1.0, Math.max(0.5, geometricBetFraction));
-      recommendedSizeBB = Number(((pot * frac) / bigBlind).toFixed(1));
-      rationale = `胜率 ${(equity * 100).toFixed(1)}% 领先范围，建议价值下注约 ${Math.round(frac * 100)}% 底池（几何尺度 ${Math.round(geometricBetFraction * 100)}%）。`;
-    } else if (street === 'river' && equity <= 0.25 && blockers.bluffScore >= 0.5) {
-      recommendedAction = 'raise';
-      recommendedSizeBB = Number(((pot * 0.75) / bigBlind).toFixed(1));
-      rationale = `持有关键阻断牌（阻断评分 ${(blockers.bluffScore * 100).toFixed(0)}%），可在河牌以约 ${Math.round(computeOptimalBluffRatio(pot * 0.75, pot) * 100)}% 均衡诈唬占比执行极化偷池。`;
-    } else {
-      recommendedAction = 'check';
-      rationale = `中等摊牌价值或边缘胜率（${(equity * 100).toFixed(1)}%），建议控池让牌保护过牌范围。`;
-    }
-  } else {
-    if (equity >= 0.8) {
-      recommendedAction = 'raise';
-      const target = toCall + (pot + toCall) * 0.66;
-      recommendedSizeBB = Number((target / bigBlind).toFixed(1));
-      rationale = `绝对牌力领先（胜率 ${(equity * 100).toFixed(1)}% >> 底池赔率 ${(potOdds * 100).toFixed(1)}%），建议价值加注打满价值。`;
-    } else if (equity >= potOdds + 0.02) {
-      recommendedAction = 'call';
-      rationale = `估算胜率 ${(equity * 100).toFixed(1)}% 高于所需底池赔率 ${(potOdds * 100).toFixed(1)}%（MDF ${(mdf * 100).toFixed(1)}%），建议跟注防守。`;
-    } else {
-      recommendedAction = 'fold';
-      rationale = `估算胜率 ${(equity * 100).toFixed(1)}% 低于底池赔率 ${(potOdds * 100).toFixed(1)}%，面对当前尺度建议弃牌止损。`;
-    }
-  }
+  const cfrBet = strategy.cfr?.actions.filter(a => a.key === 'raise')
+    .sort((a,b) => b.frequency - a.frequency)[0];
+  const target = cfrBet?.amount ?? toCall + (pot + toCall) * strategy.betPct / 100;
+  const recommendedSizeBB = recommendedAction === 'raise'
+    ? Number((Math.min(effectiveStack, target) / bigBlind).toFixed(1)) : null;
+  const rationale = strategy.analysis + strategy.suggestion;
 
   return {
     ok: true,
@@ -307,7 +280,7 @@ export async function evaluateGtoSpotWithCoach(
           {
             role: 'system',
             content:
-              '你是专业无限注德州扑克 GTO 与剥削策略教练。请基于给定的精确数学指标（手牌、位置、胜率、底池赔率、MDF、阻断牌、建议动作，以及可选的贝叶斯对手画像与 RNR 剥削建议），用 2-3 句简明中文给出实战思路与注意事项，不要编造数据。',
+              '你是专业无限注德州扑克 GTO 与剥削策略教练。请基于给定的局面与估算（手牌、位置、胜率、底池赔率、阻断牌、建议动作，以及可选的贝叶斯对手画像与 RNR 剥削建议），用 2-3 句简明中文给出实战思路与注意事项，不要编造数据。',
           },
           {
             role: 'user',
@@ -317,7 +290,6 @@ export async function evaluateGtoSpotWithCoach(
               position: base.position,
               effectiveStackBB: base.effectiveStackBB,
               potOdds: base.potOdds,
-              mdf: base.mdf,
               equity: base.equity,
               preflopMix: base.preflopMix,
               blockers: base.blockers,

@@ -1,184 +1,215 @@
+import { cardCode } from '../src/shared/cardNotation';
 import type { PlayerAction, TableState } from '../src/shared/types';
 import { getAvailableActions } from '../src/shared/pokerEngine';
-import { chooseBotAction, evaluatePostflopStrength, resolveGtoPosition } from './botAi';
-import { analyzeBoardTexture, computeMdf, evaluateBlockers, toCanonicalHandKey } from './gtoRanges';
-import type { OpponentExploitRead, SessionOpponentProfiler } from './opponentProfiler';
-
-/**
- * Optional Hybrid LLM Tactical Advisor (PokerBench-style structured reasoning overlay).
- *
- * Design principles:
- * 1. Deterministic GTO v3 + RNR Safe Exploitation is ALWAYS the primary engine.
- * 2. When AI_BOT_ENHANCEMENT=true and DEEPSEEK_API_KEY is configured, high-leverage
- *    postflop decisions (>= 8 BB pot) may query DeepSeek within a strict 1,800ms budget
- *    using structured GTO math + live Bayesian opponent profile.
- * 3. Safety Guardrail: Any LLM suggestion is strictly verified against legal actions and
- *    cannot override clear mathematical nuts folds or illegal sizings; timeouts/errors
- *    fall back silently to the deterministic GTO+RNR action with zero gameplay stall.
- */
+import { resolveGtoPosition } from './botAi';
+import { showdownGuarantee } from './postflopStrategy';
+import { toCanonicalHandKey, type RangeTilt } from './gtoRanges';
+import type { SessionOpponentProfiler } from './opponentProfiler';
+import { modelConfig, requestBotJson, type BotModelSettings } from './botModel';
+import { cachedRead, checkedTilt, combineReads, compactRead, fields, playMode, type PlayMode } from './botReads';
+import { localTask, runLocal, type LocalResult } from './localDecision';
+import { runWorker } from './decisionPool';
 
 export interface BotAdvisorDecision {
   action: PlayerAction;
   source: 'gto-rnr' | 'gto-rnr+llm';
   llmRationale?: string;
+  adviceStatus?: 'accepted' | 'guarded' | 'timeout' | 'error' | 'invalid';
+  httpStatus?: number;
+  rangeUpdated?: boolean;
+  profileUsed?: boolean;
+  localEvDeltaBB?: number;
+  adjustedEquityPct?: number;
+  frequencyDistancePct?: number;
+  adjustedMaxEvBB?: number;
+  emergency?: boolean;
 }
-
-export async function chooseBotActionWithAiEnhancement(params: {
+export interface AdvisorRequest extends BotModelSettings {
   state: TableState;
   botId: string;
   profiler?: SessionOpponentProfiler;
   rng?: () => number;
   enableLlm?: boolean;
-  deepseekApiKey?: string;
-  deepseekBaseUrl?: string;
-  deepseekModel?: string;
   timeoutMs?: number;
-}): Promise<BotAdvisorDecision> {
-  const baseline = chooseBotAction(params.state, params.botId, params.rng, params.profiler);
-  const enabled =
-    params.enableLlm ?? process.env.AI_BOT_ENHANCEMENT?.trim().toLowerCase() === 'true';
-  const apiKey = (params.deepseekApiKey ?? process.env.DEEPSEEK_API_KEY ?? '').trim();
+  mode?: PlayMode;
+  worker?: boolean;
+  signal?: AbortSignal;
+  deadline?: number;
+  onLocal?: (action: PlayerAction) => void;
+}
 
-  if (!enabled || !apiKey) {
-    return { action: baseline, source: 'gto-rnr' };
-  }
+export function legalAction(state: TableState, id: string, action: PlayerAction) {
+  const a = getAvailableActions(state, id);
+  if (!a) return false;
+  if (action.type === 'raise') return a.canRaise && Number.isInteger(action.amount)
+    && action.amount! >= a.minRaiseTo && action.amount! <= a.maxRaiseTo;
+  if (action.type === 'call') return a.canCall;
+  if (action.type === 'check') return a.canCheck;
+  return action.type === 'fold' && a.canFold && !a.canCheck;
+}
 
-  const { state, botId } = params;
-  // Only invoke LLM enhancement on non-trivial postflop spots (>= 8 BB pot)
-  if (state.phase === 'preflop' || state.communityCards.length < 3 || state.pot < state.bigBlind * 8) {
-    return { action: baseline, source: 'gto-rnr' };
-  }
+export function emergencyAction(state: TableState, id: string): PlayerAction {
+  const a = getAvailableActions(state, id);
+  return { type: a?.canCheck ? 'check' : a?.canFold ? 'fold' : 'call' };
+}
 
-  const available = getAvailableActions(state, botId);
-  const bot = state.players.find((p) => p.id === botId);
-  if (!available || !bot || bot.holeCards.length < 2) {
-    return { action: baseline, source: 'gto-rnr' };
-  }
+const SYSTEM = 'NLHE opponent range analyst. Return compact JSON only: ' +
+  '{"rangeAdjustments":{"air":1,"draws":1,"pair":1,"topPair":1,"twoPair":1,"sets":1,"strong":1},' +
+  '"action":"fold|check|call|raise","betPotFrac":0.75,"reason":"short Chinese"}. ' +
+  fields + ' Infer the remaining opponent range from the public line. Account for blockers, position, ' +
+  'effective stack and sample sizes. Select a legal action, no absolute chip amounts. ' +
+  'Use betPotFrac from priced options when provided. Flop EV stops at showdown without future bets. Defer to local mix when evidence is weak.';
 
-  const strength = evaluatePostflopStrength(bot.holeCards, state.communityCards);
-  // Skip LLM call on trivial absolute nuts or pure check-back spots to preserve latency
-  if (strength >= 0.94 && baseline.type === 'raise') {
-    return { action: baseline, source: 'gto-rnr' };
-  }
+const isSame = (a: PlayerAction, b: PlayerAction) => a.type === b.type && a.amount === b.amount;
 
-  const texture = analyzeBoardTexture(state.communityCards);
-  const blockers = evaluateBlockers(bot.holeCards, state.communityCards, texture);
-  const callAmt = available.canCall ? available.callAmount : 0;
-  const mdf = computeMdf(Math.max(1, state.pot - callAmt), callAmt);
-
-  const opponents = state.players.filter((p) => p.inHand && !p.folded && p.id !== botId);
-  const primaryOpp = opponents.find((p) => !p.isBot) ?? opponents[0] ?? null;
-  const oppRead: OpponentExploitRead | null =
-    primaryOpp && params.profiler ? params.profiler.getOpponentRead(primaryOpp.id) : null;
-
-  const baseUrl = (
-    params.deepseekBaseUrl ??
-    process.env.DEEPSEEK_BASE_URL ??
-    'https://api.deepseek.com'
-  )
-    .trim()
-    .replace(/\/+$/, '');
-  const model = (params.deepseekModel ?? process.env.DEEPSEEK_MODEL ?? 'deepseek-chat').trim();
-  const timeoutMs = Math.max(500, Math.min(3500, params.timeoutMs ?? 1800));
-
-  const spotSummary = {
-    street: state.phase,
-    position: resolveGtoPosition(state, bot.seatIndex),
-    hand: toCanonicalHandKey(bot.holeCards),
-    board: state.communityCards.map((c) => `${c.rank}${c.suit[0]}`),
-    potBB: Number((state.pot / Math.max(1, state.bigBlind)).toFixed(1)),
-    toCallBB: Number((callAmt / Math.max(1, state.bigBlind)).toFixed(1)),
-    stackBB: Number((bot.chips / Math.max(1, state.bigBlind)).toFixed(1)),
-    handStrength: Number(strength.toFixed(2)),
-    mdfPct: Math.round(mdf * 100),
-    blockerScore: Number(blockers.bluffScore.toFixed(2)),
-    baselineGtoRnrAction: baseline,
-    opponentProfile: oppRead
-      ? {
-          archetype: oppRead.archetype,
-          hands: oppRead.handsObserved,
-          vpipPct: Math.round(oppRead.posterior.vpipPosterior * 100),
-          foldToBetPct: Math.round(oppRead.posterior.foldToBetPosterior * 100),
-          af: Number(oppRead.aggressionFactor.toFixed(2)),
-          leaks: oppRead.leakTags,
-        }
-      : null,
+export async function chooseBotActionWithAiEnhancement(params: AdvisorRequest): Promise<BotAdvisorDecision> {
+  const started = performance.now();
+  const deadline = Math.min(started + 4350, params.deadline ?? Infinity);
+  const mode = params.mode ?? playMode();
+  const { botId, profiler, signal } = params;
+  const roll = (params.rng ?? Math.random)();
+  const task = localTask(params.state, botId, roll, mode === 'gto' ? undefined : profiler);
+  task.training = mode === 'gto';
+  const { state } = task;
+  const solve = (tilt?: RangeTilt): Promise<LocalResult | undefined> => {
+    const job = { ...task, tilt };
+    if (deadline <= performance.now() || signal?.aborted) return Promise.resolve(undefined);
+    return params.worker ? runWorker(job, deadline, signal) : Promise.resolve(runLocal(job));
   };
-
-  try {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        max_tokens: 120,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are a high-stakes NLHE GTO+Exploitative tactical advisor. Return strictly JSON: {"action":"fold"|"check"|"call"|"raise","betPotFrac":0.33|0.5|0.66|0.75|1.0|1.25,"reason":"short zh reason"}. Keep baselineGtoRnrAction unless opponent profile strongly justifies an exploitative shift.',
-          },
-          { role: 'user', content: JSON.stringify(spotSummary) },
-        ],
-      }),
-    });
-
-    if (!res.ok) {
-      return { action: baseline, source: 'gto-rnr' };
-    }
-    const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const raw = data.choices?.[0]?.message?.content?.trim();
-    if (!raw) return { action: baseline, source: 'gto-rnr' };
-
-    const parsed = JSON.parse(raw) as {
-      action?: string;
-      betPotFrac?: number;
-      reason?: string;
-    };
-    const suggested = parsed.action;
-    const reason = typeof parsed.reason === 'string' ? parsed.reason.slice(0, 120) : undefined;
-
-    // Safety guardrails: never fold monster hands (>=0.82 strength) or free checks
-    if (suggested === 'fold') {
-      if (available.canCheck || strength >= 0.78) {
-        return { action: baseline, source: 'gto-rnr' };
-      }
-      return { action: { type: 'fold' }, source: 'gto-rnr+llm', llmRationale: reason };
-    }
-    if (suggested === 'check') {
-      if (!available.canCheck) return { action: baseline, source: 'gto-rnr' };
-      return { action: { type: 'check' }, source: 'gto-rnr+llm', llmRationale: reason };
-    }
-    if (suggested === 'call') {
-      if (!available.canCall) return { action: baseline, source: 'gto-rnr' };
-      return { action: { type: 'call' }, source: 'gto-rnr+llm', llmRationale: reason };
-    }
-    if (suggested === 'raise' && available.canRaise) {
-      const frac =
-        typeof parsed.betPotFrac === 'number' && Number.isFinite(parsed.betPotFrac)
-          ? Math.max(0.25, Math.min(1.5, parsed.betPotFrac))
-          : 0.66;
-      const basePot = Math.max(state.pot, state.bigBlind * 2);
-      const desired =
-        state.currentBet === 0
-          ? Math.round(basePot * frac)
-          : Math.round(state.currentBet + (basePot + callAmt) * frac);
-      const unit = Math.max(1, state.smallBlind);
-      const snapped = Math.round(desired / unit) * unit;
-      const clamped = Math.min(available.maxRaiseTo, Math.max(available.minRaiseTo, snapped));
-      return { action: { type: 'raise', amount: clamped }, source: 'gto-rnr+llm', llmRationale: reason };
-    }
-
-    return { action: baseline, source: 'gto-rnr' };
-  } catch {
-    return { action: baseline, source: 'gto-rnr' };
+  const local = solve();
+  local.then(value => { if (value) params.onLocal?.(value.action); }).catch(() => {});
+  const enabled = mode !== 'gto' && (params.enableLlm ?? process.env.AI_BOT_ENHANCEMENT?.trim().toLowerCase() === 'true');
+  const config = enabled ? modelConfig(params) : undefined;
+  const bot = state.players.find(p => p.id === botId);
+  const others = state.players.filter(p => p.inHand && !p.folded && p.id !== botId);
+  const available = getAvailableActions(state, botId);
+  const emergency: BotAdvisorDecision = { action: emergencyAction(state, botId), source: 'gto-rnr', emergency: true };
+  if (!config || !bot || others.length !== 1 || !available?.canRaise || state.communityCards.length < 3 ||
+    state.pot < state.bigBlind * 8 || showdownGuarantee(bot.holeCards, state.communityCards)) {
+    const result = await local;
+    return result ? { action: result.action, source: 'gto-rnr' } : emergency;
   }
+  const opponent = others[0];
+  const read = profiler?.getOpponentRead(opponent.id);
+  const prior = read && profiler ? cachedRead(profiler, opponent.id, read.handsObserved) : undefined;
+  const bb = state.bigBlind;
+  const call = available.canCall ? available.callAmount : 0;
+  const rounded = (x: number) => Math.round(x * 100) / 100;
+
+  // Send the model a priced tree even on a cold worker. The network uses
+  // only the remaining budget, leaving time for an independent re-solve.
+  const base = await local;
+  if (!base) return emergency;
+  const fallback = (status?: BotAdvisorDecision['adviceStatus']): BotAdvisorDecision =>
+    ({ action: base.action, source: 'gto-rnr', adviceStatus: status });
+  const strategy = base.strategy;
+  if (!strategy || (!strategy.cfr && strategy.mix.check === 100)) return fallback();
+  if (signal?.aborted || deadline - performance.now() < 300) return fallback('timeout');
+  const payload = {
+    street: state.phase, mode, position: resolveGtoPosition(state, bot.seatIndex),
+    hand: toCanonicalHandKey(bot.holeCards), hole: bot.holeCards.map(cardCode),
+    board: state.communityCards.map(cardCode), potBB: rounded(state.pot / bb),
+    toCallBB: rounded(call / bb), effectiveBB: rounded(Math.min(bot.chips, opponent.chips + call) / bb),
+    potOddsPct: rounded(call * 100 / (state.pot + call)),
+    legal: [available.canCheck ? 'check' : 'fold', ...(available.canCall ? ['call'] : []), 'raise'],
+    publicLine: state.currentHandActions.slice(-28).map(a => [
+      a.street, a.playerId === botId ? 'hero' : a.playerId === opponent.id ? 'villain' : 'other',
+      a.actionType, rounded(a.amountAdded / bb), rounded(a.potAfter / bb),
+    ]),
+    opponentProfile: compactRead(read), cachedRange: prior,
+    equityPct: strategy && rounded(strategy.equity * 100), localMix: strategy?.mix,
+    tree: strategy?.cfr && {
+      gapPctPot: rounded(strategy.cfr.gapPctPot), runouts: strategy.cfr.runouts,
+      horizon: state.phase === 'flop' ? 'sampled showdown' : state.phase === 'turn'
+        ? 'all rivers, grouped betting' : 'river',
+    },
+    options: strategy?.cfr?.actions.map(a => ({
+      action: a.key, evBB: rounded(a.evChips / bb), frequency: a.frequency,
+      betPotFrac: a.key === 'raise' ? rounded((a.amount - call) / (state.pot + call)) : undefined,
+    })),
+  };
+  const timeout = Math.min(params.timeoutMs ?? 3300, 3500 - (performance.now() - started),
+    deadline - performance.now() - 250);
+  const advice = await requestBotJson(config, SYSTEM, payload, timeout, signal);
+  if (signal?.aborted || performance.now() >= deadline) return fallback('timeout');
+  if (!advice.ok) return { ...fallback(advice.status), httpStatus: advice.httpStatus };
+  const raw = advice.value;
+  const live = checkedTilt(raw.rangeAdjustments);
+  if (raw.rangeAdjustments != null && !live) return fallback('invalid');
+  const suggested = raw.action;
+  const fraction = raw.betPotFrac ?? 0.75;
+  if (suggested !== 'raise' && suggested !== 'check' && suggested !== 'call' && suggested !== 'fold') return fallback('invalid');
+  if (suggested === 'raise' && (typeof fraction !== 'number' || !Number.isFinite(fraction) ||
+    fraction < 0.25 || fraction > 1.5)) return fallback('guarded');
+  if (suggested !== 'raise' && !legalAction(state, botId, { type: suggested })) return fallback('guarded');
+
+  // Re-solve with the same action roll. Never trust amounts, probabilities
+  // or EVs returned by an external model. Both trees must accept a change.
+  const tilt = combineReads(mode, read, prior, live);
+  const adjusted = tilt ? await solve(tilt) : base;
+  if (!adjusted?.strategy || signal?.aborted || performance.now() >= deadline) return fallback('timeout');
+  const localStrategy = strategy;
+  const updated = adjusted.strategy;
+  // Total variation measures strategy changes even when the same sampled
+  // action was selected. The two solves use exactly the same legal sizes.
+  const frequencyDistancePct = updated.cfr && localStrategy.cfr
+    ? updated.cfr.actions.reduce((d, a, i) =>
+      d + Math.abs(a.frequency - localStrategy.cfr!.actions[i].frequency), 0) / 2
+    : (['raise','call','check','fold'] as const).reduce((d, key) =>
+      d + Math.abs(updated.mix[key] - localStrategy.mix[key]), 0) / 2;
+  const metadata = {
+    rangeUpdated: !!tilt, profileUsed: !!prior, adjustedEquityPct: rounded(updated.equity * 100),
+    frequencyDistancePct, adjustedMaxEvBB: updated.cfr ?
+      rounded(Math.max(...updated.cfr.actions.map(a => a.evChips)) / bb) : undefined,
+  };
+  const reject = (): BotAdvisorDecision => ({ ...fallback('guarded'), ...metadata });
+  const target = Math.round(state.currentBet + (state.pot + call) * (typeof fraction === 'number' ? fraction : 0.75));
+  let candidate: PlayerAction = suggested === 'raise'
+    ? { type: 'raise', amount: Math.max(available.minRaiseTo, Math.min(available.maxRaiseTo, target)) }
+    : { type: suggested };
+  let localEvDeltaBB: number | undefined;
+  if (localStrategy.cfr && updated.cfr) {
+    const options = updated.cfr.actions;
+    const toLegalRaise = (amount: number) =>
+      Math.max(available.minRaiseTo, Math.min(available.maxRaiseTo, bot.currentBet + amount));
+    const distance = (amount: number) => Math.abs(toLegalRaise(amount) - target);
+    const opt = options.filter(a => a.key === suggested).sort((a,b) => distance(a.amount) - distance(b.amount))[0];
+    if (!opt) return reject();
+    if (suggested === 'raise') candidate.amount = toLegalRaise(opt.amount);
+    const price = (action: PlayerAction, set: typeof options) =>
+      set.find(x => x.key === action.type && (x.key !== 'raise' || toLegalRaise(x.amount) === action.amount));
+    const orig = localStrategy.cfr.actions;
+    const viable = (action: PlayerAction) => {
+      const a = price(action, orig), b = price(action, options);
+      const budget = localStrategy.pot * 0.01;
+      return a && b && b.frequency > 0 &&
+        a.evChips >= Math.max(...orig.map(o => o.evChips)) - budget &&
+        b.evChips >= Math.max(...options.map(o => o.evChips)) - budget;
+    };
+    if (!viable(candidate)) return reject();
+    // Only override the new mixed-strategy sample directly if the
+    // recommendation improves it under both priors. Otherwise retain
+    // the sampled adjustment, subject to both 1%-of-pot bounds.
+    if (!isSame(candidate, adjusted.action)) {
+      const improves = (set: typeof options) => {
+        const source = price(base.action, set), target = price(candidate, set);
+        return source && target && target.evChips > source.evChips + 1e-8;
+      };
+      if (!improves(options) || !improves(orig)) {
+        if (isSame(base.action, adjusted.action) || !viable(adjusted.action)) return reject();
+        candidate = adjusted.action;
+      }
+    }
+    const before = price(base.action, orig), after = price(candidate, orig);
+    if (before && after) localEvDeltaBB = (after.evChips - before.evChips) / bb;
+  } else {
+    // No complete EV comparison available. Require independent confirmation
+    // by the local re-solve, and take its legal size instead of the model's.
+    if (suggested !== adjusted.action.type || !updated.mix[suggested] ||
+      (!isSame(base.action, adjusted.action) && !localStrategy.mix[suggested])) return reject();
+    candidate = adjusted.action;
+  }
+  if (!legalAction(state, botId, candidate)) return reject();
+  return { source: 'gto-rnr+llm', action: candidate, adviceStatus: 'accepted', ...metadata, localEvDeltaBB,
+    llmRationale: typeof raw.reason === 'string' ? raw.reason.slice(0,120) : undefined };
 }
