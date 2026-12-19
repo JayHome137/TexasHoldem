@@ -151,6 +151,8 @@ export interface ClientTableView {
   smallBlind: number;
   bigBlind: number;
   startingChips: number;
+  allowRebuy: boolean;
+  botAutoReveal?: boolean;
   dealerSeatIndex: number;
   smallBlindSeatIndex: number | null;
   bigBlindSeatIndex: number | null;
@@ -162,12 +164,16 @@ export interface ClientTableView {
     bigBlindSeatIndex: number | null;
   };
   currentTurnPlayerId: string | null;
+  turnTimeoutSec: number;
   turnDeadline: number | null;
+  isPaused: boolean;
+  canPause: boolean;
   allInRunout: boolean;
   nextHandAt: number | null;
   autoNextHandEnabled: boolean;
   canRevealMyCards: boolean;
   pot: number;
+  sidePots: { amount: number; eligiblePlayerIds: string[]; isMain: boolean }[];
   currentBet: number;
   minRaise: number;
   communityCards: Card[];
@@ -200,6 +206,9 @@ export interface RoomSummary {
   smallBlind: number;
   bigBlind: number;
   startingChips: number;
+  turnTimeoutSec: number;
+  allowRebuy: boolean;
+  botAutoReveal?: boolean;
   createdAt: number;
 }
 
@@ -491,8 +500,9 @@ export const MOCK_TABLE_SHOWDOWN: ClientTableView = {
 1. **剥离预览外壳**：只复制目标组件文件（不拷 `DemoHarness.tsx` 或 AI Studio 自动生成的 `App.tsx`）。
 2. **接入真实容器**：在本地 `PokerTable.tsx` 或 `App.tsx` 中挂载该组件并绑定真实的 `table` / 回调（确保弹窗状态接入 `externalModalOpen` / `hotkeysDisabled`）。
 3. **检查两端兼容**：确认在 `<768px` 移动端（2D 牌桌）以及 `webglFailed` 降级模式下都不会遮挡操作区。
-4. **本地自动化守门**：执行类型检查与单元测试：
+4. **本地自动化守门**：执行类型检查、单元测试与构建：
    ```bash
    npm run lint
-   node --test --import tsx "src/shared/*.test.ts" "src/three/*.test.ts" "server/*.test.ts"
+   npm test
+   npm run build
    ```

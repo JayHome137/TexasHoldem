@@ -15,15 +15,21 @@
 | `server/db.ts` | Native `node:sqlite` (`DatabaseSync`) schema, idempotent column migrations, WAL checkpointing, redacted `hand_history` upsert. |
 | `server/authStore.ts` | Email OTP generation/lockout, SMTP (`nodemailer`) & Resend delivery, HMAC token signing/revocation. |
 | `server/roomAuth.ts` | Constant-time `X-Seat-Secret` comparison & room deletion authorization. |
-| `server/gtoRanges.ts` | 169-hand 6-max/HU preflop frequency matrices, `<=15BB` Nash push/fold, O(1) 7-card evaluator (`evaluateCardsFast`), Monte Carlo equity, MDF, blockers, geometric sizing. |
-| `server/botAi.ts` | GTO v3 + range/nut advantage + RNR safe-exploitation decision engine. |
-| `server/botAiAdvisor.ts` | Optional async DeepSeek tactical advisor (`AI_BOT_ENHANCEMENT=true`, 1.8s timeout, legal-action guardrails). |
+| `server/gtoRanges.ts` | 169-hand 6-max/HU preflop frequency matrices, `<=15BB` Nash push/fold, LUT-based bitwise 7-card evaluator (`evaluateCardsFast`), action-conditioned combo weighting, Monte Carlo equity, MDF, blockers, geometric sizing. |
+| `server/riverCfr.ts` | Local CPU vector CFR+ solver for heads-up flop (49 cyclic runouts), turn (48-river enumeration / 8 board groups), and river (full 990-combo enumeration). |
+| `server/postflopStrategy.ts` | Shared postflop decision, draw/blocker, certified split/nuts, and EV grading engine used by both bot AI and hand review. |
+| `server/preflopShowdown.ts` | Stratified 8,192-draw preflop all-in showdown equity estimator against action-conditioned ranges. |
+| `server/opponentLines.ts` | Reconstructs public per-player action lines (`open`/`threeBet`/`flat`/street sizes) for range conditioning. |
+| `server/botAi.ts` | Preflop GTO/squeeze engine + postflop CFR+/heuristic strategy + RNR safe-exploitation decision engine. |
+| `server/decisionPool.ts` / `decisionWorker.ts` / `localDecision.ts` | Bounded 2-worker `worker_threads` pool (queue <= 16), redacted decision snapshots, and compiled `dist/decision-worker.mjs` entry. |
+| `server/botAiAdvisor.ts` / `botModel.ts` / `botReads.ts` | Optional multi-provider AI tactical overlay (`AI_BOT_ENHANCEMENT=true`, 3.3s request / 4.45s turn budget, local re-solve & 1%-pot EV guardrails) plus async session-scoped opponent range reads. |
 | `server/opponentProfiler.ts` | Room-scoped Beta-Binomial Bayesian opponent profiler & RNR exploit planner. |
 | `server/gtoIsomorphism.ts` | Suit isomorphism canonicalizer (`22,100 -> 1,755` flops), LRU cache, and safe external solver script/aggregator helpers. |
-| `server/gtoSolver.ts` | 3-tier CPU GTO spot solver, Bayesian RNR Node-Lock service, and session EV leak auditor. |
+| `server/gtoSolver.ts` | Multi-tier CPU GTO spot solver (`blueprint` / `cfr` / `heuristic` / optional `texassolver`), Bayesian RNR Node-Lock service, and session EV leak auditor. |
 | `server/personaAi.ts` | Dual-provider (Gemini / DeepSeek) 6-axis persona analyzer with lazy `@google/genai` loading. |
-| `server/handReview.ts` | Street-by-street Hero decision grading and review report builder. |
-| `src/shared/*` | Pure TypeScript domain logic shared by server & client (`pokerEngine.ts`, `handEvaluator.ts`, `gtoWorkbench.ts`, `playerInsights.ts`, `achievements.ts`). |
+| `server/handReview.ts` | Street-by-street Hero decision grading (including off-tree `unpriced` handling) and review report builder. |
+| `src/shared/*` | Pure TypeScript domain logic shared by server & client (`pokerEngine.ts`, `handEvaluator.ts`, `handReplay.ts`, `handExport.ts`, `handHistorySync.ts`, `cardNotation.ts`, `gtoWorkbench.ts`, `playerInsights.ts`, `achievements.ts`). |
+| `scripts/*` | CPU simulation (`simulate-bots.ts`), paired cross-version benchmarks (`compare-bots.ts`), and opt-in paid advisor smoke tests (`compare-advisor.ts`). |
 | `src/components/*` | React 19 UI components (3D/2D table, `HandReviewModal`, `GtoSpotInspector`, `RangeStrategyMatrix`, `PersonalCenterModal`, `EmailOtpModal`). |
 | `UI_CONTRACT.md` | Stable REST & WebSocket contract for decoupled frontend/backend work. |
 | `docs/GTO_EXPLOIT_ARCHITECTURE_SPEC.md` | Mathematical reference spec for EV Loss grading, MDF, geometric sizing, and Bayesian Node-Lock (flexible reference, not a rigid constraint). |
@@ -45,13 +51,22 @@ npm run dev
 # TypeScript strict typecheck
 npm run lint
 
-# Run all 22 unit test suites (CPU-only, completes in ~2 seconds)
+# Run all 27 unit test suites (CPU-only, ~198 tests)
 npm test
 
-# Production build (Vite client + esbuild server -> dist/)
+# Reproducible bot match simulation (CPU-only, offline)
+npm run test:simulation
+
+# Cross-version paired heads-up benchmark (pass a trusted pre-built botAi bundle)
+npm run test:compare -- ./before-cfr.mjs 1000 0
+
+# Opt-in live AI advisor smoke test (calls configured provider; may incur costs)
+npm run test:advisor -- --live 12 3300 --profiles
+
+# Production build (Vite client + esbuild server & decision worker -> dist/)
 npm run build
 
-# Run compiled production bundle
+# Run compiled production bundle (requires dist/decision-worker.mjs next to dist/server.mjs)
 npm start
 ```
 
@@ -81,10 +96,10 @@ curl http://localhost:3000/api/health
 4. Document any public endpoint changes in `UI_CONTRACT.md` and add unit tests.
 
 ### Modifying Bot AI or Opponent Profiling
-1. Keep `chooseBotAction` (`server/botAi.ts`) **pure, synchronous, and `< 5 ms` per decision** on CPU.
-2. Always accept an injectable `rng: () => number` for deterministic testing.
-3. Preserve RNR safety boundaries in `server/opponentProfiler.ts`: small samples must stay close to GTO via Beta-Binomial prior shrinkage rather than chasing noisy raw ratios.
-4. Run `server/botAi.test.ts`, `server/opponentProfiler.test.ts`, and `server/gtoSolver.test.ts` after any strategy change.
+1. Keep `chooseBotAction` (`server/botAi.ts`) **pure, deterministic (injectable `rng: () => number`), and synchronous** so it can run both directly in tests/simulations and off-thread in `server/decisionPool.ts`. Preflop stays `< 5 ms`; postflop CFR+ runs in background workers under the `4.45 s` end-to-end turn ceiling.
+2. Never pass unredacted `TableState` (deck, hidden opponent cards, player PII) to workers or external AI providers — always snapshot via `localTask` (`server/localDecision.ts`).
+3. Preserve RNR safety boundaries in `server/opponentProfiler.ts` and `server/botReads.ts`: small samples must stay close to GTO via Beta-Binomial prior shrinkage rather than chasing noisy raw ratios.
+4. Run `server/botAi.test.ts`, `server/riverCfr.test.ts`, `server/decisionPipeline.test.ts`, `server/opponentProfiler.test.ts`, `server/handReview.test.ts`, and `server/gtoSolver.test.ts` after any strategy change.
 
 ### Modifying SQLite Persistence (`server/db.ts`)
 1. Schema changes MUST be idempotent (`CREATE TABLE IF NOT EXISTS`, `ensureColumn(...)`) so existing `./data/velvet_holdem.sqlite` databases upgrade seamlessly on restart.
@@ -103,4 +118,4 @@ curl http://localhost:3000/api/health
   1. `npm run lint` passes with zero errors.
   2. `npm test` passes 100% across all test suites.
   3. `npm run build` and Docker build succeed cleanly on CPU.
-  4. Verify `GET /api/health` returns `{"ok":true,"persistence":"sqlite","botEngine":"gto-v3-rnr",...}`.
+  4. Verify `GET /api/health` returns `{"ok":true,"persistence":"sqlite","botEngine":"turn-river-cfr+","botStrategyMode":"balanced",...}` and `dist/decision-worker.mjs` sits beside `dist/server.mjs`.
