@@ -44,6 +44,7 @@ import {
 } from './squidGame';
 
 export const STARTING_CHIPS = 2000;
+export const MAX_REBUY_CHIPS = 200_000;
 export const DEFAULT_SMALL_BLIND = 10;
 export const DEFAULT_BIG_BLIND = 20;
 export const DEFAULT_TURN_TIMEOUT_SEC = 30;
@@ -279,6 +280,7 @@ export function createTableState(
     anteMode?: AnteMode;
     blindSchedule?: Partial<BlindScheduleConfig> | null;
     squidGame?: Partial<SquidGameConfig> | null;
+    allowCustomRebuy?: boolean;
     hideBotPersonality?: boolean;
     defaultBotStrategyMode?: BotStrategyMode;
     now?: number;
@@ -321,6 +323,7 @@ export function createTableState(
     squidGame: createInitialSquidGameState(extra?.squidGame),
     startingChips: safeStarting,
     allowRebuy: allowRebuy !== false,
+    allowCustomRebuy: allowRebuy !== false && extra?.allowCustomRebuy !== false,
     botAutoReveal: Boolean(botAutoReveal),
     hideBotPersonality: Boolean(extra?.hideBotPersonality),
     defaultBotStrategyMode: extra?.defaultBotStrategyMode ?? 'balanced',
@@ -529,6 +532,7 @@ export function updateTableBlindSettings(
     anteMode?: AnteMode;
     blindSchedule?: Partial<BlindScheduleConfig> | null;
     manualBlindTarget?: ManualBlindTarget | null;
+    allowCustomRebuy?: boolean;
   },
   now: number = Date.now()
 ): { ok: boolean; queued?: boolean; error?: string } {
@@ -537,6 +541,16 @@ export function updateTableBlindSettings(
   const hasAnteChange =
     params.ante !== undefined || params.anteMode !== undefined;
   const hasScheduleChange = params.blindSchedule !== undefined;
+
+  if (typeof params.allowCustomRebuy === 'boolean') {
+    state.allowCustomRebuy = state.allowRebuy && params.allowCustomRebuy;
+    pushLog(
+      state,
+      state.allowCustomRebuy
+        ? '房主已开启：允许玩家自定义补码金额'
+        : '房主已关闭：自定义补码金额（仅按初始筹码补满）'
+    );
+  }
 
   let nextSb = state.pendingBlinds?.smallBlind ?? state.smallBlind;
   let nextBb = state.pendingBlinds?.bigBlind ?? state.bigBlind;
@@ -979,18 +993,68 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
   }
 }
 
-export function rebuyPlayerChips(state: TableState, playerId: string): boolean {
-  if (state.allowRebuy === false) return false;
-  const player = state.players.find((p) => p.id === playerId);
-  if (!player) return false;
-  if (player.inHand && !player.folded && state.phase !== 'waiting' && state.phase !== 'showdown') {
-    return false;
+export function rebuyPlayerChipsDetailed(
+  state: TableState,
+  playerId: string,
+  customTargetChips?: number
+): { ok: boolean; targetChips?: number; error?: string } {
+  if (state.allowRebuy === false) {
+    return { ok: false, error: '本牌桌已禁止补充筹码' };
   }
-  if (player.chips >= state.startingChips) return false;
+  const player = state.players.find((p) => p.id === playerId);
+  if (!player) {
+    return { ok: false, error: '未找到该座位玩家' };
+  }
+  if (player.inHand && !player.folded && state.phase !== 'waiting' && state.phase !== 'showdown') {
+    return { ok: false, error: '本局进行中，暂不可补充筹码' };
+  }
+
+  if (customTargetChips !== undefined) {
+    if (state.allowCustomRebuy === false) {
+      return { ok: false, error: '本牌桌未开启自定义补码金额' };
+    }
+    if (typeof customTargetChips !== 'number' || !Number.isFinite(customTargetChips)) {
+      return { ok: false, error: '请输入有效的补码金额' };
+    }
+    const minRebuy = Math.max(1, state.bigBlind);
+    const target = Math.floor(customTargetChips);
+    if (target < minRebuy || target > MAX_REBUY_CHIPS) {
+      return {
+        ok: false,
+        error: `补码金额需在 ${minRebuy.toLocaleString()} 至 ${MAX_REBUY_CHIPS.toLocaleString()} 之间`,
+      };
+    }
+    const isBusted = player.chips < state.bigBlind;
+    if (!isBusted && player.chips >= state.startingChips) {
+      return { ok: false, error: '当前筹码充足，暂无需补码' };
+    }
+    if (target <= player.chips) {
+      return {
+        ok: false,
+        error: `自定义补码目标需大于当前筹码（${player.chips.toLocaleString()}）`,
+      };
+    }
+    player.chips = target;
+    player.lastActionLabel = '补充筹码';
+    pushLog(state, `${player.name} 自定义补码至 ${target.toLocaleString()}`);
+    return { ok: true, targetChips: target };
+  }
+
+  if (player.chips >= state.startingChips) {
+    return { ok: false, error: '当前筹码已满，无需补充' };
+  }
   player.chips = state.startingChips;
   player.lastActionLabel = '补充筹码';
   pushLog(state, `${player.name} 补充了筹码至 ${state.startingChips}`);
-  return true;
+  return { ok: true, targetChips: state.startingChips };
+}
+
+export function rebuyPlayerChips(
+  state: TableState,
+  playerId: string,
+  customTargetChips?: number
+): boolean {
+  return rebuyPlayerChipsDetailed(state, playerId, customTargetChips).ok;
 }
 
 function pushLog(state: TableState, message: string): void {
@@ -2519,6 +2583,7 @@ export function sanitizeTableForPlayer(
     squidGame: state.squidGame ?? null,
     startingChips: state.startingChips,
     allowRebuy: state.allowRebuy,
+    allowCustomRebuy: state.allowRebuy && state.allowCustomRebuy !== false,
     botAutoReveal: Boolean(state.botAutoReveal),
     hideBotPersonality: Boolean(state.hideBotPersonality),
     defaultBotStrategyMode: state.defaultBotStrategyMode ?? 'balanced',

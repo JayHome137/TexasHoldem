@@ -924,6 +924,7 @@ export default function App() {
       startingChips: number;
       turnTimeoutSec: number;
       allowRebuy?: boolean;
+      allowCustomRebuy?: boolean;
       botAutoReveal?: boolean;
       hideBotPersonality?: boolean;
     }): Promise<RoomSummary | null> => {
@@ -1569,7 +1570,13 @@ export default function App() {
                 strategyMode: params.strategyMode,
               })
             }
-            onRebuy={() => sendWs({ type: "rebuy" })}
+            onRebuy={(amount) =>
+              sendWs(
+                typeof amount === "number"
+                  ? { type: "rebuy", amount }
+                  : { type: "rebuy" },
+              )
+            }
             onUpdateBlindSettings={(params) =>
               sendWs({
                 type: "update_blind_settings",
@@ -1579,6 +1586,7 @@ export default function App() {
                 anteMode: params.anteMode,
                 blindSchedule: params.blindSchedule,
                 manualBlindTarget: params.manualBlindTarget,
+                allowCustomRebuy: params.allowCustomRebuy,
               })
             }
             onUpdateSquidGameSettings={(config) =>

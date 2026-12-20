@@ -10,6 +10,7 @@ import {
   DEFAULT_TURN_TIMEOUT_SEC,
   getAvailableActions,
   rebuyPlayerChips,
+  rebuyPlayerChipsDetailed,
   rebindPlayerIdInTable,
   removePlayerFromTable,
   resolveNextHandSeats,
@@ -983,6 +984,40 @@ test('time-based blind escalation does not advance before Hand 1 after lobby idl
   assert.equal(table.smallBlind, 10);
   assert.equal(table.bigBlind, 20);
   assert.equal(table.blindEscalation?.nextLevelAt, 691_000);
+});
+
+test('custom rebuy allows busted players to enter custom chip amounts and respects allowCustomRebuy toggle', () => {
+  const table = createTableState('ROOM_CUSTOM_REBUY', 10, 20, 2000, 30, true, false, {
+    allowCustomRebuy: true,
+  });
+  addPlayerToTable(table, { id: 'p1', name: 'Hero', chips: 0 });
+  addPlayerToTable(table, { id: 'p2', name: 'Villain', chips: 2000 });
+
+  // Rejects invalid / below-BB / above-cap amounts
+  assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 10).ok, false);
+  assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 250_000).ok, false);
+  assert.equal(rebuyPlayerChipsDetailed(table, 'p1', Number.NaN).ok, false);
+
+  // Busted player can custom-rebuy to any amount in [BB, 200_000], even higher than startingChips
+  const resHigh = rebuyPlayerChipsDetailed(table, 'p1', 6500);
+  assert.equal(resHigh.ok, true);
+  assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 6500);
+
+  // Once stack >= startingChips, further custom rebuy is rejected
+  assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 10_000).ok, false);
+
+  // Busted player can also rebuy smaller than startingChips (e.g., 500)
+  table.players.find((p) => p.id === 'p1')!.chips = 0;
+  const resLow = rebuyPlayerChipsDetailed(table, 'p1', 500);
+  assert.equal(resLow.ok, true);
+  assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 500);
+
+  // Disabling allowCustomRebuy via host settings blocks custom amount while still allowing fixed startingChips rebuy
+  updateTableBlindSettings(table, { allowCustomRebuy: false });
+  table.players.find((p) => p.id === 'p1')!.chips = 0;
+  assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 5000).ok, false);
+  assert.equal(rebuyPlayerChipsDetailed(table, 'p1').ok, true);
+  assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 2000);
 });
 
 

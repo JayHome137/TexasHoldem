@@ -55,6 +55,7 @@ interface TitleScreenProps {
     startingChips: number;
     turnTimeoutSec: number;
     allowRebuy?: boolean;
+    allowCustomRebuy?: boolean;
     botAutoReveal?: boolean;
     hideBotPersonality?: boolean;
   }) => Promise<RoomSummary | null>;
@@ -134,6 +135,7 @@ export function TitleScreen({
   const [startingChips, setStartingChips] = useState<number>(2000);
   const [turnTimeoutSec, setTurnTimeoutSec] = useState<number>(30);
   const [allowRebuy, setAllowRebuy] = useState<boolean>(true);
+  const [allowCustomRebuy, setAllowCustomRebuy] = useState<boolean>(true);
   const [prevAllowRebuyBeforeEsc, setPrevAllowRebuyBeforeEsc] = useState<boolean>(true);
   const [botAutoReveal, setBotAutoReveal] = useState<boolean>(false);
   const [hideBotPersonality, setHideBotPersonality] = useState<boolean>(false);
@@ -243,12 +245,14 @@ export function TitleScreen({
         startingChips: safeStarting,
         turnTimeoutSec: safeTurnTimeout,
         allowRebuy,
+        allowCustomRebuy: allowRebuy && allowCustomRebuy,
         botAutoReveal,
         hideBotPersonality,
       });
       if (created) {
         setNewTableName('');
         setAllowRebuy(true);
+        setAllowCustomRebuy(true);
         setBotAutoReveal(false);
         setHideBotPersonality(false);
         setScheduleMode('off');
@@ -704,6 +708,37 @@ export function TitleScreen({
                   </span>
                 </span>
               </label>
+
+              {allowRebuy && (
+                <label
+                  htmlFor="create-allow-custom-rebuy-checkbox"
+                  className="flex items-start gap-2.5 rounded border border-white/[0.08] bg-[#080A0B]/70 px-3 py-2.5 cursor-pointer hover:border-white/[0.16] transition-colors select-none"
+                >
+                  <input
+                    id="create-allow-custom-rebuy-checkbox"
+                    data-testid="allow-custom-rebuy-checkbox"
+                    type="checkbox"
+                    checked={allowCustomRebuy}
+                    onChange={(e) => setAllowCustomRebuy(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#D4A853] cursor-pointer"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2 text-xs font-medium text-[#E8EDE9]">
+                      <span>允许补码时自定义金额</span>
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          allowCustomRebuy ? 'text-[#8CC9AA]' : 'text-[#7D8882]'
+                        }`}
+                      >
+                        {allowCustomRebuy ? '可自填金额' : '仅固定补满'}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-[#838D88]">
+                      开启后玩家被清空或补码时可自行填入目标筹码数（最低 1 BB，最高 200,000）
+                    </span>
+                  </span>
+                </label>
+              )}
 
               <label
                 htmlFor="create-bot-auto-reveal-checkbox"

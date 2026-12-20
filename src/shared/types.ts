@@ -534,6 +534,7 @@ export interface TableState {
   squidGame?: SquidGameState | null;
   startingChips: number;
   allowRebuy: boolean;
+  allowCustomRebuy?: boolean;
   botAutoReveal?: boolean;
   hideBotPersonality?: boolean;
   defaultBotStrategyMode?: BotStrategyMode;
@@ -620,6 +621,7 @@ export interface ClientTableView {
   squidGame?: SquidGameState | null;
   startingChips: number;
   allowRebuy: boolean;
+  allowCustomRebuy?: boolean;
   botAutoReveal?: boolean;
   hideBotPersonality?: boolean;
   defaultBotStrategyMode?: BotStrategyMode;
@@ -692,6 +694,7 @@ export interface RoomSummary {
   startingChips: number;
   turnTimeoutSec: number;
   allowRebuy: boolean;
+  allowCustomRebuy?: boolean;
   botAutoReveal?: boolean;
   hideBotPersonality?: boolean;
   createdAt: number;
@@ -755,6 +758,7 @@ export type ClientWsMessage =
       startingChips?: number;
       turnTimeoutSec?: number;
       allowRebuy?: boolean;
+      allowCustomRebuy?: boolean;
       botAutoReveal?: boolean;
       hideBotPersonality?: boolean;
       defaultBotStrategyMode?: BotStrategyMode;
@@ -790,7 +794,7 @@ export type ClientWsMessage =
       personality?: BotPersonalityName;
       strategyMode?: BotStrategyMode;
     }
-  | { type: 'rebuy' }
+  | { type: 'rebuy'; amount?: number }
   | {
       type: 'update_blind_settings';
       smallBlind?: number;
@@ -799,6 +803,7 @@ export type ClientWsMessage =
       anteMode?: AnteMode;
       blindSchedule?: Partial<BlindScheduleConfig> | null;
       manualBlindTarget?: ManualBlindTarget | null;
+      allowCustomRebuy?: boolean;
     }
   | {
       type: 'update_squid_game_settings';

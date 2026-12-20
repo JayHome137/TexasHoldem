@@ -47,6 +47,7 @@ interface BlindSettingsModalProps {
     anteMode?: AnteMode;
     blindSchedule?: Partial<BlindScheduleConfig> | null;
     manualBlindTarget?: ManualBlindTarget | null;
+    allowCustomRebuy?: boolean;
   }) => void;
   onUpdateSquidGameSettings?: (config: Partial<SquidGameConfig> | null) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
@@ -186,6 +187,10 @@ export function BlindSettingsModal({
   const [anteDirty, setAnteDirty] = useState(false);
   const [scheduleDirty, setScheduleDirty] = useState(false);
   const [manualTargetDirty, setManualTargetDirty] = useState(false);
+  const [allowCustomRebuyDraft, setAllowCustomRebuyDraft] = useState<boolean>(
+    table.allowRebuy && table.allowCustomRebuy !== false
+  );
+  const [customRebuyDirty, setCustomRebuyDirty] = useState(false);
   const [manualTarget, setManualTarget] = useState<ManualBlindTarget | null>(
     table.manualBlindTarget
   );
@@ -229,6 +234,8 @@ export function BlindSettingsModal({
     setAnteDirty(false);
     setScheduleDirty(false);
     setManualTargetDirty(false);
+    setAllowCustomRebuyDraft(table.allowRebuy && table.allowCustomRebuy !== false);
+    setCustomRebuyDirty(false);
     setManualTarget(table.manualBlindTarget);
     setBotEnabledDraft(botChatStatus.enabled);
     setApiKeyDraft('');
@@ -325,6 +332,7 @@ export function BlindSettingsModal({
       anteMode?: AnteMode;
       blindSchedule?: Partial<BlindScheduleConfig> | null;
       manualBlindTarget?: ManualBlindTarget | null;
+      allowCustomRebuy?: boolean;
     } = {};
 
     if (needBlindsPayload) {
@@ -366,6 +374,10 @@ export function BlindSettingsModal({
 
     if (manualTargetDirty) {
       payload.manualBlindTarget = manualTarget;
+    }
+
+    if (customRebuyDirty && table.allowRebuy) {
+      payload.allowCustomRebuy = allowCustomRebuyDraft;
     }
 
     if (Object.keys(payload).length > 0) {
@@ -815,6 +827,39 @@ export function BlindSettingsModal({
                 )}
               </div>
             </section>
+
+            {table.allowRebuy && (
+              <section className="rounded-lg border border-white/[0.08] bg-[#080A0B]/70 px-3.5 py-2.5">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    data-testid="settings-allow-custom-rebuy-checkbox"
+                    disabled={!isHost || isReconnecting}
+                    checked={allowCustomRebuyDraft}
+                    onChange={(e) => {
+                      setAllowCustomRebuyDraft(e.target.checked);
+                      setCustomRebuyDirty(true);
+                    }}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#D4A853] cursor-pointer disabled:opacity-50"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2 text-xs font-medium text-[#E8EDE9]">
+                      <span>允许补码时自定义金额</span>
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          allowCustomRebuyDraft ? 'text-[#8CC9AA]' : 'text-[#7D8882]'
+                        }`}
+                      >
+                        {allowCustomRebuyDraft ? '可自填金额' : '仅固定补满'}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-[#838D88]">
+                      开启后玩家被清空或补码时可自行填写目标筹码数（最低 1 BB，最高 200,000）
+                    </span>
+                  </span>
+                </label>
+              </section>
+            )}
 
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">

@@ -48,6 +48,7 @@ import {
   MAX_HAND_HISTORY,
   STARTING_CHIPS,
   rebuyPlayerChips,
+  rebuyPlayerChipsDetailed,
   rebindPlayerIdInTable,
   removePlayerFromTable,
   resolveNextHandSeats,
@@ -421,6 +422,7 @@ function createCustomRoom(params: {
   startingChips?: number;
   turnTimeoutSec?: number;
   allowRebuy?: boolean;
+  allowCustomRebuy?: boolean;
   botAutoReveal?: boolean;
   hideBotPersonality?: boolean;
   defaultBotStrategyMode?: BotStrategyMode;
@@ -500,6 +502,7 @@ function createCustomRoom(params: {
         anteMode: params.anteMode,
         blindSchedule: params.blindSchedule,
         squidGame: params.squidGame,
+        allowCustomRebuy: params.allowCustomRebuy,
         hideBotPersonality: Boolean(params.hideBotPersonality),
         defaultBotStrategyMode: isBotStrategyMode(params.defaultBotStrategyMode)
           ? params.defaultBotStrategyMode
@@ -652,6 +655,7 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     startingChips: ctx.state.startingChips,
     turnTimeoutSec: ctx.state.turnTimeoutSec,
     allowRebuy: ctx.state.allowRebuy,
+    allowCustomRebuy: ctx.state.allowRebuy && ctx.state.allowCustomRebuy !== false,
     botAutoReveal: Boolean(ctx.state.botAutoReveal),
     hideBotPersonality: Boolean(ctx.state.hideBotPersonality),
     createdAt: ctx.createdAt,
@@ -2108,6 +2112,7 @@ async function startServer() {
       startingChips,
       turnTimeoutSec,
       allowRebuy,
+      allowCustomRebuy,
       botAutoReveal,
       hideBotPersonality,
       defaultBotStrategyMode,
@@ -2134,6 +2139,8 @@ async function startServer() {
       turnTimeoutSec:
         typeof turnTimeoutSec === "number" ? turnTimeoutSec : undefined,
       allowRebuy: typeof allowRebuy === "boolean" ? allowRebuy : undefined,
+      allowCustomRebuy:
+        typeof allowCustomRebuy === "boolean" ? allowCustomRebuy : undefined,
       botAutoReveal:
         typeof botAutoReveal === "boolean" ? botAutoReveal : undefined,
       hideBotPersonality:
@@ -2432,6 +2439,10 @@ async function startServer() {
                 : undefined,
             allowRebuy:
               typeof msg.allowRebuy === "boolean" ? msg.allowRebuy : undefined,
+            allowCustomRebuy:
+              typeof msg.allowCustomRebuy === "boolean"
+                ? msg.allowCustomRebuy
+                : undefined,
             botAutoReveal:
               typeof msg.botAutoReveal === "boolean"
                 ? msg.botAutoReveal
@@ -3295,11 +3306,17 @@ async function startServer() {
             sendJson(ws, { type: "error", message: "本牌桌已禁止补充筹码" });
             return;
           }
-          const ok = rebuyPlayerChips(ctx.state, session.playerId);
-          if (!ok) {
+          const customAmount =
+            typeof msg.amount === "number" ? msg.amount : undefined;
+          const res = rebuyPlayerChipsDetailed(
+            ctx.state,
+            session.playerId,
+            customAmount,
+          );
+          if (!res.ok) {
             sendJson(ws, {
               type: "error",
-              message: "当前筹码已满或本局进行中，暂不可补充",
+              message: res.error ?? "当前筹码已满或本局进行中，暂不可补充",
             });
             return;
           }
@@ -3319,6 +3336,10 @@ async function startServer() {
             anteMode: msg.anteMode,
             blindSchedule: msg.blindSchedule,
             manualBlindTarget: msg.manualBlindTarget,
+            allowCustomRebuy:
+              typeof msg.allowCustomRebuy === "boolean"
+                ? msg.allowCustomRebuy
+                : undefined,
           });
           if (!res.ok) {
             sendJson(ws, {

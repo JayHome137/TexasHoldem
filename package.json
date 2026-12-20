@@ -2,7 +2,7 @@
   "name": "velvet-holdem",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "type": "module",
   "engines": {
     "node": ">=22.5.0"
