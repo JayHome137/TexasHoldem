@@ -38,6 +38,7 @@ interface SeatNodeProps {
   isNewlyJoined?: boolean;
   compact?: boolean;
   canRemoveBot?: boolean;
+  squidRemaining?: number | null;
   syncedProfile?: ResolvedPlayerAvatarProfile | null;
   onRemoveBot?: (botId: string) => void;
   onNudgePlayer?: (playerId: string) => void;
@@ -68,6 +69,7 @@ export function SeatNode({
   isNewlyJoined = false,
   compact = false,
   canRemoveBot = false,
+  squidRemaining = null,
   syncedProfile = null,
   onRemoveBot,
   onNudgePlayer,
@@ -114,6 +116,10 @@ export function SeatNode({
   const isFolded = player.inHand && player.folded && !isWinner;
   const dimmed = player.folded || !player.inHand;
   const showNonBlindPosition = Boolean(positionLabel && !isDealer && !isSmallBlind && !isBigBlind);
+  const showSquidBadge = Boolean(player.squidParticipant);
+  const squidCount = player.squidCount ?? 0;
+  const squidMult = player.squidMultiplier ?? 1;
+  const squidDesperate = showSquidBadge && squidCount === 0 && squidRemaining !== null && squidRemaining <= 2;
   const persistentActionText = (() => {
     if (!player.inHand || isFolded || isWinner) return null;
     if (player.allIn) {
@@ -364,6 +370,33 @@ export function SeatNode({
                       className="shrink-0"
                     />
                   )}
+                  {showSquidBadge && (
+                    <span
+                      data-testid={`seat-squid-badge-${player.id}`}
+                      title={
+                        squidCount === 0
+                          ? '当前 0 条鱿鱼（本轮结算赔付风险）'
+                          : `已获 ${squidCount} 条鱿鱼${squidMult > 1 ? `（全量 ${squidMult}x 翻倍）` : ''}`
+                      }
+                      className={`shrink-0 inline-flex items-center gap-0.5 rounded-full border px-1.5 py-[1px] font-mono-num text-[10px] font-bold leading-tight ${
+                        squidCount === 0
+                          ? squidDesperate
+                            ? 'border-[#F87171]/70 bg-[#2C1014]/95 text-[#FCA5A5] animate-pulse'
+                            : 'border-white/[0.16] bg-[#14181C]/90 text-[#9CA6A1]'
+                          : squidMult > 1
+                            ? 'border-[#D4A853]/85 bg-gradient-to-r from-[#2A1E0A] to-[#26111B] text-[#FCE29F] shadow-[0_0_10px_rgba(212,168,83,0.28)]'
+                            : 'border-[#34D399]/55 bg-[#0E221B]/95 text-[#9EE8C8]'
+                      }`}
+                    >
+                      <span aria-hidden="true">🦑</span>
+                      <span>×{squidCount}</span>
+                      {squidMult > 1 && (
+                        <span className="ml-0.5 rounded bg-[#F472B6]/25 px-1 text-[9px] text-[#FBCFE8]">
+                          {squidMult}x
+                        </span>
+                      )}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -607,6 +640,31 @@ export function SeatNode({
                     {player.botPersonality
                       ? getBotPersonalityProfile(player.botPersonality).shortLabel
                       : '陪练'}
+                  </span>
+                )}
+                {showSquidBadge && (
+                  <span
+                    data-testid={`seat-squid-badge-${player.id}`}
+                    title={
+                      squidCount === 0
+                        ? '当前 0 条鱿鱼（赔付风险）'
+                        : `已获 ${squidCount} 条鱿鱼${squidMult > 1 ? `（全量 ${squidMult}x 翻倍）` : ''}`
+                    }
+                    className={`shrink-0 inline-flex items-center gap-0.5 rounded-full border px-1.5 py-[0.5px] font-mono-num text-[9.5px] font-bold leading-tight ${
+                      squidCount === 0
+                        ? squidDesperate
+                          ? 'border-[#F87171]/70 bg-[#2C1014]/95 text-[#FCA5A5] animate-pulse'
+                          : 'border-white/[0.16] bg-[#14181C]/90 text-[#9CA6A1]'
+                        : squidMult > 1
+                          ? 'border-[#D4A853]/85 bg-gradient-to-r from-[#2A1E0A] to-[#26111B] text-[#FCE29F] shadow-[0_0_8px_rgba(212,168,83,0.25)]'
+                          : 'border-[#34D399]/55 bg-[#0E221B]/95 text-[#9EE8C8]'
+                    }`}
+                  >
+                    <span aria-hidden="true">🦑</span>
+                    <span>×{squidCount}</span>
+                    {squidMult > 1 && (
+                      <span className="text-[#FBCFE8]">{squidMult}x</span>
+                    )}
                   </span>
                 )}
               </div>

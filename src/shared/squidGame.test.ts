@@ -1,0 +1,536 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  addPlayerToTable,
+  applyPlayerAction,
+  createTableState,
+  rebindPlayerIdInTable,
+  removePlayerFromTable,
+  sanitizeTableForPlayer,
+  startNewHand,
+} from './pokerEngine';
+import {
+  computeSquidUnitChipValue,
+  getSquidTierMultiplier,
+  processSquidGameOnHandEnd,
+  sanitizeSquidGameConfig,
+  settleSquidRound,
+  updateSquidGameSettings,
+} from './squidGame';
+import type { TableState } from './types';
+
+function createSeatedTable(
+  count: number,
+  extra?: Parameters<typeof createTableState>[7],
+  startingChips = 2000
+): TableState {
+  const state = createTableState('SQ01', 10, 20, startingChips, 30, true, false, extra);
+  for (let i = 0; i < count; i++) {
+    addPlayerToTable(state, { id: `p${i + 1}`, name: `Player${i + 1}` });
+  }
+  return state;
+}
+
+/** Plays a hand where every actor except `winnerId` folds, guaranteeing `winnerId` wins uncontested. */
+function playHandToSoleWinner(state: TableState, winnerId: string, now = Date.now()): void {
+  const started = startNewHand(state, () => 0.42, now);
+  assert.equal(started.ok, true, `startNewHand failed: ${started.error}`);
+  let guard = 0;
+  while (state.phase !== 'showdown' && guard < 40) {
+    guard++;
+    const actorId = state.currentTurnPlayerId;
+    assert.ok(actorId, 'expected an active turn player');
+    if (actorId === winnerId) {
+      const res = applyPlayerAction(state, actorId, { type: 'raise', amount: state.bigBlind * 3 }, now + guard * 10);
+      if (!res.ok) {
+        const callRes = applyPlayerAction(state, actorId, { type: 'call' }, now + guard * 10);
+        assert.equal(callRes.ok, true, `winner action failed: ${callRes.error}`);
+      }
+    } else {
+      const res = applyPlayerAction(state, actorId, { type: 'fold' }, now + guard * 10);
+      assert.equal(res.ok, true, `fold failed: ${res.error}`);
+    }
+  }
+  assert.equal(state.phase, 'showdown');
+  assert.equal(state.winners.length, 1);
+  assert.equal(state.winners[0].playerId, winnerId);
+}
+
+function totalTableChips(state: TableState): number {
+  return state.players.reduce((s, p) => s + p.chips, 0);
+}
+
+test('Squid Game defaults to OFF and leaves normal Holdem untouched', () => {
+  const state = createSeatedTable(4);
+  assert.equal(state.squidGame, null);
+  const before = totalTableChips(state);
+  playHandToSoleWinner(state, 'p1');
+  assert.equal(state.squidGame, null);
+  assert.equal(totalTableChips(state), before);
+  const view = sanitizeTableForPlayer(state, 'p1');
+  assert.equal(view.squidGame, null);
+  assert.equal(view.players[0].squidParticipant, undefined);
+});
+
+test('sanitizeSquidGameConfig clamps extraSquidsK (1..6), bountyValue, baseMultiplier, and sorts tiers', () => {
+  const cfg = sanitizeSquidGameConfig({
+    enabled: true,
+    mode: 'multi_n_plus_k',
+    extraSquidsK: 99,
+    bountyUnit: 'bb',
+    bountyValue: 2.3,
+    baseMultiplier: 2,
+    tiers: [
+      { minSquids: 7, multiplier: 8 },
+      { minSquids: 3, multiplier: 2 },
+      { minSquids: 5, multiplier: 4 },
+      { minSquids: 6, multiplier: 3 }, // non-increasing vs 4x -> dropped
+    ],
+  });
+  assert.equal(cfg.extraSquidsK, 6);
+  assert.equal(cfg.bountyValue, 2.5);
+  assert.equal(cfg.baseMultiplier, 2);
+  assert.equal(computeSquidUnitChipValue(cfg, 20), 100); // 2.5 * 20 * 2
+  assert.deepEqual(
+    cfg.tiers.map((t) => [t.minSquids, t.multiplier]),
+    [
+      [3, 2],
+      [5, 4],
+      [7, 8],
+    ]
+  );
+
+  const lowK = sanitizeSquidGameConfig({ enabled: true, extraSquidsK: -3 });
+  assert.equal(lowK.extraSquidsK, 1);
+});
+
+test('Classic N-1 single squid: max 1 per player, already-safe win deals 0, last 0-squid pays all winners with chip conservation', () => {
+  const state = createSeatedTable(4, {
+    squidGame: {
+      enabled: true,
+      mode: 'classic_n_minus_1',
+      bountyUnit: 'chips',
+      bountyValue: 50,
+      baseMultiplier: 2, // unit = 100
+    },
+  });
+  const totalBefore = totalTableChips(state);
+
+  // Hand 1: p1 wins -> gets squid #1 (remaining 2/3)
+  playHandToSoleWinner(state, 'p1', 1000);
+  assert.equal(state.squidGame?.roundActive, true);
+  assert.equal(state.squidGame?.totalSquids, 3);
+  assert.equal(state.squidGame?.remainingSquids, 2);
+  assert.equal(state.squidGame?.counts.p1, 1);
+
+  // Hand 2: p1 wins again -> already has 1 squid, NO new squid dealt!
+  playHandToSoleWinner(state, 'p1', 2000);
+  assert.equal(state.squidGame?.remainingSquids, 2);
+  assert.equal(state.squidGame?.counts.p1, 1);
+  assert.equal(state.squidGame?.lastAward?.awarded, false);
+  assert.equal(state.squidGame?.lastAward?.reason, 'already_safe');
+
+  // Hand 3: p2 wins -> gets squid #2 (remaining 1/3)
+  playHandToSoleWinner(state, 'p2', 3000);
+  assert.equal(state.squidGame?.remainingSquids, 1);
+  assert.equal(state.squidGame?.counts.p2, 1);
+
+  // Hand 4: p3 wins -> gets squid #3 (remaining 0/3) -> triggers settlement!
+  // p4 (0 squids) pays 100 each to p1, p2, p3 (total -300)
+  playHandToSoleWinner(state, 'p3', 4000);
+  assert.equal(state.squidGame?.roundActive, false);
+  const report = state.squidGame?.lastSettlement;
+  if (!report) throw new Error('expected settlement report');
+  assert.equal(report.roundNumber, 1);
+  assert.equal(report.unitChipValue, 100);
+  assert.equal(report.loserCount, 1);
+  assert.equal(report.winnerCount, 3);
+  assert.equal(report.totalTransferred, 300);
+  assert.equal(report.allSafe, false);
+  assert.equal(report.anyTruncated, false);
+
+  const p4Summary = report.players.find((p) => p.playerId === 'p4')!;
+  assert.equal(p4Summary.role, 'loser');
+  assert.equal(p4Summary.actualNet, -300);
+  for (const wId of ['p1', 'p2', 'p3']) {
+    const summary: (typeof report.players)[number] | undefined = report.players.find(
+      (p) => p.playerId === wId
+    );
+    if (!summary) throw new Error(`missing summary for ${wId}`);
+    assert.equal(summary.role, 'winner');
+    assert.equal(summary.actualNet, 100);
+  }
+  assert.equal(totalTableChips(state), totalBefore);
+});
+
+test('Multi-Squid N+k tiered edition: must deal all N+k squids and applies whole-stack 3/5/7 doubling (2x/4x/8x)', () => {
+  // 4 players, N+3 = 7 squids, unit = 1BB * 1 = 20 chips
+  const state = createSeatedTable(4, {
+    squidGame: {
+      enabled: true,
+      mode: 'multi_n_plus_k',
+      extraSquidsK: 3,
+      bountyUnit: 'bb',
+      bountyValue: 1,
+      baseMultiplier: 1,
+      tiers: [
+        { minSquids: 3, multiplier: 2 },
+        { minSquids: 5, multiplier: 4 },
+        { minSquids: 7, multiplier: 8 },
+      ],
+    },
+  });
+  const totalBefore = totalTableChips(state);
+
+  // Give p1 5 squids (4x -> 5 * 4 * 20 = 400 per loser)
+  // Give p2 2 squids (1x -> 2 * 1 * 20 = 40 per loser)
+  // p3 and p4 have 0 squids (both are losers!)
+  for (let i = 0; i < 5; i++) {
+    playHandToSoleWinner(state, 'p1', 1000 + i * 1000);
+  }
+  // Still 2 squids left -> MUST NOT settle yet!
+  assert.equal(state.squidGame?.roundActive, true);
+  assert.equal(state.squidGame?.remainingSquids, 2);
+  assert.equal(state.squidGame?.counts.p1, 5);
+  assert.equal(getSquidTierMultiplier(5, state.squidGame!.config), 4);
+
+  // Verify client view exposes multiplier badge
+  const clientView = sanitizeTableForPlayer(state, 'p1');
+  const p1View = clientView.players.find((p) => p.id === 'p1')!;
+  assert.equal(p1View.squidCount, 5);
+  assert.equal(p1View.squidMultiplier, 4);
+  assert.equal(p1View.squidParticipant, true);
+
+  // Hand 6: p2 wins -> 1 squid, remaining 1 -> still active!
+  playHandToSoleWinner(state, 'p2', 7000);
+  assert.equal(state.squidGame?.roundActive, true);
+  assert.equal(state.squidGame?.remainingSquids, 1);
+
+  // Hand 7: p2 wins -> 2nd squid, remaining 0 -> SETTLEMENT!
+  playHandToSoleWinner(state, 'p2', 8000);
+  assert.equal(state.squidGame?.roundActive, false);
+  const report = state.squidGame?.lastSettlement;
+  assert.ok(report);
+  assert.equal(report.totalSquids, 7);
+  assert.equal(report.loserCount, 2);
+  assert.equal(report.winnerCount, 2);
+  // Each loser (p3, p4) owes p1 5*4*20=400 and p2 2*1*20=40 -> 440 each -> total 880
+  assert.equal(report.totalTransferred, 880);
+  assert.equal(report.players.find((p) => p.playerId === 'p1')!.actualNet, 800);
+  assert.equal(report.players.find((p) => p.playerId === 'p2')!.actualNet, 80);
+  assert.equal(report.players.find((p) => p.playerId === 'p3')!.actualNet, -440);
+  assert.equal(report.players.find((p) => p.playerId === 'p4')!.actualNet, -440);
+  assert.equal(totalTableChips(state), totalBefore);
+});
+
+test('Multi-Squid N+k 7-squid sweep applies whole-stack 8x multiplier (7 * 8 = 56 units per loser)', () => {
+  const state = createSeatedTable(
+    3,
+    {
+      squidGame: {
+        enabled: true,
+        mode: 'multi_n_plus_k',
+        extraSquidsK: 4, // N+4 = 7 squids
+        bountyUnit: 'chips',
+        bountyValue: 10,
+        baseMultiplier: 1,
+      },
+    },
+    5000
+  );
+  const totalBefore = totalTableChips(state);
+
+  for (let i = 0; i < 7; i++) {
+    playHandToSoleWinner(state, 'p1', 1000 + i * 1000);
+  }
+
+  const report = state.squidGame?.lastSettlement;
+  assert.ok(report);
+  assert.equal(report.loserCount, 2);
+  assert.equal(report.winnerCount, 1);
+  // 7 squids * 8x * 10 = 560 per loser -> 2 losers pay 1120 total
+  assert.equal(report.players.find((p) => p.playerId === 'p1')!.tierMultiplier, 8);
+  assert.equal(report.players.find((p) => p.playerId === 'p1')!.actualNet, 1120);
+  assert.equal(report.players.find((p) => p.playerId === 'p2')!.actualNet, -560);
+  assert.equal(report.players.find((p) => p.playerId === 'p3')!.actualNet, -560);
+  assert.equal(totalTableChips(state), totalBefore);
+});
+
+test('Multi-Squid N+k all-safe round (0 losers after all N+k dealt) settles cleanly with 0 transfers', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'multi_n_plus_k',
+      extraSquidsK: 1, // N+1 = 4 squids
+      bountyUnit: 'chips',
+      bountyValue: 50,
+      baseMultiplier: 1,
+    },
+  });
+  const totalBefore = totalTableChips(state);
+
+  playHandToSoleWinner(state, 'p1', 1000);
+  playHandToSoleWinner(state, 'p2', 2000);
+  playHandToSoleWinner(state, 'p3', 3000);
+  // All 3 players already have 1 squid, yet remainingSquids = 1 -> MUST NOT settle early!
+  assert.equal(state.squidGame?.roundActive, true);
+  assert.equal(state.squidGame?.remainingSquids, 1);
+
+  playHandToSoleWinner(state, 'p1', 4000);
+  assert.equal(state.squidGame?.roundActive, false);
+  const report = state.squidGame?.lastSettlement;
+  assert.ok(report);
+  assert.equal(report.allSafe, true);
+  assert.equal(report.loserCount, 0);
+  assert.equal(report.totalTransferred, 0);
+  assert.equal(report.transfers.length, 0);
+  assert.equal(totalTableChips(state), totalBefore);
+});
+
+test('Split pot / multi-winner pot awards NO squid (Locked Rule 3)', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'multi_n_plus_k',
+      extraSquidsK: 3,
+      bountyUnit: 'bb',
+      bountyValue: 2,
+      baseMultiplier: 1,
+    },
+  });
+  // Start hand 1 to initialize the squid round
+  startNewHand(state, () => 0.3, 1000);
+  assert.equal(state.squidGame?.roundActive, true);
+  assert.equal(state.squidGame?.remainingSquids, 6);
+
+  // Simulate multi-way split pot at showdown
+  state.phase = 'showdown';
+  state.winners = [
+    { playerId: 'p1', playerName: 'Player1', amount: 100, handName: '顺子', bestCards: [], netChange: 0 },
+    { playerId: 'p2', playerName: 'Player2', amount: 100, handName: '顺子', bestCards: [], netChange: 0 },
+  ];
+  const settlement = processSquidGameOnHandEnd(state, 2000);
+  assert.equal(settlement, null);
+  assert.equal(state.squidGame?.squidsDealt, 0);
+  assert.equal(state.squidGame?.remainingSquids, 6);
+  assert.equal(state.squidGame?.lastAward?.awarded, false);
+  assert.equal(state.squidGame?.lastAward?.reason, 'split_pot');
+});
+
+test('Short-stack loser pro-rata truncation strictly conserves total table chips with Largest Remainder rounding', () => {
+  const state = createSeatedTable(4, {
+    squidGame: {
+      enabled: true,
+      mode: 'multi_n_plus_k',
+      extraSquidsK: 3, // N+3 = 7
+      bountyUnit: 'chips',
+      bountyValue: 100,
+      baseMultiplier: 1,
+    },
+  });
+  // Initialize round
+  startNewHand(state, () => 0.4, 1000);
+  state.phase = 'showdown';
+  // Force counts: p1=3 (2x -> owed 600), p2=2 (1x -> owed 200), p3=2 (1x -> owed 200), p4=0 (loser, owes 1000 total)
+  state.squidGame!.counts = { p1: 3, p2: 2, p3: 2, p4: 0 };
+  state.squidGame!.squidsDealt = 7;
+  state.squidGame!.remainingSquids = 0;
+
+  // Give p4 only 101 chips (indivisible across 600:200:200 = 3:1:1!)
+  // Exact pro-rata: p1 = 60.6, p2 = 20.2, p3 = 20.2 -> base = 60, 20, 20 (sum 100), rem = 1 -> p1 gets +1 = 61!
+  state.players.find((p) => p.id === 'p1')!.chips = 2000;
+  state.players.find((p) => p.id === 'p2')!.chips = 2000;
+  state.players.find((p) => p.id === 'p3')!.chips = 2000;
+  state.players.find((p) => p.id === 'p4')!.chips = 101;
+  const totalBefore = totalTableChips(state);
+
+  const report = settleSquidRound(state, 2000);
+  assert.ok(report);
+  assert.equal(report.anyTruncated, true);
+  assert.equal(report.totalTransferred, 101);
+  assert.equal(state.players.find((p) => p.id === 'p4')!.chips, 0);
+  assert.equal(report.players.find((p) => p.playerId === 'p1')!.actualNet, 61);
+  assert.equal(report.players.find((p) => p.playerId === 'p2')!.actualNet, 20);
+  assert.equal(report.players.find((p) => p.playerId === 'p3')!.actualNet, 20);
+  assert.equal(report.players.find((p) => p.playerId === 'p4')!.actualNet, -101);
+  assert.equal(report.players.find((p) => p.playerId === 'p4')!.shortfall, 899);
+  assert.equal(
+    report.players.reduce((s, p) => s + p.actualNet, 0),
+    0
+  );
+  assert.equal(totalTableChips(state), totalBefore);
+});
+
+test('Mid-round settings changes queue into pendingConfig and take effect only on the next round', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'classic_n_minus_1',
+      bountyUnit: 'chips',
+      bountyValue: 40,
+      baseMultiplier: 1,
+    },
+  });
+
+  // Hand 1 starts Round 1 (classic N-1, total 2 squids, unit 40)
+  playHandToSoleWinner(state, 'p1', 1000);
+  assert.equal(state.squidGame?.roundActive, true);
+  assert.equal(state.squidGame?.remainingSquids, 1);
+
+  // Host switches mid-round to multi N+4 with unit 100
+  const upd = updateSquidGameSettings(state, {
+    enabled: true,
+    mode: 'multi_n_plus_k',
+    extraSquidsK: 4,
+    bountyUnit: 'chips',
+    bountyValue: 100,
+    baseMultiplier: 1,
+  });
+  assert.equal(upd.ok, true);
+  assert.equal(upd.queued, true);
+  // Active round config MUST remain unchanged!
+  assert.equal(state.squidGame?.config.mode, 'classic_n_minus_1');
+  assert.equal(state.squidGame?.unitChipValue, 40);
+  assert.equal(state.squidGame?.pendingConfig?.mode, 'multi_n_plus_k');
+
+  // Hand 2 completes Round 1 -> settles at old unit 40, then promotes pendingConfig!
+  playHandToSoleWinner(state, 'p2', 2000);
+  assert.equal(state.squidGame?.roundActive, false);
+  assert.equal(state.squidGame?.lastSettlement?.unitChipValue, 40);
+  assert.equal(state.squidGame?.config.mode, 'multi_n_plus_k');
+  assert.equal(state.squidGame?.config.extraSquidsK, 4);
+  assert.equal(state.squidGame?.pendingConfig, null);
+
+  // Hand 3 starts Round 2 with the new N+4 = 7 squids & unit 100!
+  playHandToSoleWinner(state, 'p1', 3000);
+  assert.equal(state.squidGame?.roundNumber, 2);
+  assert.equal(state.squidGame?.totalSquids, 7);
+  assert.equal(state.squidGame?.unitChipValue, 100);
+});
+
+test('rebindPlayerIdInTable migrates Squid Game participantIds, counts, and settlement history', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'multi_n_plus_k',
+      extraSquidsK: 2,
+      bountyUnit: 'chips',
+      bountyValue: 20,
+      baseMultiplier: 1,
+    },
+  });
+  playHandToSoleWinner(state, 'p1', 1000);
+  assert.equal(state.squidGame?.counts.p1, 1);
+
+  const ok = rebindPlayerIdInTable(state, 'p1', 'p1_reconnected');
+  assert.equal(ok, true);
+  assert.equal(state.squidGame?.counts.p1, undefined);
+  assert.equal(state.squidGame?.counts.p1_reconnected, 1);
+  assert.equal(state.squidGame?.participantIds.includes('p1_reconnected'), true);
+  assert.equal(state.squidGame?.lastAward?.awardedPlayerId, 'p1_reconnected');
+});
+
+test('Mid-round player leave adjusts Classic N-1 cleanly and cancels round when fewer than 2 remain', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'classic_n_minus_1',
+      bountyUnit: 'chips',
+      bountyValue: 50,
+      baseMultiplier: 1,
+    },
+  });
+  playHandToSoleWinner(state, 'p1', 1000);
+  assert.equal(state.squidGame?.roundActive, true);
+  assert.equal(state.squidGame?.remainingSquids, 1);
+
+  // p2 (0 squids) leaves while p1 has 1 squid and p3 has 0 squids -> N-1 settles immediately (p3 pays p1 50)!
+  const p1Before = state.players.find((p) => p.id === 'p1')!.chips;
+  const p3Before = state.players.find((p) => p.id === 'p3')!.chips;
+  removePlayerFromTable(state, 'p2');
+  assert.equal(state.squidGame?.roundActive, false);
+  assert.equal(state.players.find((p) => p.id === 'p1')!.chips, p1Before + 50);
+  assert.equal(state.players.find((p) => p.id === 'p3')!.chips, p3Before - 50);
+});
+
+test('Mid-hand leave detaches departing player before fold-win settlement (no chip leak/duplication)', () => {
+  const state = createSeatedTable(2, {
+    squidGame: {
+      enabled: true,
+      mode: 'classic_n_minus_1',
+      bountyUnit: 'chips',
+      bountyValue: 100,
+      baseMultiplier: 1,
+    },
+  });
+  startNewHand(state, () => 0.4, 1000);
+  assert.equal(state.squidGame?.roundActive, true);
+  assert.equal(state.squidGame?.remainingSquids, 1);
+
+  const p1Before = state.players.find((p) => p.id === 'p1')!.chips;
+  const p2Before = state.players.find((p) => p.id === 'p2')!.chips;
+  const potBefore = state.pot;
+
+  // p2 leaves mid-hand in a 2-player N-1 round -> must cancel round, NOT settle 100 chips against p2
+  removePlayerFromTable(state, 'p2');
+  assert.equal(state.squidGame?.roundActive, false);
+  assert.equal(state.squidGame?.lastSettlement, null);
+  // p1 gets pot win only, p2's departed chips were never touched by squid settlement
+  assert.equal(state.players.find((p) => p.id === 'p1')!.chips, p1Before + potBefore);
+  assert.equal(p2Before + p1Before + potBefore, 4000);
+});
+
+test('Deadlock guard settles/cancels round when all original participants bust while newcomers keep playing', () => {
+  const state = createSeatedTable(2, {
+    squidGame: {
+      enabled: true,
+      mode: 'multi_n_plus_k',
+      extraSquidsK: 3, // total 5
+      bountyUnit: 'chips',
+      bountyValue: 50,
+      baseMultiplier: 1,
+    },
+  });
+  playHandToSoleWinner(state, 'p1', 1000);
+  assert.equal(state.squidGame?.roundActive, true);
+  assert.equal(state.squidGame?.counts.p1, 1);
+
+  // Two newcomers join mid-round; original participants p1 and p2 both bust to 0 chips
+  addPlayerToTable(state, { id: 'p3', name: 'Newcomer3' });
+  addPlayerToTable(state, { id: 'p4', name: 'Newcomer4' });
+  state.players.find((p) => p.id === 'p1')!.chips = 0;
+  state.players.find((p) => p.id === 'p2')!.chips = 0;
+
+  // Next hand starts with p3 & p4 -> deadlock guard settles Round 1 (0 chips paid since p2 has 0) and starts Round 2!
+  startNewHand(state, () => 0.4, 2000);
+  assert.equal(state.squidGame?.roundNumber, 2);
+  assert.equal(state.squidGame?.roundActive, true);
+  assert.deepEqual(state.squidGame?.participantIds, ['p3', 'p4']);
+});
+
+test('Submitting unchanged Squid config mid-round does not log spurious cancel message', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'classic_n_minus_1',
+      bountyUnit: 'chips',
+      bountyValue: 40,
+      baseMultiplier: 1,
+    },
+  });
+  playHandToSoleWinner(state, 'p1', 1000);
+  const logCountBefore = state.actionLog.length;
+  const topLogBefore = state.actionLog[0];
+
+  const res = updateSquidGameSettings(state, {
+    enabled: true,
+    mode: 'classic_n_minus_1',
+    bountyUnit: 'chips',
+    bountyValue: 40,
+    baseMultiplier: 1,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.queued, false);
+  assert.equal(state.actionLog.length, logCountBefore);
+  assert.equal(state.actionLog[0], topLogBefore);
+});

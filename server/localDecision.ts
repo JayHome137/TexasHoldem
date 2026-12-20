@@ -20,8 +20,18 @@ export interface LocalResult {
 // A worker gets a decision snapshot, never the remaining deck, hidden
 // opponent cards, old hand reports or a mutable reference to a live table.
 export function localTask(state: TableState, id: string, roll: number, profiler?: SessionOpponentProfiler): LocalTask {
+  const squidGame = state.squidGame
+    ? {
+        ...state.squidGame,
+        participantIds: [...state.squidGame.participantIds],
+        counts: { ...state.squidGame.counts },
+        lastAward: null,
+        lastSettlement: null,
+      }
+    : null;
   const visible: TableState = {
     ...state, deck: [], winners: [], handHistory: [], actionLog: [], playerStats: {},
+    squidGame,
     players: state.players.map(p => p.id === id ? { ...p } : { ...p, name: '', holeCards: [] }),
     currentHandActions: state.currentHandActions.map(a => ({...a, playerName: ''})),
     currentPotTimeline: state.currentPotTimeline.slice(),

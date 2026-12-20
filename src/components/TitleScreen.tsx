@@ -20,11 +20,14 @@ import type {
   BlindSchedulePreset,
   LeaderboardEntry,
   RoomSummary,
+  SquidGameConfig,
 } from '../shared/types';
+import { DEFAULT_SQUID_GAME_CONFIG, cloneSquidConfig } from '../shared/squidGame';
 import { useAuth } from '../context/AuthContext';
 import type { PersonalCenterTab } from './PersonalCenterModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import { SeatEntryModal } from './SeatEntryModal';
+import { SquidConfigEditor } from './SquidConfigEditor';
 
 interface TitleScreenProps {
   initialName: string;
@@ -48,6 +51,7 @@ interface TitleScreenProps {
     ante?: number;
     anteMode?: AnteMode;
     blindSchedule?: Partial<BlindScheduleConfig> | null;
+    squidGame?: Partial<SquidGameConfig> | null;
     startingChips: number;
     turnTimeoutSec: number;
     allowRebuy?: boolean;
@@ -130,6 +134,9 @@ export function TitleScreen({
   const [scheduleMode, setScheduleMode] = useState<BlindScheduleMode>('off');
   const [schedulePreset, setSchedulePreset] = useState<Exclude<BlindSchedulePreset, 'custom'>>('standard');
   const [anteMode, setAnteMode] = useState<AnteMode>('none');
+  const [squidConfig, setSquidConfig] = useState<SquidGameConfig>(() =>
+    cloneSquidConfig(DEFAULT_SQUID_GAME_CONFIG)
+  );
   const [creating, setCreating] = useState(false);
 
   const avatar = sanitizeAvatar(initialAvatar);
@@ -226,6 +233,7 @@ export function TitleScreen({
         ante: effectiveAnte,
         anteMode,
         blindSchedule,
+        squidGame: squidConfig.enabled ? squidConfig : null,
         startingChips: safeStarting,
         turnTimeoutSec: safeTurnTimeout,
         allowRebuy,
@@ -240,6 +248,7 @@ export function TitleScreen({
         setScheduleMode('off');
         setSchedulePreset('standard');
         setAnteMode('none');
+        setSquidConfig(cloneSquidConfig(DEFAULT_SQUID_GAME_CONFIG));
         setCreateOpen(false);
         openSeatModalForRoom(created.roomId, created.tableName);
       }
@@ -787,6 +796,13 @@ export function TitleScreen({
                 </div>
               </div>
 
+              <SquidConfigEditor
+                value={squidConfig}
+                bigBlind={Math.max(2, Math.floor(Number(customBb) || 20))}
+                compact
+                onChange={setSquidConfig}
+              />
+
               <label
                 htmlFor="create-hide-bot-style-checkbox"
                 className="flex items-start gap-2.5 rounded border border-white/[0.08] bg-[#080A0B]/70 px-3 py-2.5 cursor-pointer hover:border-white/[0.16] transition-colors select-none"
@@ -869,6 +885,20 @@ export function TitleScreen({
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="text-[#8CC9AA] font-medium">升盲赛</span>
+                        </>
+                      )}
+                      {room.squidGameEnabled && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            data-testid={`room-squid-badge-${room.roomId}`}
+                            className="text-[#FBCFE8] font-medium"
+                          >
+                            🦑 鱿鱼{' '}
+                            {room.squidGameMode === 'classic_n_minus_1'
+                              ? 'N-1'
+                              : `N+${room.squidGameExtraK ?? 3}`}
+                          </span>
                         </>
                       )}
                       {room.hideBotPersonality && (

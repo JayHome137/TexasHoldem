@@ -49,10 +49,16 @@ import type {
   ManualBlindTarget,
   PlayerAction,
   PlayerNudgeEvent,
+  SquidGameConfig,
 } from '../shared/types';
+import { computeSquidUnitChipValue } from '../shared/squidGame';
 import type { AvatarImpactEvent, ImpactBubbleKind } from '../utils/avatarImpactFx';
 import { ActionDock } from './ActionDock';
-import { BlindSettingsModal, type BotChatConfigRequest } from './BlindSettingsModal';
+import {
+  BlindSettingsModal,
+  type BotChatConfigRequest,
+  type SettingsTab,
+} from './BlindSettingsModal';
 import { BotRosterModal } from './BotRosterModal';
 import { ChipStackVisual2D } from './ChipStack2D';
 import { type SessionReviewFetchResult, HandReviewModal } from './HandReviewModal';
@@ -60,6 +66,7 @@ import { PlayerProfileModal } from './PlayerProfileModal';
 import { PlayingCard } from './PlayingCard';
 import type { CameraPreset } from './PokerScene3D';
 import { type SeatNudgeFx, SeatNode } from './SeatNode';
+import { SquidSettlementModal } from './SquidSettlementModal';
 import { type AnalyticsTab, TableAnalyticsDrawer } from './TableAnalyticsDrawer';
 import { TableChatPanel } from './TableChatPanel';
 
@@ -122,6 +129,7 @@ interface PokerTableProps {
     blindSchedule?: Partial<BlindScheduleConfig> | null;
     manualBlindTarget?: ManualBlindTarget | null;
   }) => void;
+  onUpdateSquidGameSettings?: (config: Partial<SquidGameConfig> | null) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
   onAction: (action: PlayerAction) => void;
   onSendChat: (text: string) => void;
@@ -180,6 +188,7 @@ export function PokerTable({
   onUpdateBotSettings,
   onRebuy,
   onUpdateBlindSettings,
+  onUpdateSquidGameSettings,
   onToggleBotAutoReveal,
   onAction,
   onSendChat,
@@ -191,6 +200,9 @@ export function PokerTable({
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [blindModalOpen, setBlindModalOpen] = useState(false);
+  const [blindModalTab, setBlindModalTab] = useState<SettingsTab>('blinds');
+  const [squidSettlementOpen, setSquidSettlementOpen] = useState(false);
+  const seenSettlementIdRef = useRef<string | null>(null);
   const [botRosterModalOpen, setBotRosterModalOpen] = useState(false);
   const [fillingBots, setFillingBots] = useState(false);
   const fillBotsTimerRef = useRef<number | null>(null);
@@ -243,6 +255,9 @@ export function PokerTable({
     setLeavePromptOpen(false);
     setHandReviewOpen(false);
     setBlindModalOpen(false);
+    setBlindModalTab('blinds');
+    setSquidSettlementOpen(false);
+    seenSettlementIdRef.current = table.squidGame?.lastSettlement?.id ?? null;
     setBotRosterModalOpen(false);
     setInspectedPlayerId(null);
     setAnalyticsOpen(false);
@@ -256,6 +271,25 @@ export function PokerTable({
     prevPlayersRef.current.clear();
     initializedPlayersRef.current = false;
   }, [table.roomId]);
+
+  // Auto-open Squid Game settlement battle report once when a new round settles
+  useEffect(() => {
+    const latestId = table.squidGame?.lastSettlement?.id ?? null;
+    if (!latestId) return;
+    if (seenSettlementIdRef.current === latestId) return;
+    seenSettlementIdRef.current = latestId;
+    if (
+      table.squidGame?.lastSettlement?.settledAtHandNumber === table.handNumber ||
+      table.phase === 'showdown'
+    ) {
+      setSquidSettlementOpen(true);
+    }
+  }, [
+    table.squidGame?.lastSettlement?.id,
+    table.squidGame?.lastSettlement?.settledAtHandNumber,
+    table.handNumber,
+    table.phase,
+  ]);
 
   useEffect(() => {
     if (!leavePromptOpen) return;
@@ -589,6 +623,7 @@ export function PokerTable({
           modalBlocked:
             externalModalOpen ||
             blindModalOpen ||
+            squidSettlementOpen ||
             botRosterModalOpen ||
             handReviewOpen ||
             leavePromptOpen ||
@@ -618,6 +653,7 @@ export function PokerTable({
   }, [
     externalModalOpen,
     blindModalOpen,
+    squidSettlementOpen,
     botRosterModalOpen,
     handReviewOpen,
     leavePromptOpen,
@@ -819,7 +855,10 @@ export function PokerTable({
             <button
               type="button"
               data-testid="open-blind-settings-btn"
-              onClick={() => setBlindModalOpen(true)}
+              onClick={() => {
+                setBlindModalTab('blinds');
+                setBlindModalOpen(true);
+              }}
               title="查看或调整牌桌盲注与设置"
               className="touch-manipulation inline-flex items-center gap-1 font-mono-num text-[11px] sm:text-xs text-[#CBD3CF] hover:text-[#F0DFB3] transition-colors whitespace-nowrap shrink-0"
             >
@@ -989,7 +1028,10 @@ export function PokerTable({
           <button
             type="button"
             data-testid="open-table-settings-btn"
-            onClick={() => setBlindModalOpen(true)}
+            onClick={() => {
+              setBlindModalTab('blinds');
+              setBlindModalOpen(true);
+            }}
             aria-label="打开牌桌设置"
             className="touch-manipulation flex h-8 items-center gap-1 px-2 text-xs text-[#B5C0BA] hover:text-[#F0DFB3] transition-colors whitespace-nowrap"
           >
@@ -1138,9 +1180,170 @@ export function PokerTable({
             );
           })()}
 
+          {/* Squid Game Top Status Strip (round, remaining squids, tier rules, report button) */}
+          {(() => {
+            const sg = table.squidGame;
+            const visible = Boolean(
+              sg &&
+                (sg.config.enabled ||
+                  sg.roundActive ||
+                  sg.pendingConfig?.enabled ||
+                  sg.lastSettlement)
+            );
+            if (!visible || !sg) return null;
+
+            const isRoundActive = sg.roundActive;
+            const displayConfig = isRoundActive
+              ? sg.config
+              : (sg.pendingConfig ?? sg.config);
+            const isDisplayEnabled = isRoundActive || displayConfig.enabled;
+            const unitVal = isRoundActive
+              ? sg.unitChipValue
+              : computeSquidUnitChipValue(displayConfig, table.bigBlind);
+            const modeText =
+              displayConfig.mode === 'classic_n_minus_1'
+                ? '经典 N-1'
+                : `多鱿鱼 N+${displayConfig.extraSquidsK}`;
+            const urgent = isRoundActive && sg.remainingSquids <= 2;
+            const showLastAward =
+              isRoundActive &&
+              sg.lastAward &&
+              sg.lastAward.handNumber === table.handNumber &&
+              table.phase === 'showdown';
+            const tierSummary =
+              isDisplayEnabled &&
+              displayConfig.mode === 'multi_n_plus_k' &&
+              displayConfig.tiers.length > 0
+                ? displayConfig.tiers.map((t) => `${t.minSquids}→${t.multiplier}x`).join(' ')
+                : null;
+
+            return (
+              <section
+                data-testid="squid-game-hud-bar"
+                aria-label="鱿鱼游戏状态栏"
+                className={`pointer-events-auto relative z-30 inline-flex max-w-full flex-wrap items-center justify-center gap-x-2 sm:gap-x-2.5 gap-y-1 rounded-2xl sm:rounded-full border px-2.5 sm:px-4 py-1 text-[10.5px] sm:text-xs backdrop-blur-md shadow-[0_6px_18px_rgba(0,0,0,0.45)] ${
+                  urgent
+                    ? 'border-[#F87171]/55 bg-[#1B0D11]/90 text-[#FDE2E2]'
+                    : 'border-[#F472B6]/35 bg-[#140D13]/86 text-[#F6E9F0]'
+                }`}
+              >
+                <button
+                  type="button"
+                  data-testid="open-squid-settings-shortcut"
+                  onClick={() => {
+                    setBlindModalTab('squid');
+                    setBlindModalOpen(true);
+                  }}
+                  title="查看或配置鱿鱼游戏规则"
+                  className="touch-manipulation inline-flex items-center gap-1.5 font-semibold text-[#FBCFE8] hover:text-white transition-colors cursor-pointer"
+                >
+                  <span aria-hidden="true">🦑</span>
+                  <span>
+                    {isRoundActive
+                      ? `第 ${sg.roundNumber} 轮`
+                      : isDisplayEnabled
+                        ? '鱿鱼待开轮'
+                        : '鱿鱼已关闭'}
+                  </span>
+                  {isDisplayEnabled && (
+                    <span className="rounded border border-[#F472B6]/35 bg-[#F472B6]/12 px-1.5 py-0.5 font-mono-num text-[10px] font-semibold text-[#FBCFE8]">
+                      {modeText}
+                    </span>
+                  )}
+                </button>
+
+                {isRoundActive && (
+                  <>
+                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.12]" />
+                    <span
+                      data-testid="squid-remaining-counter"
+                      className={`font-mono-num font-bold whitespace-nowrap ${
+                        urgent ? 'text-[#FCA5A5]' : 'text-[#F5E4B8]'
+                      }`}
+                    >
+                      剩余 {sg.remainingSquids}/{sg.totalSquids} 条
+                    </span>
+                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.12] hidden sm:inline-block" />
+                    <span className="hidden sm:inline font-mono-num text-[11px] text-[#C8D0CC] whitespace-nowrap">
+                      单条 {unitVal.toLocaleString()}
+                    </span>
+                  </>
+                )}
+
+                {!isRoundActive && isDisplayEnabled && (
+                  <>
+                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.12]" />
+                    <span className="font-mono-num text-[11px] text-[#CBD3CF] whitespace-nowrap">
+                      下局开轮 · 单条 {unitVal.toLocaleString()}
+                    </span>
+                  </>
+                )}
+
+                {tierSummary && (
+                  <>
+                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.12] hidden md:inline-block" />
+                    <span className="hidden md:inline font-mono-num text-[10.5px] text-[#E8CF96]/90 whitespace-nowrap">
+                      翻倍 {tierSummary}
+                    </span>
+                  </>
+                )}
+
+                {showLastAward && sg.lastAward && (
+                  <>
+                    <span aria-hidden="true" className="hidden sm:inline-block h-3 w-px bg-white/[0.12]" />
+                    <span
+                      data-testid="squid-last-award-pill"
+                      className={`hidden sm:inline font-medium whitespace-nowrap ${
+                        sg.lastAward.awarded ? 'text-[#8CC9AA]' : 'text-[#FBBF24]'
+                      }`}
+                    >
+                      {sg.lastAward.awarded
+                        ? `+1🦑 ${sg.lastAward.awardedPlayerName}${
+                            sg.lastAward.tierUnlocked
+                              ? ` (${sg.lastAward.tierMultiplier}x!)`
+                              : ''
+                          }`
+                        : sg.lastAward.reason === 'split_pot'
+                          ? '平分底池未发鱿鱼'
+                          : sg.lastAward.reason === 'already_safe'
+                            ? `${sg.lastAward.awardedPlayerName} 已安全未发`
+                            : '本手未发鱿鱼'}
+                    </span>
+                  </>
+                )}
+
+                {sg.pendingConfig && (
+                  <>
+                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.12]" />
+                    <span
+                      data-testid="squid-pending-badge"
+                      className="rounded border border-[#D4A853]/45 bg-[#D4A853]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#F5E4B8] whitespace-nowrap"
+                    >
+                      {sg.pendingConfig.enabled ? '下轮改规则' : '下轮关闭'}
+                    </span>
+                  </>
+                )}
+
+                {sg.lastSettlement && (
+                  <>
+                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.12]" />
+                    <button
+                      type="button"
+                      data-testid="open-squid-settlement-btn"
+                      onClick={() => setSquidSettlementOpen(true)}
+                      className="touch-manipulation rounded border border-[#D4A853]/50 bg-[#D4A853]/14 px-2 py-0.5 text-[10.5px] font-semibold text-[#F5E4B8] hover:bg-[#D4A853]/25 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      第 {sg.lastSettlement.roundNumber} 轮战报
+                    </button>
+                  </>
+                )}
+              </section>
+            );
+          })()}
+
           <section
             aria-label="对手座位"
-            className="pointer-events-auto relative z-40 flex flex-wrap items-start justify-center gap-2 sm:gap-3"
+            className="pointer-events-auto relative z-40 mt-1 sm:mt-2 flex flex-wrap items-start justify-center gap-2 sm:gap-3"
           >
             {opponents.length === 0 ? (
               <div className="rounded border border-white/[0.08] bg-[#0B0D0E]/88 px-4 py-2 text-center text-xs text-[#9BA5A0]">
@@ -1172,6 +1375,9 @@ export function PokerTable({
                     isNewlyJoined={Boolean(newlyJoinedIds[opp.id])}
                     compact={compactOpponents}
                     canRemoveBot={canRemoveBots}
+                    squidRemaining={
+                      table.squidGame?.roundActive ? table.squidGame.remainingSquids : null
+                    }
                     onRemoveBot={onRemoveBot}
                     onNudgePlayer={onNudgePlayer}
                     onInspectPlayer={setInspectedPlayerId}
@@ -1520,6 +1726,9 @@ export function PokerTable({
               impactFx={impactFxMap[selfPlayer.id] ?? null}
               nudgeFx={nudgeFxMap[selfPlayer.id] ?? null}
               isNewlyJoined={Boolean(newlyJoinedIds[selfPlayer.id])}
+              squidRemaining={
+                table.squidGame?.roundActive ? table.squidGame.remainingSquids : null
+              }
               onInspectPlayer={setInspectedPlayerId}
               onOpenAchievements={onOpenAchievements}
             />
@@ -1547,6 +1756,7 @@ export function PokerTable({
               inspectedPlayerId !== null ||
               chatOpen ||
               blindModalOpen ||
+              squidSettlementOpen ||
               botRosterModalOpen ||
               handReviewOpen ||
               leavePromptOpen ||
@@ -1581,6 +1791,7 @@ export function PokerTable({
 
       <BlindSettingsModal
         open={blindModalOpen}
+        initialTab={blindModalTab}
         table={table}
         isHost={isHost}
         isReconnecting={isReconnecting}
@@ -1590,9 +1801,18 @@ export function PokerTable({
         onToggleBgm={onToggleBgm}
         onToggleMute={onToggleMute}
         onSave={onUpdateBlindSettings}
+        onUpdateSquidGameSettings={onUpdateSquidGameSettings}
         onToggleBotAutoReveal={onToggleBotAutoReveal}
         onConfigureBotChat={onConfigureBotChat}
         onClose={() => setBlindModalOpen(false)}
+      />
+
+      <SquidSettlementModal
+        open={squidSettlementOpen}
+        report={table.squidGame?.lastSettlement ?? null}
+        myPlayerId={myPlayerId}
+        nextRoundEnabled={Boolean(table.squidGame?.config.enabled)}
+        onClose={() => setSquidSettlementOpen(false)}
       />
 
       {/* End-of-Session Leave Prompt */}

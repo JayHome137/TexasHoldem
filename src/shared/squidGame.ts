@@ -1,0 +1,920 @@
+import type {
+  SquidBountyUnit,
+  SquidGameConfig,
+  SquidGameMode,
+  SquidGameState,
+  SquidSettlementPlayerSummary,
+  SquidSettlementReport,
+  SquidSettlementTransfer,
+  SquidTierRule,
+  TablePlayer,
+  TableState,
+} from './types';
+
+export const SQUID_EXTRA_K_MIN = 1;
+export const SQUID_EXTRA_K_MAX = 6;
+export const SQUID_EXTRA_K_OPTIONS = [1, 2, 3, 4, 5, 6] as const;
+
+export const DEFAULT_SQUID_TIERS: readonly SquidTierRule[] = [
+  { minSquids: 3, multiplier: 2 },
+  { minSquids: 5, multiplier: 4 },
+  { minSquids: 7, multiplier: 8 },
+];
+
+export const DEFAULT_SQUID_GAME_CONFIG: SquidGameConfig = {
+  enabled: false,
+  mode: 'multi_n_plus_k',
+  extraSquidsK: 3,
+  bountyUnit: 'bb',
+  bountyValue: 2,
+  baseMultiplier: 1,
+  tiers: DEFAULT_SQUID_TIERS.map((t) => ({ ...t })),
+};
+
+export function cloneSquidConfig(config: SquidGameConfig): SquidGameConfig {
+  return {
+    ...config,
+    tiers: config.tiers.map((t) => ({ ...t })),
+  };
+}
+
+export function sanitizeSquidTiers(
+  rawTiers: unknown,
+  fallback: readonly SquidTierRule[] = DEFAULT_SQUID_TIERS
+): SquidTierRule[] {
+  if (!Array.isArray(rawTiers)) {
+    return fallback.map((t) => ({ ...t }));
+  }
+  const byThreshold = new Map<number, number>();
+  for (const item of rawTiers) {
+    if (!item || typeof item !== 'object') continue;
+    const rawMin = Number((item as { minSquids?: unknown }).minSquids);
+    const rawMult = Number((item as { multiplier?: unknown }).multiplier);
+    if (!Number.isFinite(rawMin) || !Number.isFinite(rawMult)) continue;
+    const minSquids = Math.max(2, Math.min(20, Math.floor(rawMin)));
+    const mult = Math.max(1.5, Math.min(32, Math.round(rawMult * 2) / 2));
+    byThreshold.set(minSquids, mult);
+  }
+  const sorted = Array.from(byThreshold.entries())
+    .sort((a, b) => a[0] - b[0])
+    .slice(0, 5);
+  const out: SquidTierRule[] = [];
+  let prevMult = 1;
+  for (const [minSquids, mult] of sorted) {
+    if (mult <= prevMult) continue;
+    out.push({ minSquids, multiplier: mult });
+    prevMult = mult;
+  }
+  return out;
+}
+
+export function sanitizeSquidGameConfig(
+  raw: Partial<SquidGameConfig> | null | undefined,
+  fallback: SquidGameConfig = DEFAULT_SQUID_GAME_CONFIG
+): SquidGameConfig {
+  if (!raw || typeof raw !== 'object') {
+    return cloneSquidConfig(fallback);
+  }
+  const enabled =
+    typeof raw.enabled === 'boolean' ? raw.enabled : fallback.enabled;
+  const mode: SquidGameMode =
+    raw.mode === 'classic_n_minus_1' || raw.mode === 'multi_n_plus_k'
+      ? raw.mode
+      : fallback.mode;
+  const rawK = Number(raw.extraSquidsK);
+  const extraSquidsK = Number.isFinite(rawK)
+    ? Math.max(SQUID_EXTRA_K_MIN, Math.min(SQUID_EXTRA_K_MAX, Math.floor(rawK)))
+    : fallback.extraSquidsK;
+  const bountyUnit: SquidBountyUnit =
+    raw.bountyUnit === 'chips' || raw.bountyUnit === 'bb'
+      ? raw.bountyUnit
+      : fallback.bountyUnit;
+
+  const rawBounty = Number(raw.bountyValue);
+  let bountyValue: number;
+  if (bountyUnit === 'bb') {
+    const defVal = fallback.bountyUnit === 'bb' ? fallback.bountyValue : 2;
+    bountyValue = Number.isFinite(rawBounty)
+      ? Math.max(0.5, Math.min(50, Math.round(rawBounty * 2) / 2))
+      : defVal;
+  } else {
+    const defVal = fallback.bountyUnit === 'chips' ? fallback.bountyValue : 40;
+    bountyValue = Number.isFinite(rawBounty)
+      ? Math.max(1, Math.min(50000, Math.floor(rawBounty)))
+      : defVal;
+  }
+
+  const rawBaseMult = Number(raw.baseMultiplier);
+  const baseMultiplier = Number.isFinite(rawBaseMult)
+    ? Math.max(1, Math.min(10, Math.round(rawBaseMult * 2) / 2))
+    : fallback.baseMultiplier;
+
+  const tiers =
+    raw.tiers !== undefined
+      ? sanitizeSquidTiers(raw.tiers, fallback.tiers)
+      : fallback.tiers.map((t) => ({ ...t }));
+
+  return {
+    enabled,
+    mode,
+    extraSquidsK,
+    bountyUnit,
+    bountyValue,
+    baseMultiplier,
+    tiers,
+  };
+}
+
+export function areSquidConfigsEqual(
+  a: SquidGameConfig,
+  b: SquidGameConfig
+): boolean {
+  if (
+    a.enabled !== b.enabled ||
+    a.mode !== b.mode ||
+    a.extraSquidsK !== b.extraSquidsK ||
+    a.bountyUnit !== b.bountyUnit ||
+    a.bountyValue !== b.bountyValue ||
+    a.baseMultiplier !== b.baseMultiplier ||
+    a.tiers.length !== b.tiers.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.tiers.length; i++) {
+    if (
+      a.tiers[i].minSquids !== b.tiers[i].minSquids ||
+      a.tiers[i].multiplier !== b.tiers[i].multiplier
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function computeSquidUnitChipValue(
+  config: SquidGameConfig,
+  bigBlind: number
+): number {
+  const safeBb = Math.max(1, Math.floor(bigBlind || 20));
+  const rawBase =
+    config.bountyUnit === 'bb' ? config.bountyValue * safeBb : config.bountyValue;
+  return Math.max(1, Math.round(rawBase * config.baseMultiplier));
+}
+
+export function getSquidTierMultiplier(
+  squidCount: number,
+  config: Pick<SquidGameConfig, 'mode' | 'tiers'>
+): number {
+  if (squidCount <= 0 || config.mode !== 'multi_n_plus_k') return 1;
+  let mult = 1;
+  for (const tier of config.tiers) {
+    if (squidCount >= tier.minSquids && tier.multiplier > mult) {
+      mult = tier.multiplier;
+    }
+  }
+  return mult;
+}
+
+export function getNextSquidTier(
+  squidCount: number,
+  config: Pick<SquidGameConfig, 'mode' | 'tiers'>
+): SquidTierRule | null {
+  if (config.mode !== 'multi_n_plus_k') return null;
+  const currentMult = getSquidTierMultiplier(squidCount, config);
+  for (const tier of config.tiers) {
+    if (tier.minSquids > squidCount && tier.multiplier > currentMult) {
+      return tier;
+    }
+  }
+  return null;
+}
+
+export function formatSquidConfigSummary(
+  config: SquidGameConfig,
+  bigBlind: number
+): string {
+  if (!config.enabled) return '已关闭';
+  const modeLabel =
+    config.mode === 'classic_n_minus_1'
+      ? '经典 N-1'
+      : `多鱿鱼 N+${config.extraSquidsK}`;
+  const unitVal = computeSquidUnitChipValue(config, bigBlind);
+  const bountyText =
+    config.bountyUnit === 'bb'
+      ? `${config.bountyValue}BB`
+      : `${config.bountyValue}筹码`;
+  const multText = config.baseMultiplier > 1 ? `×${config.baseMultiplier}` : '';
+  return `${modeLabel} · 单条 ${bountyText}${multText}(${unitVal})`;
+}
+
+export function createInitialSquidGameState(
+  rawConfig?: Partial<SquidGameConfig> | null
+): SquidGameState | null {
+  if (!rawConfig) return null;
+  const config = sanitizeSquidGameConfig(rawConfig, DEFAULT_SQUID_GAME_CONFIG);
+  if (!config.enabled) return null;
+  return {
+    config,
+    pendingConfig: null,
+    roundNumber: 0,
+    roundActive: false,
+    participantIds: [],
+    counts: {},
+    totalSquids: 0,
+    squidsDealt: 0,
+    remainingSquids: 0,
+    unitChipValue: 0,
+    lastAward: null,
+    lastSettlement: null,
+  };
+}
+
+function pushSquidLog(state: TableState, message: string): void {
+  state.actionLog.unshift(message);
+  if (state.actionLog.length > 24) {
+    state.actionLog.length = 24;
+  }
+}
+
+export function updateSquidGameSettings(
+  state: TableState,
+  rawConfig: Partial<SquidGameConfig> | null,
+  _now: number = Date.now()
+): { ok: boolean; queued: boolean; error?: string } {
+  const currentConfig = state.squidGame?.config ?? DEFAULT_SQUID_GAME_CONFIG;
+  const nextConfig =
+    rawConfig === null
+      ? { ...cloneSquidConfig(currentConfig), enabled: false }
+      : sanitizeSquidGameConfig(rawConfig, currentConfig);
+
+  if (!state.squidGame) {
+    if (!nextConfig.enabled) {
+      return { ok: true, queued: false };
+    }
+    state.squidGame = {
+      config: { ...cloneSquidConfig(nextConfig), enabled: false },
+      pendingConfig: null,
+      roundNumber: 0,
+      roundActive: false,
+      participantIds: [],
+      counts: {},
+      totalSquids: 0,
+      squidsDealt: 0,
+      remainingSquids: 0,
+      unitChipValue: 0,
+      lastAward: null,
+      lastSettlement: null,
+    };
+  }
+
+  const sg = state.squidGame;
+  const isBetweenHands = state.phase === 'waiting' || state.phase === 'showdown';
+  const mustQueue = sg.roundActive || !isBetweenHands;
+
+  if (!mustQueue) {
+    sg.config = nextConfig;
+    sg.pendingConfig = null;
+    if (nextConfig.enabled) {
+      pushSquidLog(
+        state,
+        `🦑 房主已开启鱿鱼游戏（${formatSquidConfigSummary(nextConfig, state.bigBlind)}）`
+      );
+    } else {
+      pushSquidLog(state, '🦑 房主已关闭鱿鱼游戏，恢复常规德州扑克');
+    }
+    return { ok: true, queued: false };
+  }
+
+  if (areSquidConfigsEqual(nextConfig, sg.config)) {
+    const hadPending = sg.pendingConfig !== null;
+    sg.pendingConfig = null;
+    if (hadPending) {
+      pushSquidLog(state, '🦑 已取消待生效的鱿鱼游戏设置变更');
+    }
+    return { ok: true, queued: false };
+  }
+
+  sg.pendingConfig = nextConfig;
+  if (!nextConfig.enabled) {
+    pushSquidLog(
+      state,
+      sg.roundActive
+        ? '🦑 已预约本轮结束后关闭鱿鱼游戏'
+        : '🦑 已预约下局关闭鱿鱼游戏'
+    );
+  } else {
+    pushSquidLog(
+      state,
+      sg.roundActive
+        ? `🦑 已预约下轮鱿鱼配置（${formatSquidConfigSummary(nextConfig, state.bigBlind)}）`
+        : `🦑 已预约下局开启鱿鱼游戏（${formatSquidConfigSummary(nextConfig, state.bigBlind)}）`
+    );
+  }
+  return { ok: true, queued: true };
+}
+
+/**
+ * Starts a new Squid Game round at the beginning of a hand if Squid Game is enabled
+ * and no round is currently active. Also promotes any queued pendingConfig before starting.
+ */
+export function startSquidRoundIfNeeded(
+  state: TableState,
+  eligiblePlayers: TablePlayer[],
+  now: number = Date.now()
+): boolean {
+  const sg = state.squidGame;
+  if (!sg) return false;
+  let chipsMutated = false;
+
+  // Deadlock guards:
+  // 1) If NO original participant has chips left (e.g. all busted while newcomers play)
+  // 2) Or in classic N-1, if no 0-squid participant has chips left
+  if (sg.roundActive) {
+    const playableParticipants = eligiblePlayers.filter((p) =>
+      sg.participantIds.includes(p.id)
+    );
+    const classicZeroDeadlock =
+      sg.config.mode === 'classic_n_minus_1' &&
+      playableParticipants.filter((p) => (sg.counts[p.id] ?? 0) === 0).length === 0;
+
+    if (playableParticipants.length === 0 || classicZeroDeadlock) {
+      if (sg.squidsDealt > 0) {
+        settleSquidRound(state, now);
+        chipsMutated = true;
+      } else {
+        sg.roundActive = false;
+        sg.participantIds = [];
+        sg.counts = {};
+        sg.totalSquids = 0;
+        sg.squidsDealt = 0;
+        sg.remainingSquids = 0;
+        pushSquidLog(state, '🦑 原轮鱿鱼参与者已无有效筹码，本轮已结束');
+        if (sg.pendingConfig) {
+          sg.config = cloneSquidConfig(sg.pendingConfig);
+          sg.pendingConfig = null;
+        }
+      }
+    }
+  }
+
+  if (sg.roundActive) return chipsMutated;
+
+  if (sg.pendingConfig) {
+    sg.config = cloneSquidConfig(sg.pendingConfig);
+    sg.pendingConfig = null;
+  }
+
+  if (!sg.config.enabled) return chipsMutated;
+  const freshEligible = chipsMutated
+    ? [...state.players].filter((p) => p.chips > 0).sort((a, b) => a.seatIndex - b.seatIndex)
+    : eligiblePlayers;
+  if (freshEligible.length < 2) return chipsMutated;
+
+  const participantIds = freshEligible.map((p) => p.id);
+  const counts: Record<string, number> = {};
+  for (const id of participantIds) {
+    counts[id] = 0;
+  }
+  const n = participantIds.length;
+  const totalSquids =
+    sg.config.mode === 'classic_n_minus_1'
+      ? Math.max(1, n - 1)
+      : n + sg.config.extraSquidsK;
+  const unitChipValue = computeSquidUnitChipValue(sg.config, state.bigBlind);
+
+  sg.roundNumber += 1;
+  sg.roundActive = true;
+  sg.participantIds = participantIds;
+  sg.counts = counts;
+  sg.totalSquids = totalSquids;
+  sg.squidsDealt = 0;
+  sg.remainingSquids = totalSquids;
+  sg.unitChipValue = unitChipValue;
+  sg.lastAward = null;
+
+  const modeLabel =
+    sg.config.mode === 'classic_n_minus_1'
+      ? `经典 ${n - 1} 条`
+      : `多鱿鱼 N+${sg.config.extraSquidsK} (${totalSquids} 条)`;
+  pushSquidLog(
+    state,
+    `🦑 第 ${sg.roundNumber} 轮鱿鱼游戏开始（${modeLabel} · 单条 ${unitChipValue}）`
+  );
+  return chipsMutated;
+}
+
+/**
+ * Settles an active Squid Game round with strict chip conservation.
+ * Every 0-squid participant pays every >=1-squid participant.
+ * If a loser's chips are insufficient, available chips are allocated pro-rata
+ * by receivable share using the Largest Remainder (Hamilton) method so that:
+ *   sum(paid_i) === min(loser.chips, totalOwed), paid_i <= owed_i, and
+ *   total table chips before === total table chips after.
+ */
+export function settleSquidRound(
+  state: TableState,
+  now: number = Date.now()
+): SquidSettlementReport | null {
+  const sg = state.squidGame;
+  if (!sg || !sg.roundActive) return null;
+
+  const seatSpan = Math.max(
+    1,
+    state.dealerSeatIndex + 1,
+    ...state.players.map((p) => p.seatIndex + 1)
+  );
+  const clockDist = (seatIndex: number) =>
+    (((seatIndex - state.dealerSeatIndex - 1) % seatSpan) + seatSpan) % seatSpan;
+
+  const seatedParticipants: TablePlayer[] = sg.participantIds
+    .map((id) => state.players.find((p) => p.id === id))
+    .filter((p): p is TablePlayer => Boolean(p))
+    .sort((a, b) => a.seatIndex - b.seatIndex);
+
+  const chipsBeforeMap = new Map<string, number>();
+  for (const p of seatedParticipants) {
+    chipsBeforeMap.set(p.id, p.chips);
+  }
+
+  const winners = seatedParticipants
+    .filter((p) => (sg.counts[p.id] ?? 0) >= 1)
+    .sort((a, b) => clockDist(a.seatIndex) - clockDist(b.seatIndex));
+  const losers = seatedParticipants
+    .filter((p) => (sg.counts[p.id] ?? 0) === 0)
+    .sort((a, b) => a.seatIndex - b.seatIndex);
+
+  const winnerOwedPerLoser = winners.map((w) => {
+    const count = sg.counts[w.id] ?? 0;
+    const mult = getSquidTierMultiplier(count, sg.config);
+    const owed = Math.max(1, Math.round(count * mult * sg.unitChipValue));
+    return { player: w, count, mult, owed };
+  });
+
+  const expectedNetMap = new Map<string, number>();
+  const actualNetMap = new Map<string, number>();
+  for (const p of seatedParticipants) {
+    expectedNetMap.set(p.id, 0);
+    actualNetMap.set(p.id, 0);
+  }
+
+  const transfers: SquidSettlementTransfer[] = [];
+  let totalTransferred = 0;
+  let anyTruncated = false;
+
+  if (losers.length > 0 && winnerOwedPerLoser.length > 0) {
+    const totalOwedPerLoser = winnerOwedPerLoser.reduce((s, w) => s + w.owed, 0);
+
+    for (const loser of losers) {
+      const available = Math.max(0, Math.floor(loser.chips));
+      const paidAmounts = new Array<number>(winnerOwedPerLoser.length).fill(0);
+
+      if (available >= totalOwedPerLoser) {
+        for (let i = 0; i < winnerOwedPerLoser.length; i++) {
+          paidAmounts[i] = winnerOwedPerLoser[i].owed;
+        }
+      } else if (available > 0) {
+        anyTruncated = true;
+        let allocated = 0;
+        const remainders: Array<{ idx: number; remNum: number; owed: number; order: number }> = [];
+        for (let i = 0; i < winnerOwedPerLoser.length; i++) {
+          const owed = winnerOwedPerLoser[i].owed;
+          const numer = available * owed;
+          const base = Math.floor(numer / totalOwedPerLoser);
+          paidAmounts[i] = base;
+          allocated += base;
+          remainders.push({
+            idx: i,
+            remNum: numer % totalOwedPerLoser,
+            owed,
+            order: i, // already ordered clockwise from dealer
+          });
+        }
+        let leftover = available - allocated;
+        remainders.sort((a, b) => {
+          if (b.remNum !== a.remNum) return b.remNum - a.remNum;
+          if (b.owed !== a.owed) return b.owed - a.owed;
+          return a.order - b.order;
+        });
+        for (let k = 0; k < remainders.length && leftover > 0; k++) {
+          const targetIdx = remainders[k].idx;
+          if (paidAmounts[targetIdx] < winnerOwedPerLoser[targetIdx].owed) {
+            paidAmounts[targetIdx] += 1;
+            leftover -= 1;
+          }
+        }
+      } else {
+        anyTruncated = true;
+      }
+
+      let loserActualPaid = 0;
+      for (let i = 0; i < winnerOwedPerLoser.length; i++) {
+        const w = winnerOwedPerLoser[i];
+        const paid = paidAmounts[i];
+        loserActualPaid += paid;
+        w.player.chips += paid;
+        expectedNetMap.set(
+          w.player.id,
+          (expectedNetMap.get(w.player.id) ?? 0) + w.owed
+        );
+        actualNetMap.set(
+          w.player.id,
+          (actualNetMap.get(w.player.id) ?? 0) + paid
+        );
+        transfers.push({
+          fromPlayerId: loser.id,
+          fromPlayerName: loser.name,
+          toPlayerId: w.player.id,
+          toPlayerName: w.player.name,
+          squidCount: w.count,
+          tierMultiplier: w.mult,
+          owedAmount: w.owed,
+          paidAmount: paid,
+          truncated: paid < w.owed,
+        });
+      }
+
+      loser.chips -= loserActualPaid;
+      expectedNetMap.set(
+        loser.id,
+        (expectedNetMap.get(loser.id) ?? 0) - totalOwedPerLoser
+      );
+      actualNetMap.set(
+        loser.id,
+        (actualNetMap.get(loser.id) ?? 0) - loserActualPaid
+      );
+      totalTransferred += loserActualPaid;
+    }
+  }
+
+  const allSafe = losers.length === 0;
+  const playerSummaries: SquidSettlementPlayerSummary[] = seatedParticipants
+    .map((p) => {
+      const squidCount = sg.counts[p.id] ?? 0;
+      const tierMultiplier = getSquidTierMultiplier(squidCount, sg.config);
+      const expectedNet = expectedNetMap.get(p.id) ?? 0;
+      const actualNet = actualNetMap.get(p.id) ?? 0;
+      const chipsBefore = chipsBeforeMap.get(p.id) ?? p.chips;
+      const role: 'winner' | 'loser' | 'safe' = allSafe
+        ? 'safe'
+        : squidCount === 0
+          ? 'loser'
+          : 'winner';
+      const shortfall =
+        role === 'loser'
+          ? Math.max(0, Math.abs(expectedNet) - Math.abs(actualNet))
+          : Math.max(0, expectedNet - actualNet);
+
+      // Keep sessionNetChips synchronized with actual table chip delta
+      if (actualNet !== 0 && state.playerStats[p.id]) {
+        state.playerStats[p.id].sessionNetChips =
+          (state.playerStats[p.id].sessionNetChips ?? 0) + actualNet;
+      }
+
+      return {
+        playerId: p.id,
+        playerName: p.name,
+        seatIndex: p.seatIndex,
+        squidCount,
+        tierMultiplier,
+        role,
+        expectedNet,
+        actualNet,
+        chipsBefore,
+        chipsAfter: p.chips,
+        shortfall,
+      };
+    })
+    .sort((a, b) => {
+      if (b.actualNet !== a.actualNet) return b.actualNet - a.actualNet;
+      if (b.squidCount !== a.squidCount) return b.squidCount - a.squidCount;
+      return a.seatIndex - b.seatIndex;
+    });
+
+  const report: SquidSettlementReport = {
+    id: `${state.roomId}_r${sg.roundNumber}_h${state.handNumber}_${now}`,
+    roundNumber: sg.roundNumber,
+    settledAtHandNumber: state.handNumber,
+    timestamp: now,
+    mode: sg.config.mode,
+    totalSquids: sg.totalSquids,
+    unitChipValue: sg.unitChipValue,
+    bountyUnit: sg.config.bountyUnit,
+    bountyValue: sg.config.bountyValue,
+    baseMultiplier: sg.config.baseMultiplier,
+    loserCount: losers.length,
+    winnerCount: winners.length,
+    allSafe,
+    totalTransferred,
+    anyTruncated,
+    players: playerSummaries,
+    transfers,
+  };
+
+  sg.lastSettlement = report;
+  sg.roundActive = false;
+  sg.participantIds = [];
+  sg.counts = {};
+  sg.totalSquids = 0;
+  sg.squidsDealt = 0;
+  sg.remainingSquids = 0;
+
+  if (allSafe) {
+    pushSquidLog(
+      state,
+      `🦑 第 ${report.roundNumber} 轮鱿鱼结算：全员脱险（无人 0 鱿鱼），无需赔付！`
+    );
+  } else {
+    const loserNames = losers.map((l) => l.name).join('、');
+    const truncTag = anyTruncated ? '（含筹码不足按占比截断）' : '';
+    pushSquidLog(
+      state,
+      `🦑 第 ${report.roundNumber} 轮鱿鱼结算：${loserNames} 赔付总计 ${totalTransferred.toLocaleString()} 筹码${truncTag}`
+    );
+  }
+
+  // Apply queued config for next round
+  if (sg.pendingConfig) {
+    sg.config = cloneSquidConfig(sg.pendingConfig);
+    sg.pendingConfig = null;
+    if (sg.config.enabled) {
+      pushSquidLog(
+        state,
+        `🦑 新配置已生效（${formatSquidConfigSummary(sg.config, state.bigBlind)}）`
+      );
+    } else {
+      pushSquidLog(state, '🦑 鱿鱼游戏已按预约关闭，下局恢复常规德州');
+    }
+  }
+
+  return report;
+}
+
+/**
+ * Processes Squid Game award & round completion at the end of a poker hand.
+ * Enforces all 3 locked rules:
+ *  1) N+k must deal all N+k squids before settling (all 0-squid players pay every >=1-squid player; short-stack truncated pro-rata).
+ *  2) Single-player whole-stack tier doubling (3->2x, 5->4x, 7->8x or custom).
+ *  3) Split pot / multi-winner pot awards NO squid.
+ */
+export function processSquidGameOnHandEnd(
+  state: TableState,
+  now: number = Date.now()
+): SquidSettlementReport | null {
+  const sg = state.squidGame;
+  if (!sg || !sg.roundActive) return null;
+
+  const winnerIds = state.winners.map((w) => w.playerId);
+  const winnerNames = state.winners.map((w) => w.playerName);
+
+  if (state.winners.length === 0) {
+    return null;
+  }
+
+  if (state.winners.length > 1) {
+    // Locked Rule 3: Multi-way split pot / side-pot multi-winner awards NO squid
+    sg.lastAward = {
+      handNumber: state.handNumber,
+      awarded: false,
+      reason: 'split_pot',
+      winnerIds,
+      winnerNames,
+    };
+    pushSquidLog(
+      state,
+      `🦑 平分/分池，本手不发鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+    );
+  } else {
+    const soleWinner = state.winners[0];
+    const isParticipant =
+      sg.participantIds.includes(soleWinner.playerId) &&
+      state.players.some((p) => p.id === soleWinner.playerId);
+
+    if (!isParticipant) {
+      sg.lastAward = {
+        handNumber: state.handNumber,
+        awarded: false,
+        reason: 'not_participant',
+        winnerIds,
+        winnerNames,
+      };
+    } else if (sg.remainingSquids <= 0) {
+      sg.lastAward = {
+        handNumber: state.handNumber,
+        awarded: false,
+        reason: 'no_remaining',
+        winnerIds,
+        winnerNames,
+      };
+    } else {
+      const prevCount = sg.counts[soleWinner.playerId] ?? 0;
+      if (sg.config.mode === 'classic_n_minus_1' && prevCount >= 1) {
+        // Classic N-1: max 1 squid per player
+        sg.lastAward = {
+          handNumber: state.handNumber,
+          awarded: false,
+          reason: 'already_safe',
+          winnerIds,
+          winnerNames,
+          awardedPlayerId: soleWinner.playerId,
+          awardedPlayerName: soleWinner.playerName,
+          newCount: prevCount,
+          tierMultiplier: 1,
+        };
+        pushSquidLog(
+          state,
+          `🦑 ${soleWinner.playerName} 已有鱿鱼（安全），本手不发新鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+        );
+      } else {
+        const newCount = prevCount + 1;
+        const prevMult = getSquidTierMultiplier(prevCount, sg.config);
+        const newMult = getSquidTierMultiplier(newCount, sg.config);
+        const tierUnlocked = newMult > prevMult;
+
+        sg.counts[soleWinner.playerId] = newCount;
+        sg.squidsDealt += 1;
+        sg.remainingSquids = Math.max(0, sg.totalSquids - sg.squidsDealt);
+        sg.lastAward = {
+          handNumber: state.handNumber,
+          awarded: true,
+          reason: 'awarded',
+          winnerIds,
+          winnerNames,
+          awardedPlayerId: soleWinner.playerId,
+          awardedPlayerName: soleWinner.playerName,
+          newCount,
+          tierMultiplier: newMult,
+          tierUnlocked,
+        };
+
+        const multBadge = newMult > 1 ? ` · ${newMult}x` : '';
+        const tierAlert = tierUnlocked ? ` 🔥 全量 ${newMult}x 翻倍！` : '';
+        pushSquidLog(
+          state,
+          `🦑 ${soleWinner.playerName} 获 1 条鱿鱼（共 ${newCount} 条${multBadge}，剩余 ${sg.remainingSquids}/${sg.totalSquids}）${tierAlert}`
+        );
+      }
+    }
+  }
+
+  // Check end condition
+  const seatedParticipants = sg.participantIds
+    .map((id) => state.players.find((p) => p.id === id))
+    .filter((p): p is TablePlayer => Boolean(p));
+
+  if (seatedParticipants.length < 2) {
+    sg.roundActive = false;
+    sg.participantIds = [];
+    sg.counts = {};
+    sg.totalSquids = 0;
+    sg.squidsDealt = 0;
+    sg.remainingSquids = 0;
+    pushSquidLog(state, '🦑 活跃参与者不足 2 人，本轮鱿鱼游戏已取消');
+    if (sg.pendingConfig) {
+      sg.config = cloneSquidConfig(sg.pendingConfig);
+      sg.pendingConfig = null;
+    }
+    return null;
+  }
+
+  if (sg.remainingSquids <= 0) {
+    return settleSquidRound(state, now);
+  }
+
+  // Deadlock guards when rebuy is disabled
+  if (!state.allowRebuy) {
+    const playableParticipants = seatedParticipants.filter((p) => p.chips > 0);
+    if (playableParticipants.length === 0) {
+      if (sg.squidsDealt > 0) {
+        return settleSquidRound(state, now);
+      }
+      sg.roundActive = false;
+      sg.participantIds = [];
+      sg.counts = {};
+      sg.totalSquids = 0;
+      sg.squidsDealt = 0;
+      sg.remainingSquids = 0;
+      pushSquidLog(state, '🦑 原轮鱿鱼参与者均已出局，本轮已结束');
+      if (sg.pendingConfig) {
+        sg.config = cloneSquidConfig(sg.pendingConfig);
+        sg.pendingConfig = null;
+      }
+      return null;
+    }
+    if (sg.config.mode === 'classic_n_minus_1' && sg.squidsDealt > 0) {
+      const playableZeroSquid = playableParticipants.filter(
+        (p) => (sg.counts[p.id] ?? 0) === 0
+      );
+      if (playableZeroSquid.length === 0) {
+        return settleSquidRound(state, now);
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Detaches a departing player from an active Squid Game round BEFORE mid-hand folding
+ * can trigger resolveFoldWin -> processSquidGameOnHandEnd, preventing chips from being
+ * settled to or from a player who is in the middle of leaving the table.
+ */
+export function detachSquidParticipantBeforeLeave(
+  state: TableState,
+  playerId: string
+): void {
+  const sg = state.squidGame;
+  if (!sg || !sg.roundActive) return;
+  if (!sg.participantIds.includes(playerId)) return;
+
+  sg.participantIds = sg.participantIds.filter((id) => id !== playerId);
+  delete sg.counts[playerId];
+
+  const remainingSeatedCount = sg.participantIds.filter(
+    (id) => id !== playerId && state.players.some((p) => p.id === id)
+  ).length;
+
+  if (remainingSeatedCount < 2) {
+    sg.roundActive = false;
+    sg.participantIds = [];
+    sg.counts = {};
+    sg.totalSquids = 0;
+    sg.squidsDealt = 0;
+    sg.remainingSquids = 0;
+    pushSquidLog(state, '🦑 参与者离桌后不足 2 人，本轮鱿鱼游戏已取消');
+    if (sg.pendingConfig) {
+      sg.config = cloneSquidConfig(sg.pendingConfig);
+      sg.pendingConfig = null;
+    }
+    return;
+  }
+
+  if (sg.config.mode === 'classic_n_minus_1') {
+    const seatedSquids = sg.participantIds.reduce(
+      (sum, id) => sum + (sg.counts[id] ?? 0),
+      0
+    );
+    sg.squidsDealt = seatedSquids;
+    sg.totalSquids = Math.max(seatedSquids, remainingSeatedCount - 1);
+    sg.remainingSquids = Math.max(0, sg.totalSquids - sg.squidsDealt);
+  }
+}
+
+/**
+ * Handles a participant leaving the table mid-round without breaking chip conservation or causing deadlocks.
+ */
+export function handleSquidPlayerRemoved(
+  state: TableState,
+  playerId: string,
+  now: number = Date.now()
+): void {
+  const sg = state.squidGame;
+  if (!sg || !sg.roundActive) return;
+
+  if (sg.participantIds.includes(playerId)) {
+    detachSquidParticipantBeforeLeave(state, playerId);
+  }
+
+  if (!sg.roundActive) return;
+
+  if (
+    sg.config.mode === 'classic_n_minus_1' &&
+    sg.remainingSquids === 0 &&
+    sg.squidsDealt > 0 &&
+    (state.phase === 'waiting' || state.phase === 'showdown')
+  ) {
+    settleSquidRound(state, now);
+  }
+}
+
+/**
+ * Migrates player ID inside SquidGameState when an existing human reconnects with a new session ID.
+ */
+export function rebindSquidPlayerId(
+  sg: SquidGameState | null | undefined,
+  oldId: string,
+  newId: string
+): void {
+  if (!sg || !oldId || !newId || oldId === newId) return;
+  sg.participantIds = sg.participantIds.map((id) => (id === oldId ? newId : id));
+  if (Object.prototype.hasOwnProperty.call(sg.counts, oldId)) {
+    sg.counts[newId] = sg.counts[oldId];
+    delete sg.counts[oldId];
+  }
+  if (sg.lastAward) {
+    sg.lastAward.winnerIds = sg.lastAward.winnerIds.map((id) =>
+      id === oldId ? newId : id
+    );
+    if (sg.lastAward.awardedPlayerId === oldId) {
+      sg.lastAward.awardedPlayerId = newId;
+    }
+  }
+  if (sg.lastSettlement) {
+    for (const p of sg.lastSettlement.players) {
+      if (p.playerId === oldId) p.playerId = newId;
+    }
+    for (const t of sg.lastSettlement.transfers) {
+      if (t.fromPlayerId === oldId) t.fromPlayerId = newId;
+      if (t.toPlayerId === oldId) t.toPlayerId = newId;
+    }
+  }
+}

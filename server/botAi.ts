@@ -4,6 +4,7 @@ import { postflopStrategy } from './postflopStrategy';
 import { evaluateBestHand } from '../src/shared/handEvaluator';
 import { priorBarrels } from '../src/shared/handReplay';
 import { getAvailableActions } from '../src/shared/pokerEngine';
+import { getNextSquidTier, getSquidTierMultiplier } from '../src/shared/squidGame';
 import type { Card, PlayerAction, TableState } from '../src/shared/types';
 import {
   analyzeBoardTexture,
@@ -11,6 +12,7 @@ import {
   getGtoPreflopMix,
   toCanonicalHandKey,
   type GtoPosition,
+  type RangeTilt,
 } from './gtoRanges';
 import {
   BOT_PERSONALITY_PROFILES,
@@ -647,6 +649,176 @@ function isTurnScareCard(board: Card[], texture: ReturnType<typeof analyzeBoardT
  *   Position- and price-aware defense, blocker-driven river polarized bluffs/overbets, geometric sizing, AND real-time Bayesian
  *   Dirichlet-Beta opponent profiling with RNR safety margin.
  */
+export interface SquidBotPressure {
+  active: boolean;
+  regime: 'neutral' | 'desperate_zero' | 'sprint_tier' | 'safe_trap';
+  mySquids: number;
+  remainingSquids: number;
+  zeroSquidCount: number;
+  preflopRaiseDelta: number;
+  preflopCallDelta: number;
+  bluffFreqMult: number;
+  bluffCatchDelta: number;
+  trapBonus: number;
+  valueThresholdDelta: number;
+  villainRangeTilt?: RangeTilt;
+}
+
+const NEUTRAL_SQUID_PRESSURE: SquidBotPressure = {
+  active: false,
+  regime: 'neutral',
+  mySquids: 0,
+  remainingSquids: 0,
+  zeroSquidCount: 0,
+  preflopRaiseDelta: 0,
+  preflopCallDelta: 0,
+  bluffFreqMult: 1,
+  bluffCatchDelta: 0,
+  trapBonus: 0,
+  valueThresholdDelta: 0,
+};
+
+/**
+ * Computes Squid Game tactical adjustments for Bot AI:
+ * 1) Desperate 0-squid pot stealing as remaining squids run out
+ * 2) 2/4/6-squid sprint in N+k mode to trigger whole-stack tier doubling
+ * 3) Safe player catching desperate/sprinting opponents' bluffs & trapping
+ */
+export function computeSquidBotPressure(
+  state: TableState,
+  botId: string,
+  primaryOpponentId: string | null = null
+): SquidBotPressure {
+  const sg = state.squidGame;
+  if (!sg || !sg.roundActive || sg.remainingSquids <= 0) {
+    return NEUTRAL_SQUID_PRESSURE;
+  }
+  if (!sg.participantIds.includes(botId)) {
+    return NEUTRAL_SQUID_PRESSURE;
+  }
+
+  const seatedParticipantIds = sg.participantIds.filter((id) =>
+    state.players.some((p) => p.id === id)
+  );
+  const zeroSquidIds = seatedParticipantIds.filter((id) => (sg.counts[id] ?? 0) === 0);
+  const zeroSquidCount = zeroSquidIds.length;
+  const mySquids = sg.counts[botId] ?? 0;
+  const remaining = sg.remainingSquids;
+  const unitBB = Math.max(0.5, sg.unitChipValue / Math.max(1, state.bigBlind));
+  const stakeScale = Math.max(0.75, Math.min(1.55, 0.72 + Math.log2(1 + unitBB) * 0.42));
+
+  // Regime 1: 0-squid desperation pot stealing
+  if (mySquids === 0) {
+    const urgency =
+      remaining <= 1
+        ? 1.0
+        : remaining <= Math.max(2, zeroSquidCount)
+          ? 0.68 + 0.24 * (1 - (remaining - 1) / Math.max(1, zeroSquidCount))
+          : Math.max(0.3, 0.56 - (remaining - zeroSquidCount) * 0.06);
+    const intensity = Math.min(1.35, urgency * stakeScale);
+    return {
+      active: true,
+      regime: 'desperate_zero',
+      mySquids,
+      remainingSquids: remaining,
+      zeroSquidCount,
+      preflopRaiseDelta: Math.min(0.34, 0.25 * intensity),
+      preflopCallDelta: Math.min(0.22, 0.15 * intensity),
+      bluffFreqMult: Math.min(1.85, 1 + 0.6 * intensity),
+      bluffCatchDelta: Math.min(0.14, 0.09 * intensity),
+      trapBonus: -Math.min(0.22, 0.16 * intensity),
+      valueThresholdDelta: -Math.min(0.08, 0.06 * intensity),
+    };
+  }
+
+  // Regime 2: N+k one-away-from-tier sprint (e.g., 2 -> 3, 4 -> 5, 6 -> 7)
+  const nextTier = getNextSquidTier(mySquids, sg.config);
+  const oneAwayFromTier = Boolean(
+    sg.config.mode === 'multi_n_plus_k' &&
+      nextTier &&
+      nextTier.minSquids - mySquids === 1 &&
+      remaining >= 1 &&
+      zeroSquidCount > 0
+  );
+  if (oneAwayFromTier && nextTier) {
+    const curMult = getSquidTierMultiplier(mySquids, sg.config);
+    const jumpUnits = nextTier.minSquids * nextTier.multiplier - mySquids * curMult;
+    const sprintBase =
+      Math.min(1.0, 0.46 + Math.log2(1 + Math.max(1, jumpUnits)) * 0.13) *
+      (remaining <= 2 ? 1.16 : 1.0);
+    const intensity = Math.min(1.3, sprintBase * stakeScale);
+    return {
+      active: true,
+      regime: 'sprint_tier',
+      mySquids,
+      remainingSquids: remaining,
+      zeroSquidCount,
+      preflopRaiseDelta: Math.min(0.3, 0.21 * intensity),
+      preflopCallDelta: Math.min(0.18, 0.12 * intensity),
+      bluffFreqMult: Math.min(1.65, 1 + 0.48 * intensity),
+      bluffCatchDelta: Math.min(0.1, 0.06 * intensity),
+      trapBonus: -Math.min(0.18, 0.14 * intensity),
+      valueThresholdDelta: -Math.min(0.06, 0.05 * intensity),
+    };
+  }
+
+  // Regime 3: Already safe -> catch desperate/sprinting opponents' bluffs & trap
+  const isParticipant = (id: string | null) => Boolean(id && sg.participantIds.includes(id));
+  const oppSquids = isParticipant(primaryOpponentId) ? (sg.counts[primaryOpponentId!] ?? 0) : null;
+  const oppIsZero = oppSquids === 0;
+  const oppNextTier = oppSquids !== null ? getNextSquidTier(oppSquids, sg.config) : null;
+  const oppIsSprinting = Boolean(
+    oppSquids !== null &&
+      oppSquids > 0 &&
+      oppNextTier &&
+      oppNextTier.minSquids - oppSquids === 1 &&
+      zeroSquidCount > 0
+  );
+  const activeOpps = state.players.filter((p) => p.inHand && !p.folded && p.id !== botId);
+  const anyDesperateOpp = activeOpps.some(
+    (p) => sg.participantIds.includes(p.id) && (sg.counts[p.id] ?? 0) === 0
+  );
+
+  const oppUrgency = oppIsZero
+    ? remaining <= 1
+      ? 1.0
+      : remaining <= 2
+        ? 0.82
+        : 0.58
+    : oppIsSprinting
+      ? 0.62
+      : anyDesperateOpp
+        ? 0.38
+        : 0.14;
+  const intensity = Math.min(1.3, oppUrgency * stakeScale);
+  const isClassicSafe = sg.config.mode === 'classic_n_minus_1';
+  const tiltFactor = Math.min(1, intensity);
+
+  return {
+    active: true,
+    regime: 'safe_trap',
+    mySquids,
+    remainingSquids: remaining,
+    zeroSquidCount,
+    preflopRaiseDelta: isClassicSafe ? -Math.min(0.08, 0.05 * intensity) : 0.02,
+    preflopCallDelta: Math.min(0.16, 0.1 * intensity),
+    bluffFreqMult: isClassicSafe
+      ? Math.max(0.52, 1 - 0.36 * intensity)
+      : Math.max(0.72, 1 - 0.2 * intensity),
+    bluffCatchDelta: Math.min(0.28, 0.22 * intensity),
+    trapBonus: Math.min(0.24, 0.17 * intensity),
+    valueThresholdDelta: -Math.min(0.05, 0.03 * intensity),
+    villainRangeTilt:
+      oppIsZero || oppIsSprinting
+        ? {
+            air: Number((1 + 0.4 * tiltFactor).toFixed(2)),
+            draws: Number((1 + 0.22 * tiltFactor).toFixed(2)),
+            pair: Number((1 + 0.1 * tiltFactor).toFixed(2)),
+          }
+        : undefined,
+  };
+}
+
 export function chooseBotAction(
   state: TableState,
   botId: string,
@@ -669,6 +841,9 @@ export function chooseBotAction(
     : getBotPersonality(bot.botPersonality ?? (bot.name || bot.id));
   const { raises: streetRaises, bettor } = streetAggression(state);
   const primaryOpponentId = bettor && bettor !== botId ? bettor : findPrimaryOpponentId(state, botId);
+  const squidPressure = training
+    ? NEUTRAL_SQUID_PRESSURE
+    : computeSquidBotPressure(state, botId, primaryOpponentId);
   const rawExploit: ExploitPlan = !isPureGto && profiler
     ? profiler.buildExploitPlan(primaryOpponentId)
     : NEUTRAL_EXPLOIT_PLAN;
@@ -763,21 +938,58 @@ export function chooseBotAction(
       canCheck: available.canCheck,
     });
 
+    const preStrength = evaluatePreflopStrength(bot.holeCards);
+    const prePotOdds = callAmt / Math.max(1, contestablePot + callAmt);
+
     // A jam or an incomplete raise can close the action. Skip all squeeze adjustments.
     if (!available.canRaise) {
       if (available.canCheck) return { type: 'check' };
-      return available.canCall && r < gtoMix.call ? { type: 'call' } : { type: 'fold' };
+      const jamScale = callAmt > state.bigBlind * 25 ? 0.35 : 1.0;
+      const allowSquidCallBoost =
+        squidPressure.active &&
+        (gtoMix.call > 0 || (preStrength >= 0.44 && prePotOdds <= 0.42));
+      const effectiveShortCall = Math.max(
+        0,
+        Math.min(
+          1,
+          gtoMix.call + (allowSquidCallBoost ? squidPressure.preflopCallDelta * jamScale : 0)
+        )
+      );
+      return available.canCall && r < effectiveShortCall ? { type: 'call' } : { type: 'fold' };
     }
 
     const dev = 1 - personality.gtoDiscipline;
     let raiseFreq = gtoMix.raise;
     let callFreq = gtoMix.call;
     const key = toCanonicalHandKey(bot.holeCards);
-    const preStrength = evaluatePreflopStrength(bot.holeCards);
     const limpersCount = facingRaises === 0 ? deadLimpersCount : 0;
 
     if (raiseFreq > 0 && raiseFreq < 1) {
       raiseFreq = Math.max(0, Math.min(1, raiseFreq + personality.aggression * (0.35 + dev)));
+    }
+
+    // Squid Game preflop pressure overlay (desperate 0-squid steal, 2/4/6 sprint, safe bluff-catch)
+    if (squidPressure.active) {
+      if (squidPressure.preflopRaiseDelta > 0) {
+        // Widen opens & 3-bet steals with playable/semi-playable hands under squid pressure
+        const minPlayable = facingRaises === 0 ? 0.24 : facingRaises === 1 ? 0.4 : 0.62;
+        if (preStrength >= minPlayable) {
+          const strengthScale = preStrength >= 0.45 ? 1 : 0.72;
+          raiseFreq = Math.min(
+            0.96,
+            Math.max(0, raiseFreq + squidPressure.preflopRaiseDelta * strengthScale)
+          );
+        }
+      } else if (squidPressure.preflopRaiseDelta < 0 && raiseFreq > 0 && raiseFreq < 1) {
+        raiseFreq = Math.max(0, raiseFreq + squidPressure.preflopRaiseDelta);
+      }
+
+      if (squidPressure.preflopCallDelta > 0 && !available.canCheck && preStrength >= 0.28) {
+        callFreq = Math.min(
+          Math.max(0, 1 - raiseFreq),
+          callFreq + squidPressure.preflopCallDelta * (preStrength >= 0.42 ? 1 : 0.65)
+        );
+      }
     }
 
     const plannedSqueeze =
@@ -959,13 +1171,22 @@ export function chooseBotAction(
     a.street === state.phase && a.playerId === botId && a.actionType === 'check');
   const mergedTilt: import('./gtoRanges').RangeTilt | undefined = (() => {
     const baseTilt = !isPureGto ? exploit.villainRangeTilt : undefined;
-    if (!tilt && !baseTilt) return undefined;
-    if (!tilt) return baseTilt;
-    if (!baseTilt) return tilt;
-    const keys = new Set([...Object.keys(baseTilt), ...Object.keys(tilt)]) as Set<keyof import('./gtoRanges').RangeTilt>;
+    const squidTilt = squidPressure.villainRangeTilt;
+    const tilts = [baseTilt, tilt, squidTilt].filter(
+      (t): t is import('./gtoRanges').RangeTilt => Boolean(t)
+    );
+    if (tilts.length === 0) return undefined;
+    if (tilts.length === 1) return tilts[0];
+    const keys = new Set(
+      tilts.flatMap((t) => Object.keys(t))
+    ) as Set<keyof import('./gtoRanges').RangeTilt>;
     const combined: import('./gtoRanges').RangeTilt = {};
     for (const k of keys) {
-      combined[k] = Math.max(0.45, Math.min(1.65, (baseTilt[k] ?? 1) * (tilt[k] ?? 1)));
+      let prod = 1;
+      for (const t of tilts) {
+        prod *= t[k] ?? 1;
+      }
+      combined[k] = Math.max(0.45, Math.min(1.85, prod));
     }
     return combined;
   })();
@@ -989,7 +1210,10 @@ export function chooseBotAction(
   });
   onStrategy?.(strategy);
   const isRiver = state.phase === 'river';
-  const effectiveBluffMult = isRiver ? exploit.riverBluffFreqMult : exploit.bluffFreqMult;
+  const effectiveBluffMult =
+    (isRiver ? exploit.riverBluffFreqMult : exploit.bluffFreqMult) * squidPressure.bluffFreqMult;
+  const effectiveValueThresholdDelta =
+    exploit.valueThresholdDelta + squidPressure.valueThresholdDelta;
   const missedFlushCardBlocker =
     isRiver &&
     bot.holeCards.some((h) => board.filter((b) => b.suit === h.suit).length === 2);
@@ -1010,36 +1234,40 @@ export function chooseBotAction(
     const isThinValueSpot =
       !strategy.strongMade &&
       !strategy.weakPair &&
-      strategy.equity >= 0.56 + exploit.valueThresholdDelta &&
+      strategy.equity >= 0.56 + effectiveValueThresholdDelta &&
       strategy.equity < 0.72;
     const facingHeroCallerOrStation =
       exploit.targetArchetype === 'calling_station' || exploit.targetArchetype === 'hero_caller';
 
-    // Personality + Bayesian exploit shift for bluff-catching (facing bet) and trapping/bluffing (acting first)
+    // Personality + Bayesian exploit + Squid Game pressure shift for bluff-catching & trapping/bluffing
     const personalityBluffScale = Math.max(
       0.25,
       Math.min(2.2, 1 + (personality.bluffRate - 0.1) * (3.2 + dev * 3) + personality.aggression * (1.2 + dev))
     );
-    const bluffCatchShift = isPureGto
-      ? 0
-      : Math.max(
-          -0.28,
-          Math.min(
-            0.34,
-            personality.bluffCatchBias * (0.65 + dev * 1.1) +
-              (isRiver ? exploit.riverCallBonus : -exploit.callRequiredEquityDelta) +
-              riverBluffCatchBlockerDelta
-          )
-        );
-    const trapStrength = isPureGto || facingHeroCallerOrStation
-      ? 0
-      : Math.min(0.45, personality.trapBias * (0.7 + dev) + exploit.trapSlowplayBonus);
+    const bluffCatchShift =
+      (isPureGto
+        ? 0
+        : personality.bluffCatchBias * (0.65 + dev * 1.1) +
+          (isRiver ? exploit.riverCallBonus : -exploit.callRequiredEquityDelta) +
+          riverBluffCatchBlockerDelta) + squidPressure.bluffCatchDelta;
+    const clampedBluffCatchShift = Math.max(-0.28, Math.min(0.42, bluffCatchShift));
+    const trapStrength =
+      facingHeroCallerOrStation
+        ? 0
+        : Math.max(
+            0,
+            Math.min(
+              0.48,
+              (isPureGto ? 0 : personality.trapBias * (0.7 + dev) + exploit.trapSlowplayBonus) +
+                squidPressure.trapBonus
+            )
+          );
 
     const bestRaiseAction = actions
       .filter((a) => a.key === 'raise')
       .sort((a, b) => b.evChips - a.evChips)[0];
     const weights = actions.map(a => {
-      if (isPureGto) return a.frequency;
+      if (isPureGto && !squidPressure.active) return a.frequency;
       if (a.key === 'raise') {
         if (value && best - a.evChips <= 0.04 * contestablePot) {
           return Math.max(a.frequency, 140 * exploit.valueSizeMult);
@@ -1104,24 +1332,24 @@ export function chooseBotAction(
 
       if (a.key === 'call') {
         let w = a.frequency;
-        if (bluffCatchShift > 0.04 && strategy.equity >= potOdds - 0.16) {
+        if (clampedBluffCatchShift > 0.04 && strategy.equity >= potOdds - 0.18) {
           // Allow hero-calls even if base CFR folded marginal bluff-catchers, bounded by EV sanity
           const evGap = best - a.evChips;
-          if (evGap <= (0.14 + bluffCatchShift * 0.45) * contestablePot) {
-            w = w > 0 ? w * (1 + bluffCatchShift * 2.4) : bluffCatchShift * 140;
+          if (evGap <= (0.14 + clampedBluffCatchShift * 0.48) * contestablePot) {
+            w = w > 0 ? w * (1 + clampedBluffCatchShift * 2.4) : clampedBluffCatchShift * 140;
           }
-        } else if (bluffCatchShift < -0.04 && strategy.equity < 0.65 && !strategy.strongMade) {
-          w = w * Math.max(0.15, 1 + bluffCatchShift * 2.6);
+        } else if (clampedBluffCatchShift < -0.04 && strategy.equity < 0.65 && !strategy.strongMade) {
+          w = w * Math.max(0.15, 1 + clampedBluffCatchShift * 2.6);
         }
         return Math.max(0, w);
       }
 
       if (a.key === 'fold') {
         let w = a.frequency;
-        if (bluffCatchShift > 0.04 && strategy.equity >= potOdds - 0.16) {
-          w = w * Math.max(0.12, 1 - bluffCatchShift * 2.2);
-        } else if (bluffCatchShift < -0.04 && strategy.equity < 0.65 && !strategy.strongMade) {
-          w = w > 0 ? w * (1 - bluffCatchShift * 2.0) : Math.abs(bluffCatchShift) * 110;
+        if (clampedBluffCatchShift > 0.04 && strategy.equity >= potOdds - 0.18) {
+          w = w * Math.max(0.12, 1 - clampedBluffCatchShift * 2.2);
+        } else if (clampedBluffCatchShift < -0.04 && strategy.equity < 0.65 && !strategy.strongMade) {
+          w = w > 0 ? w * (1 - clampedBluffCatchShift * 2.0) : Math.abs(clampedBluffCatchShift) * 110;
         }
         return Math.max(0, w);
       }
@@ -1146,7 +1374,7 @@ export function chooseBotAction(
     return { type: 'raise', amount: target };
   }
   const { mix, texture, blockers, equity: effectiveEquity } = strategy;
-  if (isPureGto) {
+  if (isPureGto && !squidPressure.active) {
     if (available.canRaise && r * 100 < mix.raise) {
       return { type: 'raise', amount: pickPotSizedBet(strategy.betPct / 100) };
     }
@@ -1183,8 +1411,8 @@ export function chooseBotAction(
         effectiveEquity >= 0.58
           ? Math.min(0.96, 0.88 + advBoost + (exploit.targetArchetype === 'calling_station' ? 0.06 : 0))
           : drawBonus >= 0.06
-            ? Math.min(0.92, (0.76 + advBoost + personality.aggression * 0.4) * Math.min(1.25, exploit.bluffFreqMult))
-            : Math.min(0.9, (0.56 + advBoost + personality.aggression) * exploit.bluffFreqMult);
+            ? Math.min(0.92, (0.76 + advBoost + personality.aggression * 0.4) * Math.min(1.35, effectiveBluffMult))
+            : Math.min(0.92, (0.56 + advBoost + personality.aggression) * effectiveBluffMult);
       if (r < rangeBetFreq) {
         const cbetSize =
           effectiveEquity >= 0.65
@@ -1204,14 +1432,14 @@ export function chooseBotAction(
       !flopCheckedThrough(state) &&
       isTurnScareCard(board, texture)
     ) {
-      if (!strategy.weakPair && effectiveEquity >= 0.62 + exploit.valueThresholdDelta) {
+      if (!strategy.weakPair && effectiveEquity >= 0.62 + effectiveValueThresholdDelta) {
         const barrelMult = Math.min(1.25, Math.max(0.62, geoFrac) * exploit.valueSizeMult);
         return { type: 'raise', amount: pickPotSizedBet(barrelMult) };
       }
       if (
         (drawBonus >= 0.08 || blockers.bluffScore >= 0.5) &&
         exploit.targetArchetype !== 'calling_station' &&
-        r < Math.min(0.78, (0.42 + Math.max(0, nutAdv)) * exploit.bluffFreqMult)
+        r < Math.min(0.84, (0.42 + Math.max(0, nutAdv)) * effectiveBluffMult)
       ) {
         return { type: 'raise', amount: pickPotSizedBet(0.68) };
       }
@@ -1224,23 +1452,23 @@ export function chooseBotAction(
       flopCheckedThrough(state) &&
       activeOpponents === 1
     ) {
-      const probeThreshold = 0.56 + exploit.valueThresholdDelta;
+      const probeThreshold = 0.56 + effectiveValueThresholdDelta;
       if (!strategy.weakPair && effectiveEquity >= probeThreshold) {
         return { type: 'raise', amount: pickPotSizedBet(Math.min(0.9, 0.58 * exploit.valueSizeMult)) };
       }
       if (
         (drawBonus >= 0.08 || blockers.bluffScore >= 0.45) &&
-        r < Math.min(0.75, 0.34 * exploit.bluffFreqMult)
+        r < Math.min(0.82, 0.34 * effectiveBluffMult)
       ) {
         return { type: 'raise', amount: pickPotSizedBet(0.6) };
       }
     }
 
-    const valueBet = strategy.strongMade || (!strategy.weakPair && !strategy.strongDraw && effectiveEquity >= 0.67 + exploit.valueThresholdDelta);
+    const valueBet = strategy.strongMade || (!strategy.weakPair && !strategy.strongDraw && effectiveEquity >= 0.67 + effectiveValueThresholdDelta);
     const avoidTrapping =
       exploit.targetArchetype === 'calling_station' || exploit.targetArchetype === 'hero_caller';
-    const trap = !avoidTrapping && valueBet ? Math.min(0.42, (inPosition ? personality.trapBias * 0.5 : personality.trapBias) + exploit.trapSlowplayBonus) : 0;
-    const scale = valueBet ? 1 - exploit.valueThresholdDelta : effectiveBluffMult;
+    const trap = !avoidTrapping && valueBet ? Math.max(0, Math.min(0.45, (inPosition ? personality.trapBias * 0.5 : personality.trapBias) + exploit.trapSlowplayBonus + squidPressure.trapBonus)) : 0;
+    const scale = valueBet ? 1 - effectiveValueThresholdDelta : effectiveBluffMult;
     const chance = Math.min(0.98, mix.raise / 100 * (1 + personality.aggression) * scale - trap);
     if (
       r >= chance ||
@@ -1271,11 +1499,12 @@ export function chooseBotAction(
   const adjustment = Math.max(
     -0.22,
     Math.min(
-      0.24,
+      0.32,
       personality.looseness * 0.5 +
         personality.bluffCatchBias * 0.8 +
         (isRiver ? exploit.riverCallBonus : -exploit.callRequiredEquityDelta) +
-        riverBluffCatchBlockerDelta
+        riverBluffCatchBlockerDelta +
+        squidPressure.bluffCatchDelta
     )
   );
   const continueChance = (mix.raise + mix.call) / 100;

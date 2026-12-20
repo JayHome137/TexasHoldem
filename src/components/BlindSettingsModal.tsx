@@ -10,8 +10,15 @@ import type {
   ClientPlayerView,
   ClientTableView,
   ManualBlindTarget,
+  SquidGameConfig,
 } from '../shared/types';
 import { buildBlindLevelsFromPreset } from '../shared/pokerEngine';
+import {
+  DEFAULT_SQUID_GAME_CONFIG,
+  cloneSquidConfig,
+  formatSquidConfigSummary,
+} from '../shared/squidGame';
+import { SquidConfigEditor } from './SquidConfigEditor';
 
 export interface BotChatConfigRequest {
   enabled: boolean;
@@ -20,10 +27,11 @@ export interface BotChatConfigRequest {
   testConnection?: boolean;
 }
 
-type SettingsTab = 'blinds' | 'companion';
+export type SettingsTab = 'blinds' | 'squid' | 'companion';
 
 interface BlindSettingsModalProps {
   open: boolean;
+  initialTab?: SettingsTab;
   table: ClientTableView;
   isHost: boolean;
   isReconnecting?: boolean;
@@ -40,6 +48,7 @@ interface BlindSettingsModalProps {
     blindSchedule?: Partial<BlindScheduleConfig> | null;
     manualBlindTarget?: ManualBlindTarget | null;
   }) => void;
+  onUpdateSquidGameSettings?: (config: Partial<SquidGameConfig> | null) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
   onConfigureBotChat?: (
     params: BotChatConfigRequest
@@ -128,6 +137,7 @@ function previewSeatsClient(
 
 export function BlindSettingsModal({
   open,
+  initialTab = 'blinds',
   table,
   isHost,
   isReconnecting = false,
@@ -137,11 +147,18 @@ export function BlindSettingsModal({
   onToggleBgm,
   onToggleMute,
   onSave,
+  onUpdateSquidGameSettings,
   onToggleBotAutoReveal,
   onConfigureBotChat,
   onClose,
 }: BlindSettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('blinds');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [squidDraft, setSquidDraft] = useState<SquidGameConfig>(() =>
+    cloneSquidConfig(
+      table.squidGame?.pendingConfig ?? table.squidGame?.config ?? DEFAULT_SQUID_GAME_CONFIG
+    )
+  );
+  const [squidDirty, setSquidDirty] = useState(false);
   const [sbInput, setSbInput] = useState(
     String(table.pendingBlinds?.smallBlind ?? table.smallBlind)
   );
@@ -189,10 +206,16 @@ export function BlindSettingsModal({
       lastInitKeyRef.current = null;
       return;
     }
-    const initKey = `${table.roomId}`;
+    const initKey = `${table.roomId}:${initialTab}`;
     if (lastInitKeyRef.current === initKey) return;
     lastInitKeyRef.current = initKey;
-    setActiveTab('blinds');
+    setActiveTab(initialTab);
+    setSquidDraft(
+      cloneSquidConfig(
+        table.squidGame?.pendingConfig ?? table.squidGame?.config ?? DEFAULT_SQUID_GAME_CONFIG
+      )
+    );
+    setSquidDirty(false);
     setSbInput(String(table.pendingBlinds?.smallBlind ?? table.smallBlind));
     setBbInput(String(table.pendingBlinds?.bigBlind ?? table.bigBlind));
     setAnteMode(table.anteMode ?? 'none');
@@ -213,16 +236,28 @@ export function BlindSettingsModal({
     setBotFeedback(null);
   }, [
     open,
+    initialTab,
     table.roomId,
     table.smallBlind,
     table.bigBlind,
     table.ante,
     table.anteMode,
     table.blindEscalation,
+    table.squidGame,
     table.pendingBlinds,
     table.manualBlindTarget,
     botChatStatus.enabled,
   ]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (isHost && squidDirty) return;
+    setSquidDraft(
+      cloneSquidConfig(
+        table.squidGame?.pendingConfig ?? table.squidGame?.config ?? DEFAULT_SQUID_GAME_CONFIG
+      )
+    );
+  }, [open, isHost, squidDirty, table.squidGame?.config, table.squidGame?.pendingConfig]);
 
   useEffect(() => {
     if (!open) return;
@@ -434,6 +469,27 @@ export function BlindSettingsModal({
             盲注与盲位
             {activeTab === 'blinds' && (
               <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D4A853]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'squid'}
+            data-testid="settings-tab-squid"
+            onClick={() => setActiveTab('squid')}
+            className={`relative pb-2.5 font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
+              activeTab === 'squid'
+                ? 'text-[#FBCFE8]'
+                : 'text-[#87928C] hover:text-[#D5DDD8]'
+            }`}
+          >
+            <span>🦑 鱿鱼游戏</span>
+            {(table.squidGame?.config.enabled || table.squidGame?.roundActive) && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[#F472B6]" aria-hidden="true" />
+            )}
+            {activeTab === 'squid' && (
+              <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#F472B6]" />
             )}
           </button>
 
@@ -1166,6 +1222,86 @@ export function BlindSettingsModal({
               </section>
             )}
           </div>
+        )}
+
+        {/* Tab: Squid Game Settings */}
+        {activeTab === 'squid' && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!isHost || isReconnecting || !onUpdateSquidGameSettings) return;
+              onUpdateSquidGameSettings(squidDraft);
+              setSquidDirty(false);
+              onClose();
+            }}
+            className="flex flex-1 min-h-0 flex-col"
+          >
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-4">
+              {table.squidGame?.roundActive && (
+                <div className="rounded-md border border-[#F472B6]/35 bg-[#F472B6]/10 px-3.5 py-2.5 text-xs text-[#FCE7F3]">
+                  <div className="font-semibold">
+                    第 {table.squidGame.roundNumber} 轮鱿鱼游戏进行中（剩余{' '}
+                    {table.squidGame.remainingSquids}/{table.squidGame.totalSquids} 条）
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#E5B8D0]">
+                    当前正在进行中的轮次保持原规则不变，任何修改将在本轮结算后于下轮自动生效。
+                  </div>
+                </div>
+              )}
+
+              {table.squidGame?.pendingConfig && (
+                <div className="rounded-md border border-[#D4A853]/35 bg-[#D4A853]/10 px-3.5 py-2 text-xs text-[#F5E4B8]">
+                  已预约下轮生效：
+                  {formatSquidConfigSummary(table.squidGame.pendingConfig, table.bigBlind)}
+                </div>
+              )}
+
+              <SquidConfigEditor
+                value={squidDraft}
+                bigBlind={table.bigBlind}
+                disabled={!isHost || isReconnecting}
+                onChange={(next) => {
+                  setSquidDirty(true);
+                  setSquidDraft(next);
+                }}
+              />
+
+              {!isHost && (
+                <p className="text-[11px] text-[#838D88]">
+                  仅房主可开启、关闭或调整本桌鱿鱼游戏规则。
+                </p>
+              )}
+            </div>
+
+            {isHost && onUpdateSquidGameSettings && (
+              <div className="flex items-center justify-between gap-3 border-t border-white/[0.08] bg-[#090B0C] px-5 py-3.5 shrink-0">
+                <span className="text-[11px] text-[#7D8882]">
+                  {table.squidGame?.roundActive
+                    ? '保存后将在下轮生效'
+                    : isBetweenHands
+                      ? '保存后立即生效'
+                      : '保存后将于下局生效'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="h-8 rounded-md border border-white/[0.12] px-3.5 text-xs text-[#C6D0CB] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="save-squid-settings-btn"
+                    disabled={isReconnecting}
+                    className="h-8 rounded-md bg-[#D4A853] px-4 text-xs font-semibold text-[#0F1210] hover:bg-[#E1B968] disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    {table.squidGame?.roundActive ? '预约下轮生效' : '保存设置'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
         )}
       </div>
     </div>

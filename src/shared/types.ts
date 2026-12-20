@@ -109,6 +109,99 @@ export interface BlindEscalationState {
   pausedRemainingMs: number | null;
 }
 
+export type SquidGameMode = 'classic_n_minus_1' | 'multi_n_plus_k';
+
+export type SquidBountyUnit = 'bb' | 'chips';
+
+export interface SquidTierRule {
+  minSquids: number;
+  multiplier: number;
+}
+
+export interface SquidGameConfig {
+  enabled: boolean;
+  mode: SquidGameMode;
+  extraSquidsK: number; // 1..6 for multi_n_plus_k
+  bountyUnit: SquidBountyUnit;
+  bountyValue: number;
+  baseMultiplier: number;
+  tiers: SquidTierRule[];
+}
+
+export interface SquidLastAward {
+  handNumber: number;
+  awarded: boolean;
+  reason: 'awarded' | 'split_pot' | 'already_safe' | 'not_participant' | 'no_remaining';
+  winnerIds: string[];
+  winnerNames: string[];
+  awardedPlayerId?: string;
+  awardedPlayerName?: string;
+  newCount?: number;
+  tierMultiplier?: number;
+  tierUnlocked?: boolean;
+}
+
+export interface SquidSettlementTransfer {
+  fromPlayerId: string;
+  fromPlayerName: string;
+  toPlayerId: string;
+  toPlayerName: string;
+  squidCount: number;
+  tierMultiplier: number;
+  owedAmount: number;
+  paidAmount: number;
+  truncated: boolean;
+}
+
+export interface SquidSettlementPlayerSummary {
+  playerId: string;
+  playerName: string;
+  seatIndex: number;
+  squidCount: number;
+  tierMultiplier: number;
+  role: 'winner' | 'loser' | 'safe';
+  expectedNet: number;
+  actualNet: number;
+  chipsBefore: number;
+  chipsAfter: number;
+  shortfall: number;
+}
+
+export interface SquidSettlementReport {
+  id: string;
+  roundNumber: number;
+  settledAtHandNumber: number;
+  timestamp: number;
+  mode: SquidGameMode;
+  totalSquids: number;
+  unitChipValue: number;
+  bountyUnit: SquidBountyUnit;
+  bountyValue: number;
+  baseMultiplier: number;
+  loserCount: number;
+  winnerCount: number;
+  allSafe: boolean;
+  totalTransferred: number;
+  anyTruncated: boolean;
+  players: SquidSettlementPlayerSummary[];
+  transfers: SquidSettlementTransfer[];
+}
+
+export interface SquidGameState {
+  config: SquidGameConfig;
+  pendingConfig: SquidGameConfig | null;
+  roundNumber: number;
+  roundActive: boolean;
+  participantIds: string[];
+  counts: Record<string, number>;
+  totalSquids: number;
+  squidsDealt: number;
+  remainingSquids: number;
+  unitChipValue: number;
+  lastAward: SquidLastAward | null;
+  lastSettlement: SquidSettlementReport | null;
+}
+
 export interface TablePlayer {
   id: string;
   name: string;
@@ -435,6 +528,7 @@ export interface TableState {
   anteMode?: AnteMode;
   antePot?: number;
   blindEscalation?: BlindEscalationState | null;
+  squidGame?: SquidGameState | null;
   startingChips: number;
   allowRebuy: boolean;
   botAutoReveal?: boolean;
@@ -505,6 +599,9 @@ export interface ClientPlayerView {
   equippedAchievement?: EquippedAchievementPref;
   winStreak?: number;
   level?: number;
+  squidCount?: number;
+  squidMultiplier?: number;
+  squidParticipant?: boolean;
 }
 
 export interface ClientTableView {
@@ -517,6 +614,7 @@ export interface ClientTableView {
   ante?: number;
   anteMode?: AnteMode;
   blindEscalation?: BlindEscalationState | null;
+  squidGame?: SquidGameState | null;
   startingChips: number;
   allowRebuy: boolean;
   botAutoReveal?: boolean;
@@ -585,6 +683,9 @@ export interface RoomSummary {
   ante?: number;
   anteMode?: AnteMode;
   blindEscalationMode?: BlindScheduleMode;
+  squidGameEnabled?: boolean;
+  squidGameMode?: SquidGameMode;
+  squidGameExtraK?: number;
   startingChips: number;
   turnTimeoutSec: number;
   allowRebuy: boolean;
@@ -647,6 +748,7 @@ export type ClientWsMessage =
       ante?: number;
       anteMode?: AnteMode;
       blindSchedule?: Partial<BlindScheduleConfig> | null;
+      squidGame?: Partial<SquidGameConfig> | null;
       startingChips?: number;
       turnTimeoutSec?: number;
       allowRebuy?: boolean;
@@ -694,6 +796,10 @@ export type ClientWsMessage =
       anteMode?: AnteMode;
       blindSchedule?: Partial<BlindScheduleConfig> | null;
       manualBlindTarget?: ManualBlindTarget | null;
+    }
+  | {
+      type: 'update_squid_game_settings';
+      config: Partial<SquidGameConfig> | null;
     }
   | { type: 'send_chat'; text: string }
   | { type: 'ping' };

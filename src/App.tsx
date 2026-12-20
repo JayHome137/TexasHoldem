@@ -890,6 +890,7 @@ export default function App() {
       ante?: number;
       anteMode?: import("./shared/types").AnteMode;
       blindSchedule?: Partial<import("./shared/types").BlindScheduleConfig> | null;
+      squidGame?: Partial<import("./shared/types").SquidGameConfig> | null;
       startingChips: number;
       turnTimeoutSec: number;
       allowRebuy?: boolean;
@@ -1325,6 +1326,12 @@ export default function App() {
                 anteMode: params.anteMode,
                 blindSchedule: params.blindSchedule,
                 manualBlindTarget: params.manualBlindTarget,
+              })
+            }
+            onUpdateSquidGameSettings={(config) =>
+              sendWs({
+                type: "update_squid_game_settings",
+                config,
               })
             }
             onToggleBotAutoReveal={(enabled) =>

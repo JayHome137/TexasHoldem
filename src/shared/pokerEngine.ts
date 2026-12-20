@@ -25,6 +25,7 @@ import type {
   PotTimelinePoint,
   Rank,
   SidePotInfo,
+  SquidGameConfig,
   StreetPhase,
   Suit,
   TablePlayer,
@@ -32,6 +33,15 @@ import type {
   WinnerInfo,
 } from './types';
 import { getBotPersonalityProfile } from './botPersonalities';
+import {
+  createInitialSquidGameState,
+  detachSquidParticipantBeforeLeave,
+  getSquidTierMultiplier,
+  handleSquidPlayerRemoved,
+  processSquidGameOnHandEnd,
+  rebindSquidPlayerId,
+  startSquidRoundIfNeeded,
+} from './squidGame';
 
 export const STARTING_CHIPS = 2000;
 export const DEFAULT_SMALL_BLIND = 10;
@@ -268,6 +278,7 @@ export function createTableState(
     ante?: number;
     anteMode?: AnteMode;
     blindSchedule?: Partial<BlindScheduleConfig> | null;
+    squidGame?: Partial<SquidGameConfig> | null;
     hideBotPersonality?: boolean;
     defaultBotStrategyMode?: BotStrategyMode;
     now?: number;
@@ -307,6 +318,7 @@ export function createTableState(
     anteMode: effectiveAnteMode,
     antePot: 0,
     blindEscalation,
+    squidGame: createInitialSquidGameState(extra?.squidGame),
     startingChips: safeStarting,
     allowRebuy: allowRebuy !== false,
     botAutoReveal: Boolean(botAutoReveal),
@@ -381,7 +393,7 @@ function findPreviousSeatPlayer(
  * honoring any manually pinned blind/dealer position if that player is eligible.
  */
 export function resolveNextHandSeats(state: TableState): NextBlindPreview {
-  const eligible = getSortedPlayers(state).filter((p) => p.chips > 0);
+  let eligible = getSortedPlayers(state).filter((p) => p.chips > 0);
   if (eligible.length < 2) {
     return {
       dealerSeatIndex: null,
@@ -892,6 +904,7 @@ export function rebindPlayerIdInTable(
       if (hw.playerId === oldPlayerId) hw.playerId = newPlayerId;
     }
   }
+  rebindSquidPlayerId(state.squidGame, oldPlayerId, newPlayerId);
   return true;
 }
 
@@ -899,6 +912,10 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
   const idx = state.players.findIndex((p) => p.id === playerId);
   if (idx === -1) return;
   const removed = state.players[idx];
+
+  // Detach from any active Squid Game round BEFORE folding can resolve the hand,
+  // so settlement never pays to or deducts from a player in the middle of leaving.
+  detachSquidParticipantBeforeLeave(state, playerId);
 
   // If currently in an active hand, preserve any dead money and fold them first so game doesn't stall
   const wasActiveHand = state.phase !== 'waiting' && state.phase !== 'showdown';
@@ -954,6 +971,11 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
     if (activePlayers.length < 2) {
       state.nextHandAt = null;
     }
+  }
+
+  handleSquidPlayerRemoved(state, playerId, Date.now());
+  if (state.phase === 'showdown' && !canStartHand(state)) {
+    state.nextHandAt = null;
   }
 }
 
@@ -1138,7 +1160,7 @@ export function startNewHand(
   if (state.isPaused) {
     return { ok: false, error: '牌局已暂停，请先继续牌局' };
   }
-  const eligible = getSortedPlayers(state).filter((p) => p.chips > 0);
+  let eligible = getSortedPlayers(state).filter((p) => p.chips > 0);
   if (eligible.length < 2) {
     return { ok: false, error: '至少需要 2 名有筹码的玩家才能开始牌局' };
   }
@@ -1223,6 +1245,10 @@ export function startNewHand(
         );
       }
     }
+  }
+
+  if (startSquidRoundIfNeeded(state, eligible, now)) {
+    eligible = getSortedPlayers(state).filter((p) => p.chips > 0);
   }
 
   state.handNumber += 1;
@@ -1979,6 +2005,8 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
     state.handHistory.splice(0, state.handHistory.length - MAX_HAND_HISTORY);
   }
 
+  processSquidGameOnHandEnd(state, now);
+
   state.nextHandAt =
     state.autoNextHandEnabled && canStartHand(state)
       ? now + AUTO_NEXT_HAND_DELAY_MS
@@ -2414,6 +2442,14 @@ export function sanitizeTableForPlayer(
         ? evaluateBestHand([...holeCards, ...state.communityCards])
         : null;
 
+    const sg = state.squidGame;
+    const isSquidParticipant = Boolean(sg?.roundActive && sg.participantIds.includes(p.id));
+    const squidCount = isSquidParticipant ? (sg?.counts[p.id] ?? 0) : undefined;
+    const squidMultiplier =
+      isSquidParticipant && sg
+        ? getSquidTierMultiplier(squidCount ?? 0, sg.config)
+        : undefined;
+
     return {
       id: p.id,
       name: p.name,
@@ -2442,6 +2478,9 @@ export function sanitizeTableForPlayer(
       equippedAchievement: p.equippedAchievement,
       winStreak: p.winStreak ?? 0,
       level: p.level ?? 1,
+      squidCount,
+      squidMultiplier,
+      squidParticipant: isSquidParticipant ? true : undefined,
     };
   });
 
@@ -2477,6 +2516,7 @@ export function sanitizeTableForPlayer(
     ante: state.ante ?? 0,
     anteMode: state.anteMode ?? 'none',
     blindEscalation: state.blindEscalation ?? null,
+    squidGame: state.squidGame ?? null,
     startingChips: state.startingChips,
     allowRebuy: state.allowRebuy,
     botAutoReveal: Boolean(state.botAutoReveal),

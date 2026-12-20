@@ -104,6 +104,7 @@ import {
   isBotPersonalityName,
   isBotStrategyMode,
 } from "./src/shared/botPersonalities";
+import { updateSquidGameSettings } from "./src/shared/squidGame";
 import type {
   AnteMode,
   BlindScheduleConfig,
@@ -117,6 +118,7 @@ import type {
   PlayerNudgeEvent,
   RoomSummary,
   ServerWsMessage,
+  SquidGameConfig,
   TableState,
 } from "./src/shared/types";
 
@@ -398,6 +400,7 @@ function createCustomRoom(params: {
   ante?: number;
   anteMode?: AnteMode;
   blindSchedule?: Partial<BlindScheduleConfig> | null;
+  squidGame?: Partial<SquidGameConfig> | null;
   startingChips?: number;
   turnTimeoutSec?: number;
   allowRebuy?: boolean;
@@ -479,6 +482,7 @@ function createCustomRoom(params: {
         ante: typeof params.ante === "number" ? params.ante : undefined,
         anteMode: params.anteMode,
         blindSchedule: params.blindSchedule,
+        squidGame: params.squidGame,
         hideBotPersonality: Boolean(params.hideBotPersonality),
         defaultBotStrategyMode: isBotStrategyMode(params.defaultBotStrategyMode)
           ? params.defaultBotStrategyMode
@@ -623,6 +627,11 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     ante: ctx.state.ante ?? 0,
     anteMode: ctx.state.anteMode ?? "none",
     blindEscalationMode: ctx.state.blindEscalation?.config.mode ?? "off",
+    squidGameEnabled: Boolean(
+      ctx.state.squidGame?.config.enabled || ctx.state.squidGame?.roundActive,
+    ),
+    squidGameMode: ctx.state.squidGame?.config.mode,
+    squidGameExtraK: ctx.state.squidGame?.config.extraSquidsK,
     startingChips: ctx.state.startingChips,
     turnTimeoutSec: ctx.state.turnTimeoutSec,
     allowRebuy: ctx.state.allowRebuy,
@@ -1006,9 +1015,16 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
         !p.folded && !wonByFoldOnly && state.communityCards.length === 5;
       const wasSplitPot = state.winners.length > 1;
       const isBigBlind = p.seatIndex === state.bigBlindSeatIndex;
+      const settledThisHand =
+        state.squidGame?.lastSettlement?.settledAtHandNumber === state.handNumber
+          ? state.squidGame.lastSettlement
+          : null;
+      const squidDelta = settledThisHand
+        ? (settledThisHand.players.find((sp) => sp.playerId === p.id)?.actualNet ?? 0)
+        : 0;
       const startingHandChips = Math.max(
         0,
-        p.chips + p.totalContributed + (p.anteContributed ?? 0) - potWon,
+        p.chips - squidDelta + p.totalContributed + (p.anteContributed ?? 0) - potWon,
       );
 
       if (p.isBot) {
@@ -1125,7 +1141,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
         avatar: p.avatar,
         uid: verifiedUid,
         isPracticeWithBots,
-        netChips,
+        netChips: netChips + squidDelta,
         won,
         potWon,
         wasAllIn: p.allIn,
@@ -1152,7 +1168,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
 
       if (verifiedUid) {
         const authRes = authStore.recordAuthoritativeHandOutcome(verifiedUid, {
-          netChips,
+          netChips: netChips + squidDelta,
           normalizedPointsDelta: outcome.pointsDelta,
           won,
           potWon,
@@ -1993,6 +2009,7 @@ async function startServer() {
       ante,
       anteMode,
       blindSchedule,
+      squidGame,
       startingChips,
       turnTimeoutSec,
       allowRebuy,
@@ -2013,6 +2030,10 @@ async function startServer() {
       blindSchedule:
         blindSchedule && typeof blindSchedule === "object"
           ? (blindSchedule as Partial<BlindScheduleConfig>)
+          : undefined,
+      squidGame:
+        squidGame && typeof squidGame === "object"
+          ? (squidGame as Partial<SquidGameConfig>)
           : undefined,
       startingChips,
       turnTimeoutSec:
@@ -2301,6 +2322,10 @@ async function startServer() {
             blindSchedule:
               msg.blindSchedule && typeof msg.blindSchedule === "object"
                 ? msg.blindSchedule
+                : undefined,
+            squidGame:
+              msg.squidGame && typeof msg.squidGame === "object"
+                ? msg.squidGame
                 : undefined,
             startingChips:
               typeof msg.startingChips === "number"
@@ -3204,6 +3229,26 @@ async function startServer() {
             sendJson(ws, {
               type: "error",
               message: res.error ?? "大小盲设置无效",
+            });
+            return;
+          }
+          broadcastRoomState(ctx);
+          broadcastRoomsList();
+          return;
+        }
+
+        if (msg.type === "update_squid_game_settings") {
+          if (!isRoomHost) {
+            sendJson(ws, { type: "error", message: "仅房主可调整鱿鱼游戏设置" });
+            return;
+          }
+          const rawCfg =
+            msg.config && typeof msg.config === "object" ? msg.config : null;
+          const res = updateSquidGameSettings(ctx.state, rawCfg);
+          if (!res.ok) {
+            sendJson(ws, {
+              type: "error",
+              message: res.error ?? "鱿鱼游戏配置无效",
             });
             return;
           }
