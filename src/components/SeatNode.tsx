@@ -488,6 +488,30 @@ export function SeatNode({
         ? 'right-5'
         : 'left-1/2 -translate-x-1/2';
 
+  const sideSquidBadge = showSquidBadge ? (
+    <span
+      data-testid={`seat-squid-badge-${player.id}`}
+      title={
+        squidCount === 0
+          ? '当前 0 条鱿鱼（赔付风险）'
+          : `已获 ${squidCount} 条鱿鱼${squidMult > 1 ? `（全量 ${squidMult}x 翻倍）` : ''}`
+      }
+      className={`shrink-0 inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 font-mono-num text-[10.5px] font-bold leading-tight shadow-[0_4px_12px_rgba(0,0,0,0.5)] backdrop-blur-md ${
+        squidCount === 0
+          ? squidDesperate
+            ? 'border-[#F87171]/75 bg-[#2C1014]/95 text-[#FCA5A5] animate-pulse'
+            : 'border-white/[0.18] bg-[#101418]/92 text-[#A7B2AC]'
+          : squidMult > 1
+            ? 'border-[#D4A853]/85 bg-gradient-to-r from-[#2A1E0A] to-[#26111B] text-[#FCE29F] shadow-[0_0_10px_rgba(212,168,83,0.3)]'
+            : 'border-[#34D399]/60 bg-[#0E221B]/95 text-[#9EE8C8]'
+      }`}
+    >
+      <span aria-hidden="true">🦑</span>
+      <span>×{squidCount}</span>
+      {squidMult > 1 && <span className="ml-0.5 text-[#FBCFE8]">{squidMult}x</span>}
+    </span>
+  ) : null;
+
   return (
     <div
       data-testid={`seat-${player.id}`}
@@ -498,25 +522,27 @@ export function SeatNode({
         isNewlyJoined ? 'animate-seat-enter' : ''
       }`}
     >
-      <div
-        data-seat-anchor={player.id}
-        data-folded={isFolded ? 'true' : undefined}
-        className={`relative overflow-visible ${impactFx ? 'z-30' : ''} ${
-          isSideDocked
-            ? 'w-[162px] xl:w-[174px] px-2 py-1.5'
-            : compact
-              ? 'min-w-[138px] sm:min-w-[166px] px-2 py-1.5'
-              : 'min-w-[144px] sm:min-w-[176px] px-2.5 py-1.5'
-        } rounded-md backdrop-blur-md transition-all ${
-          isWinner
-            ? 'border border-[#D4A853]/85 bg-[#121613]/92 animate-chip-impact'
-            : isTurn
-            ? 'border border-[#E8CF96]/80 bg-[#121614]/94 animate-turn-glow'
-            : isFolded
-            ? 'border border-dashed border-[#EF4444]/35 bg-[#090A0C]/68'
-            : 'border border-white/[0.08] bg-[#0B0E10]/84'
-        } ${dimmed && !isWinner && !isFolded ? 'opacity-65' : ''}`}
-      >
+      <div className="flex items-center gap-1.5">
+        {dockSide === 'right' && sideSquidBadge}
+        <div
+          data-seat-anchor={player.id}
+          data-folded={isFolded ? 'true' : undefined}
+          className={`relative overflow-visible ${impactFx ? 'z-30' : ''} ${
+            isSideDocked
+              ? 'w-[162px] xl:w-[174px] px-2 py-1.5'
+              : compact
+                ? 'min-w-[138px] sm:min-w-[166px] px-2 py-1.5'
+                : 'min-w-[144px] sm:min-w-[176px] px-2.5 py-1.5'
+          } rounded-md backdrop-blur-md transition-all ${
+            isWinner
+              ? 'border border-[#D4A853]/85 bg-[#121613]/92 animate-chip-impact'
+              : isTurn
+              ? 'border border-[#E8CF96]/80 bg-[#121614]/94 animate-turn-glow'
+              : isFolded
+              ? 'border border-dashed border-[#EF4444]/35 bg-[#090A0C]/68'
+              : 'border border-white/[0.08] bg-[#0B0E10]/84'
+          } ${dimmed && !isWinner && !isFolded ? 'opacity-65' : ''}`}
+        >
         {nudgeFx && (
           <div
             key={nudgeFx.id}
@@ -669,7 +695,7 @@ export function SeatNode({
                       : '陪练'}
                   </span>
                 )}
-                {showSquidBadge && (
+                {showSquidBadge && !isSideDocked && (
                   <span
                     data-testid={`seat-squid-badge-${player.id}`}
                     title={
@@ -758,6 +784,8 @@ export function SeatNode({
             />
           </div>
         )}
+        </div>
+        {dockSide === 'left' && sideSquidBadge}
       </div>
 
       {/* Opponent Floating Chat Bubble / Emote Pop emerging above avatar with bounce-in & random X jitter */}
