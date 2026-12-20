@@ -187,81 +187,83 @@ export function VersionUpdateModal({
             </div>
           )}
 
-          {/* Action Area */}
-          {!clientNeedsReload && (
+          {/* Action Area (only shown when a newer GitHub Release exists or an update job is active) */}
+          {!clientNeedsReload && (hasRemoteUpdate || isJobRunning || (job && job.status !== 'idle')) && (
             <div className="space-y-2.5">
-              {capability?.canRemoteTrigger ? (
-                <>
-                  {needsForceConfirm && (
-                    <div className="rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/10 p-3 text-[11px] text-[#FDE68A] space-y-2">
-                      <div className="flex items-center gap-1.5 font-medium">
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>
-                          当前有 {serverInfo?.activeTablesCount ?? 1} 张牌桌正在对局，更新重启会中断当前手牌。
-                        </span>
+              {hasRemoteUpdate && (
+                capability?.canRemoteTrigger ? (
+                  <>
+                    {needsForceConfirm && (
+                      <div className="rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/10 p-3 text-[11px] text-[#FDE68A] space-y-2">
+                        <div className="flex items-center gap-1.5 font-medium">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            当前有 {serverInfo?.activeTablesCount ?? 1} 张牌桌正在对局，更新重启会中断当前手牌。
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="force-manual-update-btn"
+                          disabled={isJobRunning}
+                          onClick={() => onTriggerUpdate(true)}
+                          className="touch-manipulation rounded bg-[#F59E0B] px-3 py-1.5 text-[11px] font-bold text-[#140F06] hover:bg-[#FBBF24] disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          确认立即更新
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        data-testid="force-manual-update-btn"
-                        disabled={isJobRunning}
-                        onClick={() => onTriggerUpdate(true)}
-                        className="touch-manipulation rounded bg-[#F59E0B] px-3 py-1.5 text-[11px] font-bold text-[#140F06] hover:bg-[#FBBF24] disabled:opacity-50 transition-colors cursor-pointer"
-                      >
-                        确认立即更新
-                      </button>
-                    </div>
-                  )}
+                    )}
 
-                  <button
-                    type="button"
-                    data-testid="trigger-manual-update-btn"
-                    disabled={isJobRunning}
-                    onClick={() => onTriggerUpdate(false)}
-                    className="touch-manipulation flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#D4A853] px-4 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    <ArrowUpCircle
-                      className={`h-4 w-4 ${isJobRunning ? 'animate-pulse' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {isJobRunning
-                        ? '正在自动更新中，请稍候…'
-                        : hasRemoteUpdate
-                          ? '立即更新'
-                          : '手动触发更新'}
-                    </span>
-                  </button>
-                </>
-              ) : (
-                capability?.manualCommand && (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] text-[#949E99]">
-                      当前环境暂未开启一键更新，可复制命令在主机执行：
+                    <button
+                      type="button"
+                      data-testid="trigger-manual-update-btn"
+                      disabled={isJobRunning}
+                      onClick={() => onTriggerUpdate(false)}
+                      className="touch-manipulation flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#D4A853] px-4 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <ArrowUpCircle
+                        className={`h-4 w-4 ${isJobRunning ? 'animate-pulse' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {isJobRunning
+                          ? '正在自动更新中，请稍候…'
+                          : latestVersionText
+                            ? `立即更新至 ${latestVersionText}`
+                            : '立即更新'}
+                      </span>
+                    </button>
+                  </>
+                ) : (
+                  capability?.manualCommand && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] text-[#949E99]">
+                        当前环境暂未开启一键更新，可复制命令在主机执行：
+                      </div>
+                      <div className="flex items-center gap-2 rounded border border-white/[0.1] bg-[#07090A] px-2.5 py-2">
+                        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono-num text-[11px] text-[#E8CF96]">
+                          {capability.manualCommand}
+                        </code>
+                        <button
+                          type="button"
+                          data-testid="copy-update-cmd-btn"
+                          onClick={() => void handleCopyCommand()}
+                          className="touch-manipulation inline-flex h-7 shrink-0 items-center gap-1 rounded border border-white/[0.12] px-2 text-[11px] text-[#CBD3CF] hover:border-[#D4A853]/50 hover:text-white transition-colors cursor-pointer"
+                        >
+                          {copiedCmd ? (
+                            <>
+                              <Check className="h-3 w-3 text-[#34D399]" aria-hidden="true" />
+                              <span className="text-[#34D399]">已复制</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" aria-hidden="true" />
+                              <span>复制</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 rounded border border-white/[0.1] bg-[#07090A] px-2.5 py-2">
-                      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono-num text-[11px] text-[#E8CF96]">
-                        {capability.manualCommand}
-                      </code>
-                      <button
-                        type="button"
-                        data-testid="copy-update-cmd-btn"
-                        onClick={() => void handleCopyCommand()}
-                        className="touch-manipulation inline-flex h-7 shrink-0 items-center gap-1 rounded border border-white/[0.12] px-2 text-[11px] text-[#CBD3CF] hover:border-[#D4A853]/50 hover:text-white transition-colors cursor-pointer"
-                      >
-                        {copiedCmd ? (
-                          <>
-                            <Check className="h-3 w-3 text-[#34D399]" aria-hidden="true" />
-                            <span className="text-[#34D399]">已复制</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3 w-3" aria-hidden="true" />
-                            <span>复制</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
+                  )
                 )
               )}
 

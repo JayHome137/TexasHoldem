@@ -1,11 +1,49 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { execSync } from 'node:child_process';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+function resolveClientBuildInfo() {
+  const pkg = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')
+  ) as { version?: string };
+  const runGit = (cmd: string) => {
+    try {
+      return execSync(cmd, { cwd: __dirname, stdio: ['ignore', 'pipe', 'ignore'] })
+        .toString('utf8')
+        .trim();
+    } catch {
+      return '';
+    }
+  };
+  const commitSha = process.env.BUILD_COMMIT_SHA?.trim() || runGit('git rev-parse HEAD') || 'unknown';
+  const shortSha = commitSha !== 'unknown' ? commitSha.slice(0, 7) : 'dev';
+  const commitSubject =
+    process.env.BUILD_COMMIT_SUBJECT?.trim() || runGit('git log -1 --pretty=%s') || '';
+  const committedAt =
+    process.env.BUILD_COMMITTED_AT?.trim() || runGit('git log -1 --pretty=%cI') || '';
+  const rawBranch =
+    process.env.BUILD_BRANCH?.trim() || runGit('git rev-parse --abbrev-ref HEAD') || 'main';
   return {
+    version: String(pkg.version || '1.2.0'),
+    commitSha,
+    shortSha,
+    commitSubject,
+    committedAt,
+    builtAt: new Date().toISOString(),
+    repo: process.env.UPDATE_GITHUB_REPO?.trim() || 'JayHome137/TexasHoldem',
+    branch: rawBranch === 'HEAD' ? 'main' : rawBranch,
+  };
+}
+
+export default defineConfig(() => {
+  const clientBuildInfo = resolveClientBuildInfo();
+  return {
+    define: {
+      __APP_BUILD_INFO__: JSON.stringify(clientBuildInfo),
+    },
     plugins: [
       react(),
       tailwindcss(),

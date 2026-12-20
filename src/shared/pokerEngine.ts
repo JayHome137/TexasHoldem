@@ -1001,8 +1001,8 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
 export function rebuyPlayerChipsDetailed(
   state: TableState,
   playerId: string,
-  customTargetChips?: number
-): { ok: boolean; targetChips?: number; error?: string } {
+  customAddChips?: number
+): { ok: boolean; targetChips?: number; addedChips?: number; error?: string } {
   if (state.allowRebuy === false) {
     return { ok: false, error: '本牌桌已禁止补充筹码' };
   }
@@ -1014,36 +1014,32 @@ export function rebuyPlayerChipsDetailed(
     return { ok: false, error: '本局进行中，暂不可补充筹码' };
   }
 
-  if (customTargetChips !== undefined) {
+  // Custom rebuy: the entered number is ADDED on top of the player's actual remaining chips.
+  // Only the added amount is capped (5x table starting chips); the resulting stack is not.
+  if (customAddChips !== undefined) {
     if (state.allowCustomRebuy === false) {
       return { ok: false, error: '本牌桌未开启自定义补码金额' };
     }
-    if (typeof customTargetChips !== 'number' || !Number.isFinite(customTargetChips)) {
+    if (typeof customAddChips !== 'number' || !Number.isFinite(customAddChips)) {
       return { ok: false, error: '请输入有效的补码金额' };
     }
-    const minRebuy = Math.max(1, state.bigBlind);
-    const target = Math.floor(customTargetChips);
-    const maxRebuy = getMaxRebuyChips(state.startingChips);
-    if (target < minRebuy || target > maxRebuy) {
+    const minAdd = Math.max(1, state.bigBlind);
+    const maxAdd = getMaxRebuyChips(state.startingChips);
+    const add = Math.floor(customAddChips);
+    if (add < minAdd || add > maxAdd) {
       return {
         ok: false,
-        error: `补码金额需在 ${minRebuy.toLocaleString()} 至 ${maxRebuy.toLocaleString()} 之间`,
+        error: `单次补码金额需在 ${minAdd.toLocaleString()} 至 ${maxAdd.toLocaleString()} 之间`,
       };
     }
-    const isBusted = player.chips < state.bigBlind;
-    if (!isBusted && player.chips >= state.startingChips) {
-      return { ok: false, error: '当前筹码充足，暂无需补码' };
-    }
-    if (target <= player.chips) {
-      return {
-        ok: false,
-        error: `自定义补码目标需大于当前筹码（${player.chips.toLocaleString()}）`,
-      };
-    }
+    const target = player.chips + add;
     player.chips = target;
     player.lastActionLabel = '补充筹码';
-    pushLog(state, `${player.name} 自定义补码至 ${target.toLocaleString()}`);
-    return { ok: true, targetChips: target };
+    pushLog(
+      state,
+      `${player.name} 补码 +${add.toLocaleString()}（筹码达 ${target.toLocaleString()}）`
+    );
+    return { ok: true, targetChips: target, addedChips: add };
   }
 
   if (player.chips >= state.startingChips) {
@@ -1058,9 +1054,9 @@ export function rebuyPlayerChipsDetailed(
 export function rebuyPlayerChips(
   state: TableState,
   playerId: string,
-  customTargetChips?: number
+  customAddChips?: number
 ): boolean {
-  return rebuyPlayerChipsDetailed(state, playerId, customTargetChips).ok;
+  return rebuyPlayerChipsDetailed(state, playerId, customAddChips).ok;
 }
 
 function pushLog(state: TableState, message: string): void {

@@ -15,6 +15,8 @@ import { type AccountProfile, useAuth } from "./context/AuthContext";
 import {
   formatShortVersion,
   isUpdateNewer,
+  isVersionNewer,
+  normalizeSemver,
   type AppBuildInfo,
   type RemoteVersionCheck,
   type VersionApiResponse,
@@ -1227,56 +1229,49 @@ export default function App() {
   const checkClientGithubFallback = useCallback(
     async (baseBuild: AppBuildInfo): Promise<RemoteVersionCheck | null> => {
       const repo = baseBuild.repo || "JayHome137/TexasHoldem";
-      const branch = baseBuild.branch || "main";
       const [owner, repoName] = repo.split("/");
       if (!owner || !repoName) return null;
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), 5000);
       try {
         const res = await fetch(
-          `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/commits/${encodeURIComponent(branch)}`,
+          `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/releases/latest`,
           {
             headers: { Accept: "application/vnd.github+json" },
             signal: controller.signal,
           },
         );
+        if (res.status === 404) {
+          return {
+            status: "up_to_date",
+            checkedAt: Date.now(),
+            source: "client",
+            latestVersion: baseBuild.version,
+          };
+        }
         if (!res.ok) return null;
         const data = (await res.json()) as {
-          sha?: string;
+          tag_name?: string;
           html_url?: string;
-          commit?: {
-            message?: string;
-            committer?: { date?: string };
-            author?: { date?: string };
-          };
+          published_at?: string;
+          draft?: boolean;
+          prerelease?: boolean;
         };
-        const latestSha = typeof data.sha === "string" ? data.sha : "";
-        if (!latestSha) return null;
-        const hasUpdate = isUpdateNewer(baseBuild.commitSha, latestSha);
-        let latestVersion: string | undefined;
-        if (hasUpdate) {
-          try {
-            const pkgRes = await fetch(
-              `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/${encodeURIComponent(branch)}/package.json`,
-              { signal: controller.signal },
-            );
-            if (pkgRes.ok) {
-              const pkgJson = (await pkgRes.json()) as { version?: string };
-              if (typeof pkgJson.version === "string" && pkgJson.version.trim()) {
-                latestVersion = pkgJson.version.trim();
-              }
-            }
-          } catch {
-            // optional version lookup
-          }
-        }
+        const tagName = typeof data.tag_name === "string" ? data.tag_name.trim() : "";
+        const latestVersion = normalizeSemver(tagName);
+        if (!tagName || !latestVersion) return null;
+        const hasUpdate =
+          !data.draft &&
+          !data.prerelease &&
+          isVersionNewer(baseBuild.version, latestVersion);
         return {
           status: hasUpdate ? "update_available" : "up_to_date",
           checkedAt: Date.now(),
           source: "client",
           latestVersion,
-          latestSha,
-          latestShortSha: latestSha.slice(0, 7),
+          latestTag: tagName,
+          latestDate: data.published_at || undefined,
+          releaseUrl: data.html_url || undefined,
         };
       } catch {
         return null;
@@ -1360,6 +1355,7 @@ export default function App() {
           body: JSON.stringify({
             force,
             targetSha: effectiveRemoteNow?.latestSha ?? null,
+            targetTag: effectiveRemoteNow?.latestTag ?? null,
           }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -1387,10 +1383,15 @@ export default function App() {
         updatePollingRef.current = window.setInterval(() => {
           void fetchVersionInfo(false).then((latest) => {
             if (!latest) return;
-            const reloaded = isUpdateNewer(
-              CLIENT_BUILD_INFO.commitSha,
-              latest.current.commitSha,
-            );
+            const reloaded =
+              isVersionNewer(
+                CLIENT_BUILD_INFO.version,
+                latest.current.version,
+              ) ||
+              isUpdateNewer(
+                CLIENT_BUILD_INFO.commitSha,
+                latest.current.commitSha,
+              );
             if (
               reloaded ||
               latest.updateJob.status === "succeeded" ||
@@ -1424,7 +1425,8 @@ export default function App() {
 
   const clientNeedsReload = Boolean(
     versionInfo &&
-      isUpdateNewer(CLIENT_BUILD_INFO.commitSha, versionInfo.current.commitSha),
+      (isVersionNewer(CLIENT_BUILD_INFO.version, versionInfo.current.version) ||
+        isUpdateNewer(CLIENT_BUILD_INFO.commitSha, versionInfo.current.commitSha)),
   );
   const hasUpdateAvailable =
     clientNeedsReload || effectiveRemoteCheck?.status === "update_available";

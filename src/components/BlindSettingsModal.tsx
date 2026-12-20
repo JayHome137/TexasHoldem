@@ -854,7 +854,7 @@ export function BlindSettingsModal({
                       </span>
                     </span>
                     <span className="mt-0.5 block text-[11px] text-[#838D88]">
-                      开启后玩家被清空或补码时可自行填写目标筹码数（最低 1 BB，最高为初始筹码的 5 倍）
+                      开启后玩家补码时可自行填写追加金额（与现有筹码相加，最低 1 BB，单次最高为初始筹码的 5 倍）
                     </span>
                   </span>
                 </label>

@@ -987,45 +987,57 @@ test('time-based blind escalation does not advance before Hand 1 after lobby idl
   assert.equal(table.blindEscalation?.nextLevelAt, 691_000);
 });
 
-test('custom rebuy allows busted players to enter custom chip amounts and respects allowCustomRebuy toggle', () => {
+test('custom rebuy adds entered chips onto existing stack up to 5x startingChips per rebuy and respects allowCustomRebuy toggle', () => {
+  const highRoller = createTableState('ROOM_HIGH_REBUY', 500, 1000, 200_000, 30, true, false, {
+    allowCustomRebuy: true,
+  });
+  addPlayerToTable(highRoller, { id: 'h1', name: 'Hero', chips: 53_200 });
+  addPlayerToTable(highRoller, { id: 'h2', name: 'Villain', chips: 200_000 });
+
+  // Cap scales with startingChips: 200,000 default -> max 1,000,000 per custom rebuy
+  assert.equal(getMaxRebuyChips(2000), 10_000);
+  assert.equal(getMaxRebuyChips(200_000), 1_000_000);
+
+  // Exceeding 5x startingChips (1,000,001) or below BB (999) or NaN is rejected
+  assert.equal(rebuyPlayerChipsDetailed(highRoller, 'h1', 999).ok, false);
+  assert.equal(rebuyPlayerChipsDetailed(highRoller, 'h1', 1_000_001).ok, false);
+  assert.equal(rebuyPlayerChipsDetailed(highRoller, 'h1', Number.NaN).ok, false);
+
+  // Concrete additive example: remaining 53,200 + custom rebuy 1,000,000 = 1,053,200
+  const additive = rebuyPlayerChipsDetailed(highRoller, 'h1', 1_000_000);
+  assert.equal(additive.ok, true);
+  assert.equal(additive.addedChips, 1_000_000);
+  assert.equal(additive.targetChips, 1_053_200);
+  assert.equal(highRoller.players.find((p) => p.id === 'h1')!.chips, 1_053_200);
+
+  // Standard 2,000 table: additive rebuy works from 0, partial stack, or above startingChips
   const table = createTableState('ROOM_CUSTOM_REBUY', 10, 20, 2000, 30, true, false, {
     allowCustomRebuy: true,
   });
   addPlayerToTable(table, { id: 'p1', name: 'Hero', chips: 0 });
   addPlayerToTable(table, { id: 'p2', name: 'Villain', chips: 2000 });
 
-  // Rejects invalid / below-BB / above-cap (5x startingChips = 10,000) amounts
   assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 10).ok, false);
   assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 10_001).ok, false);
-  assert.equal(rebuyPlayerChipsDetailed(table, 'p1', Number.NaN).ok, false);
 
-  // Cap scales with startingChips: 200,000 default -> up to 1,000,000
-  assert.equal(getMaxRebuyChips(2000), 10_000);
-  assert.equal(getMaxRebuyChips(200_000), 1_000_000);
-
-  // Busted player can custom-rebuy up to exactly 5x startingChips
-  const resMax = rebuyPlayerChipsDetailed(table, 'p1', 10_000);
-  assert.equal(resMax.ok, true);
-  assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 10_000);
-  table.players.find((p) => p.id === 'p1')!.chips = 0;
-
-  // Busted player can custom-rebuy to any amount in [BB, 5x], even higher than startingChips
-  const resHigh = rebuyPlayerChipsDetailed(table, 'p1', 6500);
-  assert.equal(resHigh.ok, true);
-  assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 6500);
-
-  // Once stack >= startingChips, further custom rebuy is rejected
-  assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 10_000).ok, false);
-
-  // Busted player can also rebuy smaller than startingChips (e.g., 500)
-  table.players.find((p) => p.id === 'p1')!.chips = 0;
+  // From 0: +500 -> 500
   const resLow = rebuyPlayerChipsDetailed(table, 'p1', 500);
   assert.equal(resLow.ok, true);
   assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 500);
 
-  // Disabling allowCustomRebuy via host settings blocks custom amount while still allowing fixed startingChips rebuy
+  // Additive on top of 500: +6,500 -> 7,000
+  const resAdd = rebuyPlayerChipsDetailed(table, 'p1', 6500);
+  assert.equal(resAdd.ok, true);
+  assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 7000);
+
+  // Even when stack >= startingChips, additive custom rebuy still adds up to 5x startingChips
+  const resMore = rebuyPlayerChipsDetailed(table, 'p1', 10_000);
+  assert.equal(resMore.ok, true);
+  assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 17_000);
+
+  // Disabling allowCustomRebuy via host settings blocks custom amount while still allowing fixed startingChips top-up
   updateTableBlindSettings(table, { allowCustomRebuy: false });
-  table.players.find((p) => p.id === 'p1')!.chips = 0;
+  table.players.find((p) => p.id === 'p1')!.chips = 300;
   assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 5000).ok, false);
   assert.equal(rebuyPlayerChipsDetailed(table, 'p1').ok, true);
   assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 2000);

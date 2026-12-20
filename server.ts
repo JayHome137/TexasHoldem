@@ -1770,9 +1770,18 @@ async function startServer() {
       typeof req.body?.targetSha === "string"
         ? req.body.targetSha.trim().slice(0, 40)
         : null;
+    const rawTargetTag =
+      typeof req.body?.targetTag === "string"
+        ? req.body.targetTag.trim().slice(0, 40)
+        : null;
+    const targetTag =
+      rawTargetTag && /^[a-zA-Z0-9._-]+$/.test(rawTargetTag)
+        ? rawTargetTag
+        : null;
     const result = updateManager.triggerManualUpdate({
       requestedBy,
       targetSha,
+      targetTag,
     });
     if (!result.ok) {
       res.status(400).json({ ok: false, error: result.error, job: result.job });

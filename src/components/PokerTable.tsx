@@ -709,10 +709,10 @@ export function PokerTable({
     selfPlayer!.chips < table.startingChips &&
     isSelfIdleForRebuy;
 
-  const customRebuyMin = Math.max(
-    table.bigBlind,
-    (selfPlayer?.chips ?? 0) + 1
-  );
+  const canCustomRebuy =
+    allowCustomRebuy && Boolean(selfPlayer) && isSelfIdleForRebuy;
+
+  const customRebuyMin = Math.max(1, table.bigBlind);
   const customRebuyMax = getMaxRebuyChips(table.startingChips);
   const customRebuyPresets = useMemo(() => {
     const base = table.startingChips;
@@ -727,10 +727,20 @@ export function PokerTable({
     ).sort((a, b) => a - b);
   }, [table.startingChips, table.bigBlind, customRebuyMin, customRebuyMax]);
 
+  const parsedCustomRebuyAdd = Math.floor(Number(customRebuyInput));
+  const isCustomRebuyValidPreview =
+    Number.isFinite(parsedCustomRebuyAdd) &&
+    parsedCustomRebuyAdd >= customRebuyMin &&
+    parsedCustomRebuyAdd <= customRebuyMax;
+  const selfCurrentChips = selfPlayer?.chips ?? 0;
+
   const handleOpenCustomRebuy = () => {
     setCustomRebuyError(null);
-    const defaultTarget = Math.max(customRebuyMin, table.startingChips);
-    setCustomRebuyInput(String(defaultTarget));
+    const defaultAdd = Math.max(
+      customRebuyMin,
+      Math.min(customRebuyMax, table.startingChips)
+    );
+    setCustomRebuyInput(String(defaultAdd));
     setCustomRebuyOpen((prev) => !prev);
   };
 
@@ -740,7 +750,7 @@ export function PokerTable({
     const parsed = Math.floor(Number(customRebuyInput));
     if (!Number.isFinite(parsed) || parsed < customRebuyMin || parsed > customRebuyMax) {
       setCustomRebuyError(
-        `请输入 ${customRebuyMin.toLocaleString()} 至 ${customRebuyMax.toLocaleString()}（初始筹码的 5 倍）之间的整数`
+        `单次补码金额需在 ${customRebuyMin.toLocaleString()} 至 ${customRebuyMax.toLocaleString()}（初始筹码的 5 倍）之间`
       );
       return;
     }
@@ -1826,45 +1836,44 @@ export function PokerTable({
               )}
 
               {canTopUp && !isSelfBusted && (
-                <>
-                  <button
-                    type="button"
-                    data-testid="topup-chips-btn"
-                    disabled={isReconnecting}
-                    onClick={() => onRebuy()}
-                    className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/35 bg-[#0B0E10]/90 px-3.5 text-xs sm:text-sm font-medium text-[#E8CF96] hover:border-[#D4A853]/70 hover:bg-[#171510] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
-                    <span>补满筹码 ({table.startingChips.toLocaleString()})</span>
-                  </button>
-                  {allowCustomRebuy && (
-                    <button
-                      type="button"
-                      data-testid="toggle-custom-rebuy-btn"
-                      disabled={isReconnecting}
-                      onClick={handleOpenCustomRebuy}
-                      className={`touch-manipulation flex h-11 sm:h-9 items-center gap-1 rounded border px-3 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
-                        customRebuyOpen
-                          ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
-                          : 'border-white/[0.14] bg-[#0B0E10]/90 text-[#CBD3CF] hover:border-[#D4A853]/60 hover:text-[#F5E4B8]'
-                      }`}
-                    >
-                      <span>自定义补码</span>
-                    </button>
-                  )}
-                </>
+                <button
+                  type="button"
+                  data-testid="topup-chips-btn"
+                  disabled={isReconnecting}
+                  onClick={() => onRebuy()}
+                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/35 bg-[#0B0E10]/90 px-3.5 text-xs sm:text-sm font-medium text-[#E8CF96] hover:border-[#D4A853]/70 hover:bg-[#171510] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+                  <span>补满筹码 ({table.startingChips.toLocaleString()})</span>
+                </button>
+              )}
+
+              {canCustomRebuy && !isSelfBusted && (
+                <button
+                  type="button"
+                  data-testid="toggle-custom-rebuy-btn"
+                  disabled={isReconnecting}
+                  onClick={handleOpenCustomRebuy}
+                  className={`touch-manipulation flex h-11 sm:h-9 items-center gap-1 rounded border px-3 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
+                    customRebuyOpen
+                      ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
+                      : 'border-white/[0.14] bg-[#0B0E10]/90 text-[#CBD3CF] hover:border-[#D4A853]/60 hover:text-[#F5E4B8]'
+                  }`}
+                >
+                  <span>自定义补码</span>
+                </button>
               )}
             </div>
           )}
 
-          {/* Inline Custom Rebuy Panel (when triggered from top-up while not busted) */}
-          {canTopUp && !isSelfBusted && allowCustomRebuy && customRebuyOpen && (
+          {/* Inline Custom Rebuy Panel (additive rebuy while idle and not busted) */}
+          {canCustomRebuy && !isSelfBusted && customRebuyOpen && (
             <form
               onSubmit={handleSubmitCustomRebuy}
               data-testid="custom-rebuy-form"
               className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-md border border-[#D4A853]/45 bg-[#0B0E10]/95 backdrop-blur-md px-3.5 py-2 text-xs shadow-[0_12px_28px_rgba(0,0,0,0.65)]"
             >
-              <span className="text-[#9BA5A0] whitespace-nowrap">补码至</span>
+              <span className="text-[#9BA5A0] whitespace-nowrap">追加补码</span>
               {customRebuyPresets.map((preset) => (
                 <button
                   key={preset}
@@ -1879,13 +1888,13 @@ export function PokerTable({
                       : 'border-white/[0.12] bg-[#080A0B] text-[#9BA5A0] hover:text-white'
                   }`}
                 >
-                  {preset.toLocaleString()}
+                  +{preset.toLocaleString()}
                 </button>
               ))}
               <input
                 type="number"
                 data-testid="custom-rebuy-input"
-                aria-label="自定义补码目标筹码数"
+                aria-label="自定义追加补码金额"
                 min={customRebuyMin}
                 max={customRebuyMax}
                 step={table.bigBlind}
@@ -1894,7 +1903,7 @@ export function PokerTable({
                   setCustomRebuyInput(e.target.value);
                   setCustomRebuyError(null);
                 }}
-                className="font-mono-num h-7 w-24 rounded border border-white/[0.16] bg-[#080A0B] px-2 text-center text-xs text-[#F5E4B8] focus:border-[#D4A853] focus:outline-none"
+                className="font-mono-num h-7 w-28 rounded border border-white/[0.16] bg-[#080A0B] px-2 text-center text-xs text-[#F5E4B8] focus:border-[#D4A853] focus:outline-none"
               />
               <button
                 type="submit"
@@ -1904,6 +1913,20 @@ export function PokerTable({
               >
                 确认补码
               </button>
+              {isCustomRebuyValidPreview && (
+                <span
+                  data-testid="custom-rebuy-preview"
+                  className="w-full text-center font-mono-num text-[11px] text-[#9CCBB4]"
+                >
+                  现有 {selfCurrentChips.toLocaleString()} + {parsedCustomRebuyAdd.toLocaleString()} ={' '}
+                  <strong className="text-[#F5E4B8]">
+                    {(selfCurrentChips + parsedCustomRebuyAdd).toLocaleString()}
+                  </strong>
+                  <span className="ml-1.5 text-[#7F8B85]">
+                    (单次上限 {customRebuyMax.toLocaleString()})
+                  </span>
+                </span>
+              )}
               {customRebuyError && (
                 <span role="alert" className="w-full text-center text-[11px] text-[#FCA5A5]">
                   {customRebuyError}
@@ -1976,7 +1999,7 @@ export function PokerTable({
                   className="flex w-full flex-wrap items-center justify-center gap-2 border-t border-white/[0.08] pt-2.5"
                 >
                   <span className="text-[11px] text-[#9BA5A0] whitespace-nowrap">
-                    填入补码金额
+                    追加补码
                   </span>
                   {customRebuyPresets.map((preset) => (
                     <button
@@ -1992,13 +2015,13 @@ export function PokerTable({
                           : 'border-white/[0.12] bg-[#080A0B] text-[#9BA5A0] hover:text-white'
                       }`}
                     >
-                      {preset.toLocaleString()}
+                      +{preset.toLocaleString()}
                     </button>
                   ))}
                   <input
                     type="number"
                     data-testid="custom-rebuy-input"
-                    aria-label="自定义补码筹码数"
+                    aria-label="自定义追加补码金额"
                     min={customRebuyMin}
                     max={customRebuyMax}
                     step={table.bigBlind}
@@ -2007,7 +2030,7 @@ export function PokerTable({
                       setCustomRebuyInput(e.target.value);
                       setCustomRebuyError(null);
                     }}
-                    className="font-mono-num h-7 w-24 rounded border border-white/[0.16] bg-[#080A0B] px-2 text-center text-xs text-[#F5E4B8] focus:border-[#D4A853] focus:outline-none"
+                    className="font-mono-num h-7 w-28 rounded border border-white/[0.16] bg-[#080A0B] px-2 text-center text-xs text-[#F5E4B8] focus:border-[#D4A853] focus:outline-none"
                   />
                   <button
                     type="submit"
@@ -2017,6 +2040,20 @@ export function PokerTable({
                   >
                     确认补码
                   </button>
+                  {isCustomRebuyValidPreview && (
+                    <span
+                      data-testid="custom-rebuy-preview"
+                      className="w-full text-center font-mono-num text-[11px] text-[#9CCBB4]"
+                    >
+                      现有 {selfCurrentChips.toLocaleString()} + {parsedCustomRebuyAdd.toLocaleString()} ={' '}
+                      <strong className="text-[#F5E4B8]">
+                        {(selfCurrentChips + parsedCustomRebuyAdd).toLocaleString()}
+                      </strong>
+                      <span className="ml-1.5 text-[#7F8B85]">
+                        (单次上限 {customRebuyMax.toLocaleString()})
+                      </span>
+                    </span>
+                  )}
                   {customRebuyError && (
                     <span role="alert" className="w-full text-center text-[11px] text-[#FCA5A5]">
                       {customRebuyError}

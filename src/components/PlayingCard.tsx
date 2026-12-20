@@ -102,12 +102,30 @@ export function PlayingCard({
 
   const centerPipClass =
     size === 'sm'
-      ? 'w-4 h-4'
+      ? 'w-3.5 h-3.5 sm:w-4 sm:h-4'
       : size === 'md'
-        ? 'w-6 h-6 sm:w-8 sm:h-8'
+        ? 'w-5 h-5 sm:w-7 sm:h-7'
         : size === 'lg'
-          ? 'w-7 h-7 sm:w-9 sm:h-9'
-          : 'w-12 h-12';
+          ? 'w-6 h-6 sm:w-8 sm:h-8'
+          : 'w-11 h-11 sm:w-12 sm:h-12';
+
+  const topCornerPosClass =
+    size === 'sm'
+      ? 'top-[2px] left-[2.5px]'
+      : size === 'md'
+        ? 'top-[3px] left-[3.5px] sm:top-1 sm:left-1.5'
+        : size === 'lg'
+          ? 'top-1 left-1.5 sm:top-1.5 sm:left-1.5'
+          : 'top-2 left-2.5';
+
+  const bottomCornerPosClass =
+    size === 'sm'
+      ? 'bottom-[2px] right-[2.5px]'
+      : size === 'md'
+        ? 'bottom-[3px] right-[3.5px] sm:bottom-1 sm:right-1.5'
+        : size === 'lg'
+          ? 'bottom-1 right-1.5 sm:bottom-1.5 sm:right-1.5'
+          : 'bottom-2 right-2.5';
 
   const portraitInsetClass =
     size === 'sm'
@@ -129,7 +147,7 @@ export function PlayingCard({
 
   return (
     <div
-      className={`${sizeClass} ${animate ? 'animate-deal' : ''} relative flex flex-col justify-between overflow-hidden select-none bg-[#FAF8F3] p-[3px] sm:p-1.5 transition-transform duration-150 ${
+      className={`${sizeClass} ${animate ? 'animate-deal' : ''} relative shrink-0 overflow-hidden select-none bg-[#FAF8F3] transition-transform duration-150 ${
         highlighted
           ? 'ring-2 ring-[#D4A853] -translate-y-1.5 shadow-[0_2px_0_#C8A24A,0_10px_22px_rgba(0,0,0,0.62)]'
           : 'border border-[#B7AF9E] shadow-[0_2px_0_#D5CEC0,0_6px_15px_rgba(0,0,0,0.48)]'
@@ -162,7 +180,7 @@ export function PlayingCard({
       {/* Top-left corner index */}
       {isJoker ? (
         <div
-          className={`relative z-10 flex flex-col items-center self-start font-serif font-black ${colorClass} ${jokerLetterSize}`}
+          className={`pointer-events-none absolute ${topCornerPosClass} z-10 flex flex-col items-center font-serif font-black ${colorClass} ${jokerLetterSize}`}
         >
           {JOKER_LETTERS.map((ch) => (
             <span key={ch}>{ch}</span>
@@ -170,29 +188,31 @@ export function PlayingCard({
         </div>
       ) : (
         <div
-          className={`relative z-10 flex flex-col items-center self-start leading-[0.9] font-extrabold ${colorClass}`}
+          className={`pointer-events-none absolute ${topCornerPosClass} z-10 flex flex-col items-center leading-[0.9] font-extrabold ${colorClass}`}
         >
           <span className="font-mono-num tracking-[-0.04em]">{rankStr}</span>
           <SuitSvg suit={card.suit} className={`${cornerPipClass} mt-[1px]`} />
         </div>
       )}
 
-      {/* Center pip (for non-court, non-joker cards) */}
-      <div className={`pointer-events-none relative z-10 flex flex-1 items-center justify-center ${colorClass}`}>
-        {isCourt || isJoker ? null : isAceOfSpades ? (
-          <div className="relative flex items-center justify-center">
-            <div className="absolute -inset-1.5 rounded-full border border-[#C59B43]/45" />
-            <SuitSvg suit="spades" className={centerPipClass} />
-          </div>
-        ) : (
-          <SuitSvg suit={card.suit} className={centerPipClass} />
-        )}
-      </div>
+      {/* Center pip (absolutely centered so corner indices are never pushed or clipped) */}
+      {!isCourt && !isJoker && (
+        <div className={`pointer-events-none absolute inset-0 z-[5] flex items-center justify-center ${colorClass}`}>
+          {isAceOfSpades ? (
+            <div className="relative flex items-center justify-center">
+              <div className="absolute -inset-1.5 rounded-full border border-[#C59B43]/45" />
+              <SuitSvg suit="spades" className={centerPipClass} />
+            </div>
+          ) : (
+            <SuitSvg suit={card.suit} className={centerPipClass} />
+          )}
+        </div>
+      )}
 
-      {/* Bottom-right corner index (mirrored) */}
+      {/* Bottom-right corner index (mirrored symmetrically inside card bounds) */}
       {isJoker ? (
         <div
-          className={`relative z-10 flex flex-col items-center self-end rotate-180 font-serif font-black ${colorClass} ${jokerLetterSize}`}
+          className={`pointer-events-none absolute ${bottomCornerPosClass} z-10 flex flex-col items-center rotate-180 font-serif font-black ${colorClass} ${jokerLetterSize}`}
         >
           {JOKER_LETTERS.map((ch) => (
             <span key={ch}>{ch}</span>
@@ -200,7 +220,7 @@ export function PlayingCard({
         </div>
       ) : (
         <div
-          className={`relative z-10 flex flex-col items-center self-end rotate-180 leading-[0.9] font-extrabold ${colorClass}`}
+          className={`pointer-events-none absolute ${bottomCornerPosClass} z-10 flex flex-col items-center rotate-180 leading-[0.9] font-extrabold ${colorClass}`}
         >
           <span className="font-mono-num tracking-[-0.04em]">{rankStr}</span>
           <SuitSvg suit={card.suit} className={`${cornerPipClass} mt-[1px]`} />

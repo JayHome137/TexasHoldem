@@ -20,11 +20,13 @@ export interface RemoteVersionCheck {
   checkedAt: number;
   source: 'server' | 'client';
   latestVersion?: string;
+  latestTag?: string;
   latestSha?: string;
   latestShortSha?: string;
   latestMessage?: string;
   latestDate?: string;
   compareUrl?: string;
+  releaseUrl?: string;
   error?: string;
 }
 
@@ -41,6 +43,7 @@ export interface UpdateJobState {
   finishedAt: number | null;
   requestedBy?: string | null;
   targetSha?: string | null;
+  targetTag?: string | null;
   message?: string | null;
   logs: string[];
 }
@@ -51,6 +54,36 @@ export interface VersionApiResponse {
   updateCapability: UpdateCapability;
   updateJob: UpdateJobState;
   activeTablesCount: number;
+}
+
+export function normalizeSemver(version?: string | null): string | null {
+  if (!version) return null;
+  const cleaned = version.trim().replace(/^v/i, '');
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?(?:[-+].*)?$/.exec(cleaned);
+  if (!match) return null;
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3] ?? 0)}`;
+}
+
+export function compareSemver(a?: string | null, b?: string | null): number {
+  const na = normalizeSemver(a);
+  const nb = normalizeSemver(b);
+  if (!na || !nb) return 0;
+  const pa = na.split('.').map(Number);
+  const pb = nb.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+export function isVersionNewer(
+  currentVersion?: string | null,
+  latestVersion?: string | null
+): boolean {
+  const cur = normalizeSemver(currentVersion);
+  const lat = normalizeSemver(latestVersion);
+  if (!cur || !lat) return false;
+  return compareSemver(lat, cur) > 0;
 }
 
 export function isUpdateNewer(currentSha: string, latestSha?: string | null): boolean {
@@ -64,5 +97,8 @@ export function isUpdateNewer(currentSha: string, latestSha?: string | null): bo
 }
 
 export function formatShortVersion(info: Pick<AppBuildInfo, 'version'>): string {
-  return info.version.startsWith('v') ? info.version : `v${info.version}`;
+  const cleaned = info.version.trim();
+  return cleaned.startsWith('v') || cleaned.startsWith('V')
+    ? `v${cleaned.slice(1)}`
+    : `v${cleaned}`;
 }

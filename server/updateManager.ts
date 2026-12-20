@@ -2,7 +2,8 @@ import { execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  isUpdateNewer,
+  isVersionNewer,
+  normalizeSemver,
   type AppBuildInfo,
   type RemoteVersionCheck,
   type UpdateCapability,
@@ -102,6 +103,7 @@ export class UpdateManager {
     finishedAt: null,
     requestedBy: null,
     targetSha: null,
+    targetTag: null,
     message: null,
     logs: [],
   };
@@ -121,23 +123,23 @@ export class UpdateManager {
       return {
         canRemoteTrigger: true,
         mode: 'trigger_file',
-        hint: '已启用宿主安全更新器，点击手动更新将自动拉取最新代码、重建并重启服务。',
-        manualCommand: `git pull origin ${this.buildInfo.branch} && npm run build`,
+        hint: '已启用宿主安全更新器，发现新 Release 后点击即可自动拉取、重建并重启服务。',
+        manualCommand: `git fetch --tags && git checkout $(git describe --tags --abbrev=0) && npm run build`,
       };
     }
     if (this.updateCommand) {
       return {
         canRemoteTrigger: true,
         mode: 'command',
-        hint: '已配置服务端更新脚本，点击手动更新将在后台拉取并重建。',
+        hint: '已配置服务端更新脚本，发现新 Release 后点击即可在后台自动更新。',
         manualCommand: this.updateCommand,
       };
     }
     return {
       canRemoteTrigger: false,
       mode: 'manual_cli',
-      hint: '当前为标准只读/容器部署模式，可复制下方命令在宿主机一键更新，更新后刷新页面即可。',
-      manualCommand: `git pull origin ${this.buildInfo.branch} && docker compose up -d --build`,
+      hint: '当前为标准只读/容器部署模式，可复制下方命令在宿主机拉取最新 Release 版本。',
+      manualCommand: `git fetch --tags && git checkout $(git describe --tags --abbrev=0) && docker compose up -d --build`,
     };
   }
 
@@ -157,6 +159,7 @@ export class UpdateManager {
             finishedAt: typeof raw.finishedAt === 'number' ? raw.finishedAt : null,
             requestedBy: typeof raw.requestedBy === 'string' ? raw.requestedBy : null,
             targetSha: typeof raw.targetSha === 'string' ? raw.targetSha : null,
+            targetTag: typeof raw.targetTag === 'string' ? raw.targetTag : null,
             message: typeof raw.message === 'string' ? raw.message : null,
             logs: Array.isArray(raw.logs) ? raw.logs.map(String).slice(-40) : [],
           };
@@ -182,8 +185,8 @@ export class UpdateManager {
     }
 
     const repo = this.buildInfo.repo || DEFAULT_REPO;
-    const branch = this.buildInfo.branch || DEFAULT_BRANCH;
-    const url = `https://api.github.com/repos/${encodeURIComponent(repo.split('/')[0])}/${encodeURIComponent(repo.split('/')[1] ?? 'TexasHoldem')}/commits/${encodeURIComponent(branch)}`;
+    const [owner, repoName] = repo.split('/');
+    const url = `https://api.github.com/repos/${encodeURIComponent(owner || 'JayHome137')}/${encodeURIComponent(repoName || 'TexasHoldem')}/releases/latest`;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
@@ -195,6 +198,17 @@ export class UpdateManager {
         },
         signal: controller.signal,
       });
+      if (res.status === 404) {
+        // No GitHub Release published yet => no update available
+        const result: RemoteVersionCheck = {
+          status: 'up_to_date',
+          checkedAt: now,
+          source: 'server',
+          latestVersion: this.buildInfo.version,
+        };
+        this.cachedRemote = result;
+        return result;
+      }
       if (!res.ok) {
         const result: RemoteVersionCheck = {
           status: 'error',
@@ -206,58 +220,37 @@ export class UpdateManager {
         return result;
       }
       const data = (await res.json()) as {
-        sha?: string;
+        tag_name?: string;
+        name?: string;
         html_url?: string;
-        commit?: { message?: string; committer?: { date?: string }; author?: { date?: string } };
+        published_at?: string;
+        draft?: boolean;
+        prerelease?: boolean;
       };
-      const latestSha = typeof data.sha === 'string' ? data.sha : '';
-      if (!latestSha) {
+      const tagName = typeof data.tag_name === 'string' ? data.tag_name.trim() : '';
+      const latestVersion = normalizeSemver(tagName);
+      if (!tagName || !latestVersion) {
         const result: RemoteVersionCheck = {
           status: 'error',
           checkedAt: now,
           source: 'server',
-          error: '未解析到最新提交 SHA',
+          error: '未解析到有效的 Release 版本号',
         };
         this.cachedRemote = result;
         return result;
       }
-      const hasUpdate = isUpdateNewer(this.buildInfo.commitSha, latestSha);
-      let latestVersion: string | undefined;
-      if (hasUpdate) {
-        try {
-          const [owner, repoName] = repo.split('/');
-          if (owner && repoName) {
-            const pkgRes = await this.fetchImpl(
-              `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/${encodeURIComponent(branch)}/package.json`,
-              { signal: controller.signal }
-            );
-            if (pkgRes.ok) {
-              const pkgJson = (await pkgRes.json()) as { version?: string };
-              if (typeof pkgJson.version === 'string' && pkgJson.version.trim()) {
-                latestVersion = pkgJson.version.trim();
-              }
-            }
-          }
-        } catch {
-          // optional version lookup
-        }
-      }
-      const firstLine = String(data.commit?.message ?? '').split('\n')[0].trim();
-      const latestDate = data.commit?.committer?.date || data.commit?.author?.date || undefined;
-      const compareUrl =
-        hasUpdate && this.buildInfo.commitSha !== 'unknown'
-          ? `https://github.com/${repo}/compare/${this.buildInfo.shortSha}...${latestSha.slice(0, 7)}`
-          : data.html_url || `https://github.com/${repo}/commits/${branch}`;
+      const hasUpdate =
+        !data.draft &&
+        !data.prerelease &&
+        isVersionNewer(this.buildInfo.version, latestVersion);
       const result: RemoteVersionCheck = {
         status: hasUpdate ? 'update_available' : 'up_to_date',
         checkedAt: now,
         source: 'server',
         latestVersion,
-        latestSha,
-        latestShortSha: latestSha.slice(0, 7),
-        latestMessage: firstLine,
-        latestDate,
-        compareUrl,
+        latestTag: tagName,
+        latestDate: data.published_at || undefined,
+        releaseUrl: data.html_url || `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagName)}`,
       };
       this.cachedRemote = result;
       return result;
@@ -266,7 +259,7 @@ export class UpdateManager {
         status: 'offline',
         checkedAt: now,
         source: 'server',
-        error: '服务端处于离线/内网隔离环境，将由浏览器直接检测更新',
+        error: '服务端处于离线/内网隔离环境，将由浏览器直接检测新版本',
       };
       this.cachedRemote = result;
       return result;
@@ -292,6 +285,7 @@ export class UpdateManager {
   triggerManualUpdate(params: {
     requestedBy?: string | null;
     targetSha?: string | null;
+    targetTag?: string | null;
   }): { ok: boolean; error?: string; job: UpdateJobState } {
     const currentJob = this.readJobState();
     if (
@@ -312,14 +306,19 @@ export class UpdateManager {
     }
 
     const now = Date.now();
+    const resolvedTargetTag =
+      params.targetTag?.trim() || this.cachedRemote?.latestTag || null;
     const nextJob: UpdateJobState = {
       status: 'running',
       startedAt: now,
       finishedAt: null,
       requestedBy: params.requestedBy ?? 'web-ui',
       targetSha: params.targetSha ?? null,
-      message: '已提交更新任务，正在拉取最新代码并构建…',
-      logs: [`[${new Date(now).toISOString()}] 收到手动更新请求`],
+      targetTag: resolvedTargetTag,
+      message: resolvedTargetTag
+        ? `已提交更新任务，正在拉取 ${resolvedTargetTag} 并构建…`
+        : '已提交更新任务，正在拉取最新 Release 并构建…',
+      logs: [`[${new Date(now).toISOString()}] 收到更新请求${resolvedTargetTag ? ` (${resolvedTargetTag})` : ''}`],
     };
 
     if (this.triggerFilePath) {
@@ -331,7 +330,9 @@ export class UpdateManager {
         const requestPayload = {
           requestedAt: now,
           requestedBy: nextJob.requestedBy,
+          currentVersion: this.buildInfo.version,
           currentSha: this.buildInfo.commitSha,
+          targetTag: nextJob.targetTag,
           targetSha: nextJob.targetSha,
           repo: this.buildInfo.repo,
           branch: this.buildInfo.branch,
@@ -358,6 +359,7 @@ export class UpdateManager {
         env: {
           ...process.env,
           UPDATE_TARGET_SHA: nextJob.targetSha ?? '',
+          UPDATE_TARGET_TAG: nextJob.targetTag ?? '',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });

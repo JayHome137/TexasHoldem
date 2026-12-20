@@ -3,10 +3,26 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { formatShortVersion, isUpdateNewer } from '../src/shared/buildInfo';
+import {
+  compareSemver,
+  formatShortVersion,
+  isUpdateNewer,
+  isVersionNewer,
+  normalizeSemver,
+} from '../src/shared/buildInfo';
 import { UpdateManager } from './updateManager';
 
-test('isUpdateNewer and formatShortVersion handle SHA prefixes and unknown values', () => {
+test('semver helpers, isUpdateNewer, and formatShortVersion behave accurately', () => {
+  assert.equal(normalizeSemver('v1.2.5'), '1.2.5');
+  assert.equal(normalizeSemver('1.2'), '1.2.0');
+  assert.equal(normalizeSemver('invalid'), null);
+  assert.equal(compareSemver('1.2.5', '1.2.4'), 1);
+  assert.equal(compareSemver('1.10.0', '1.2.9'), 1);
+  assert.equal(compareSemver('v1.2.5', '1.2.5'), 0);
+  assert.equal(isVersionNewer('1.2.4', 'v1.2.5'), true);
+  assert.equal(isVersionNewer('1.2.5', 'v1.2.5'), false);
+  assert.equal(isVersionNewer('1.2.5', 'v1.2.4'), false);
+
   assert.equal(isUpdateNewer('d45d7a58d0d6', 'd45d7a58d0d6'), false);
   assert.equal(isUpdateNewer('d45d7a5', 'd45d7a58d0d6bf5fc09b95'), false);
   assert.equal(isUpdateNewer('d45d7a58d0d6', 'a9d1e1a99999'), true);
@@ -15,13 +31,13 @@ test('isUpdateNewer and formatShortVersion handle SHA prefixes and unknown value
   assert.equal(formatShortVersion({ version: 'v1.2.0' }), 'v1.2.0');
 });
 
-test('UpdateManager detects remote update, handles offline fallback, and writes trigger file cleanly', async () => {
+test('UpdateManager tracks GitHub Releases, handles 404/same-version/offline, and writes trigger file cleanly', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'holdem-update-test-'));
   const triggerFile = path.join(tmpDir, 'update-request.json');
   const statusFile = path.join(tmpDir, 'update-status.json');
 
   const buildInfo = {
-    version: '1.2.0',
+    version: '1.2.4',
     commitSha: '111111122222223333333',
     shortSha: '1111111',
     commitSubject: 'old commit',
@@ -32,47 +48,77 @@ test('UpdateManager detects remote update, handles offline fallback, and writes 
   };
 
   try {
+    let seenUrl = '';
     const manager = new UpdateManager({
       buildInfo,
       dataDir: tmpDir,
       triggerFilePath: triggerFile,
       statusFilePath: statusFile,
-      fetchImpl: (async () =>
-        new Response(
+      fetchImpl: (async (input: Parameters<typeof fetch>[0]) => {
+        seenUrl = String(input);
+        return new Response(
           JSON.stringify({
-            sha: '9999999aaaaaaa8888888',
-            commit: {
-              message: 'feat: shiny update\ndetails',
-              committer: { date: '2026-12-20T06:00:00Z' },
-            },
+            tag_name: 'v1.2.5',
+            html_url: 'https://github.com/JayHome137/TexasHoldem/releases/tag/v1.2.5',
+            published_at: '2026-12-20T09:00:00Z',
+            draft: false,
+            prerelease: false,
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )) as typeof fetch,
+        );
+      }) as typeof fetch,
     });
 
     const payload = await manager.getVersionPayload({ refresh: true, activeTablesCount: 0 });
+    assert.ok(seenUrl.endsWith('/releases/latest'));
     assert.equal(payload.remote.status, 'update_available');
-    assert.equal(payload.remote.latestShortSha, '9999999');
-    assert.equal(payload.remote.latestMessage, 'feat: shiny update');
+    assert.equal(payload.remote.latestVersion, '1.2.5');
+    assert.equal(payload.remote.latestTag, 'v1.2.5');
     assert.equal(payload.updateCapability.canRemoteTrigger, true);
     assert.equal(payload.updateCapability.mode, 'trigger_file');
 
     const triggered = manager.triggerManualUpdate({
       requestedBy: 'tester',
-      targetSha: '9999999aaaaaaa8888888',
+      targetTag: 'v1.2.5',
     });
     assert.equal(triggered.ok, true);
     assert.equal(triggered.job.status, 'running');
+    assert.equal(triggered.job.targetTag, 'v1.2.5');
     assert.equal(fs.existsSync(triggerFile), true);
     assert.equal(fs.existsSync(statusFile), true);
 
     const reqJson = JSON.parse(fs.readFileSync(triggerFile, 'utf8'));
-    assert.equal(reqJson.targetSha, '9999999aaaaaaa8888888');
+    assert.equal(reqJson.targetTag, 'v1.2.5');
     assert.equal(reqJson.requestedBy, 'tester');
 
     // Duplicate trigger while running is rejected cleanly
     const dup = manager.triggerManualUpdate({ requestedBy: 'tester2' });
     assert.equal(dup.ok, false);
+
+    // Same release version => up_to_date
+    const sameManager = new UpdateManager({
+      buildInfo: { ...buildInfo, version: '1.2.5' },
+      dataDir: tmpDir,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({ tag_name: 'v1.2.5', draft: false, prerelease: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch,
+    });
+    const samePayload = await sameManager.getVersionPayload({ refresh: true, activeTablesCount: 0 });
+    assert.equal(samePayload.remote.status, 'up_to_date');
+
+    // 404 (no releases published yet) => up_to_date
+    const noReleaseManager = new UpdateManager({
+      buildInfo,
+      dataDir: tmpDir,
+      fetchImpl: (async () => new Response('Not Found', { status: 404 })) as typeof fetch,
+    });
+    const noReleasePayload = await noReleaseManager.getVersionPayload({
+      refresh: true,
+      activeTablesCount: 0,
+    });
+    assert.equal(noReleasePayload.remote.status, 'up_to_date');
 
     // Offline fallback test
     const offlineManager = new UpdateManager({
