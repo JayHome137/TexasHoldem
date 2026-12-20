@@ -201,3 +201,22 @@ test('Desperate 0-squid bot still folds 72o facing a 100BB preflop all-in jam', 
     assert.equal(act.type, 'fold', `72o should fold vs 100BB jam even under squid pressure`);
   }
 });
+
+test('Rollover hand (2 squids at stake) triggers sprint_tier for a 1-squid bot aiming for 3-squid 2x cliff', () => {
+  const state = makeSquidTable({
+    mode: 'multi_n_plus_k',
+    counts: { b1: 1, b2: 0, b3: 1, b4: 0 },
+    totalSquids: 7,
+    remainingSquids: 5,
+  });
+  state.squidGame!.carryoverSquids = 0;
+  const normal = computeSquidBotPressure(state, 'b1', 'b2');
+  assert.equal(normal.regime, 'safe_trap');
+
+  // After a split pot, carryoverSquids = 1 -> winning this hand gives 2 squids (1 -> 3 = 2x!)
+  state.squidGame!.carryoverSquids = 1;
+  const rollover = computeSquidBotPressure(state, 'b1', 'b2');
+  assert.equal(rollover.regime, 'sprint_tier');
+  assert.ok(rollover.preflopRaiseDelta > 0.15);
+  assert.ok(rollover.bluffFreqMult > 1.3);
+});

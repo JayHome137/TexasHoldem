@@ -136,6 +136,8 @@ export interface SquidLastAward {
   winnerNames: string[];
   awardedPlayerId?: string;
   awardedPlayerName?: string;
+  awardedCount?: number;
+  carryoverAfter?: number;
   newCount?: number;
   tierMultiplier?: number;
   tierUnlocked?: boolean;
@@ -197,6 +199,7 @@ export interface SquidGameState {
   totalSquids: number;
   squidsDealt: number;
   remainingSquids: number;
+  carryoverSquids: number;
   unitChipValue: number;
   lastAward: SquidLastAward | null;
   lastSettlement: SquidSettlementReport | null;

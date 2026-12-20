@@ -704,18 +704,24 @@ export function computeSquidBotPressure(
   const zeroSquidCount = zeroSquidIds.length;
   const mySquids = sg.counts[botId] ?? 0;
   const remaining = sg.remainingSquids;
+  const carryover =
+    sg.config.mode === 'multi_n_plus_k'
+      ? Math.max(0, Math.floor(sg.carryoverSquids ?? 0))
+      : 0;
+  const handSquidStake = Math.min(remaining, 1 + carryover);
+  const carryoverBoost = 1 + 0.18 * Math.min(3, handSquidStake - 1);
   const unitBB = Math.max(0.5, sg.unitChipValue / Math.max(1, state.bigBlind));
   const stakeScale = Math.max(0.75, Math.min(1.55, 0.72 + Math.log2(1 + unitBB) * 0.42));
 
   // Regime 1: 0-squid desperation pot stealing
   if (mySquids === 0) {
     const urgency =
-      remaining <= 1
+      remaining <= handSquidStake
         ? 1.0
         : remaining <= Math.max(2, zeroSquidCount)
           ? 0.68 + 0.24 * (1 - (remaining - 1) / Math.max(1, zeroSquidCount))
           : Math.max(0.3, 0.56 - (remaining - zeroSquidCount) * 0.06);
-    const intensity = Math.min(1.35, urgency * stakeScale);
+    const intensity = Math.min(1.4, urgency * stakeScale * carryoverBoost);
     return {
       active: true,
       regime: 'desperate_zero',
@@ -731,22 +737,24 @@ export function computeSquidBotPressure(
     };
   }
 
-  // Regime 2: N+k one-away-from-tier sprint (e.g., 2 -> 3, 4 -> 5, 6 -> 7)
+  // Regime 2: N+k within-one-hand tier sprint (e.g., 2 -> 3 on 1-squid hand, or 1 -> 3 on 2-squid rollover hand!)
   const nextTier = getNextSquidTier(mySquids, sg.config);
-  const oneAwayFromTier = Boolean(
+  const withinOneHandOfTier = Boolean(
     sg.config.mode === 'multi_n_plus_k' &&
       nextTier &&
-      nextTier.minSquids - mySquids === 1 &&
+      nextTier.minSquids - mySquids <= handSquidStake &&
       remaining >= 1 &&
       zeroSquidCount > 0
   );
-  if (oneAwayFromTier && nextTier) {
+  if (withinOneHandOfTier && nextTier) {
     const curMult = getSquidTierMultiplier(mySquids, sg.config);
-    const jumpUnits = nextTier.minSquids * nextTier.multiplier - mySquids * curMult;
+    const projectedSquids = mySquids + handSquidStake;
+    const projectedMult = getSquidTierMultiplier(projectedSquids, sg.config);
+    const jumpUnits = projectedSquids * projectedMult - mySquids * curMult;
     const sprintBase =
       Math.min(1.0, 0.46 + Math.log2(1 + Math.max(1, jumpUnits)) * 0.13) *
-      (remaining <= 2 ? 1.16 : 1.0);
-    const intensity = Math.min(1.3, sprintBase * stakeScale);
+      (remaining <= Math.max(2, handSquidStake) ? 1.16 : 1.0);
+    const intensity = Math.min(1.35, sprintBase * stakeScale * carryoverBoost);
     return {
       active: true,
       regime: 'sprint_tier',
@@ -771,7 +779,7 @@ export function computeSquidBotPressure(
     oppSquids !== null &&
       oppSquids > 0 &&
       oppNextTier &&
-      oppNextTier.minSquids - oppSquids === 1 &&
+      oppNextTier.minSquids - oppSquids <= handSquidStake &&
       zeroSquidCount > 0
   );
   const activeOpps = state.players.filter((p) => p.inHand && !p.folded && p.id !== botId);

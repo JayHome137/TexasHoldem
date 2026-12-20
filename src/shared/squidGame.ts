@@ -223,6 +223,7 @@ export function createInitialSquidGameState(
     totalSquids: 0,
     squidsDealt: 0,
     remainingSquids: 0,
+    carryoverSquids: 0,
     unitChipValue: 0,
     lastAward: null,
     lastSettlement: null,
@@ -261,6 +262,7 @@ export function updateSquidGameSettings(
       totalSquids: 0,
       squidsDealt: 0,
       remainingSquids: 0,
+      carryoverSquids: 0,
       unitChipValue: 0,
       lastAward: null,
       lastSettlement: null,
@@ -348,6 +350,7 @@ export function startSquidRoundIfNeeded(
         sg.totalSquids = 0;
         sg.squidsDealt = 0;
         sg.remainingSquids = 0;
+        sg.carryoverSquids = 0;
         pushSquidLog(state, '🦑 原轮鱿鱼参与者已无有效筹码，本轮已结束');
         if (sg.pendingConfig) {
           sg.config = cloneSquidConfig(sg.pendingConfig);
@@ -389,6 +392,7 @@ export function startSquidRoundIfNeeded(
   sg.totalSquids = totalSquids;
   sg.squidsDealt = 0;
   sg.remainingSquids = totalSquids;
+  sg.carryoverSquids = 0;
   sg.unitChipValue = unitChipValue;
   sg.lastAward = null;
 
@@ -617,6 +621,7 @@ export function settleSquidRound(
   sg.totalSquids = 0;
   sg.squidsDealt = 0;
   sg.remainingSquids = 0;
+  sg.carryoverSquids = 0;
 
   if (allSafe) {
     pushSquidLog(
@@ -671,18 +676,43 @@ export function processSquidGameOnHandEnd(
   }
 
   if (state.winners.length > 1) {
-    // Locked Rule 3: Multi-way split pot / side-pot multi-winner awards NO squid
-    sg.lastAward = {
-      handNumber: state.handNumber,
-      awarded: false,
-      reason: 'split_pot',
-      winnerIds,
-      winnerNames,
-    };
-    pushSquidLog(
-      state,
-      `🦑 平分/分池，本手不发鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
-    );
+    // Locked Rule 3 + Default Rollover: Multi-way split pot / side-pot multi-winner awards NO squid.
+    // In multi_n_plus_k mode, the un-dealt squid rolls over to stack onto the next hand (capped by remainingSquids).
+    const prevCarryover = Math.max(0, Math.floor(sg.carryoverSquids ?? 0));
+    if (sg.config.mode === 'multi_n_plus_k' && sg.remainingSquids > 1) {
+      const maxCarryover = Math.max(0, sg.remainingSquids - 1);
+      const nextCarryover = Math.min(maxCarryover, prevCarryover + 1);
+      sg.carryoverSquids = nextCarryover;
+      const nextHandStake = Math.min(sg.remainingSquids, 1 + nextCarryover);
+      sg.lastAward = {
+        handNumber: state.handNumber,
+        awarded: false,
+        reason: 'split_pot',
+        winnerIds,
+        winnerNames,
+        awardedCount: 0,
+        carryoverAfter: nextCarryover,
+      };
+      pushSquidLog(
+        state,
+        `🦑 平分/分池，本手不发鱿鱼，顺延滚存！下局可赢 ${nextHandStake} 条（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+      );
+    } else {
+      sg.carryoverSquids = 0;
+      sg.lastAward = {
+        handNumber: state.handNumber,
+        awarded: false,
+        reason: 'split_pot',
+        winnerIds,
+        winnerNames,
+        awardedCount: 0,
+        carryoverAfter: 0,
+      };
+      pushSquidLog(
+        state,
+        `🦑 平分/分池，本手不发鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+      );
+    }
   } else {
     const soleWinner = state.winners[0];
     const isParticipant =
@@ -696,19 +726,25 @@ export function processSquidGameOnHandEnd(
         reason: 'not_participant',
         winnerIds,
         winnerNames,
+        awardedCount: 0,
+        carryoverAfter: sg.carryoverSquids ?? 0,
       };
     } else if (sg.remainingSquids <= 0) {
+      sg.carryoverSquids = 0;
       sg.lastAward = {
         handNumber: state.handNumber,
         awarded: false,
         reason: 'no_remaining',
         winnerIds,
         winnerNames,
+        awardedCount: 0,
+        carryoverAfter: 0,
       };
     } else {
       const prevCount = sg.counts[soleWinner.playerId] ?? 0;
       if (sg.config.mode === 'classic_n_minus_1' && prevCount >= 1) {
         // Classic N-1: max 1 squid per player
+        sg.carryoverSquids = 0;
         sg.lastAward = {
           handNumber: state.handNumber,
           awarded: false,
@@ -717,6 +753,8 @@ export function processSquidGameOnHandEnd(
           winnerNames,
           awardedPlayerId: soleWinner.playerId,
           awardedPlayerName: soleWinner.playerName,
+          awardedCount: 0,
+          carryoverAfter: 0,
           newCount: prevCount,
           tierMultiplier: 1,
         };
@@ -725,14 +763,20 @@ export function processSquidGameOnHandEnd(
           `🦑 ${soleWinner.playerName} 已有鱿鱼（安全），本手不发新鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
         );
       } else {
-        const newCount = prevCount + 1;
+        const pendingCarry =
+          sg.config.mode === 'multi_n_plus_k'
+            ? Math.max(0, Math.floor(sg.carryoverSquids ?? 0))
+            : 0;
+        const awardCount = Math.min(sg.remainingSquids, 1 + pendingCarry);
+        const newCount = prevCount + awardCount;
         const prevMult = getSquidTierMultiplier(prevCount, sg.config);
         const newMult = getSquidTierMultiplier(newCount, sg.config);
         const tierUnlocked = newMult > prevMult;
 
         sg.counts[soleWinner.playerId] = newCount;
-        sg.squidsDealt += 1;
+        sg.squidsDealt += awardCount;
         sg.remainingSquids = Math.max(0, sg.totalSquids - sg.squidsDealt);
+        sg.carryoverSquids = 0;
         sg.lastAward = {
           handNumber: state.handNumber,
           awarded: true,
@@ -741,6 +785,8 @@ export function processSquidGameOnHandEnd(
           winnerNames,
           awardedPlayerId: soleWinner.playerId,
           awardedPlayerName: soleWinner.playerName,
+          awardedCount: awardCount,
+          carryoverAfter: 0,
           newCount,
           tierMultiplier: newMult,
           tierUnlocked,
@@ -748,9 +794,13 @@ export function processSquidGameOnHandEnd(
 
         const multBadge = newMult > 1 ? ` · ${newMult}x` : '';
         const tierAlert = tierUnlocked ? ` 🔥 全量 ${newMult}x 翻倍！` : '';
+        const gainText =
+          awardCount > 1
+            ? `独揽 ${awardCount} 条鱿鱼（含滚存`
+            : `获 1 条鱿鱼（`;
         pushSquidLog(
           state,
-          `🦑 ${soleWinner.playerName} 获 1 条鱿鱼（共 ${newCount} 条${multBadge}，剩余 ${sg.remainingSquids}/${sg.totalSquids}）${tierAlert}`
+          `🦑 ${soleWinner.playerName} ${gainText}${awardCount > 1 ? '，' : ''}共 ${newCount} 条${multBadge}，剩余 ${sg.remainingSquids}/${sg.totalSquids}）${tierAlert}`
         );
       }
     }
@@ -768,6 +818,7 @@ export function processSquidGameOnHandEnd(
     sg.totalSquids = 0;
     sg.squidsDealt = 0;
     sg.remainingSquids = 0;
+    sg.carryoverSquids = 0;
     pushSquidLog(state, '🦑 活跃参与者不足 2 人，本轮鱿鱼游戏已取消');
     if (sg.pendingConfig) {
       sg.config = cloneSquidConfig(sg.pendingConfig);
@@ -793,6 +844,7 @@ export function processSquidGameOnHandEnd(
       sg.totalSquids = 0;
       sg.squidsDealt = 0;
       sg.remainingSquids = 0;
+      sg.carryoverSquids = 0;
       pushSquidLog(state, '🦑 原轮鱿鱼参与者均已出局，本轮已结束');
       if (sg.pendingConfig) {
         sg.config = cloneSquidConfig(sg.pendingConfig);
@@ -840,6 +892,7 @@ export function detachSquidParticipantBeforeLeave(
     sg.totalSquids = 0;
     sg.squidsDealt = 0;
     sg.remainingSquids = 0;
+    sg.carryoverSquids = 0;
     pushSquidLog(state, '🦑 参与者离桌后不足 2 人，本轮鱿鱼游戏已取消');
     if (sg.pendingConfig) {
       sg.config = cloneSquidConfig(sg.pendingConfig);

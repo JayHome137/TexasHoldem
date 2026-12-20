@@ -167,7 +167,7 @@ export function SquidConfigEditor({
             </span>
           </span>
           <span className="mt-0.5 block text-[11px] leading-relaxed text-[#838D88]">
-            赢池夺鱿鱼，轮末零鱿鱼者向有鱿鱼者赔付；平分底池/分池不发鱿鱼
+            赢池夺鱿鱼，轮末零鱿鱼者向有鱿鱼者赔付；平分底池/分池不发鱿鱼（多鱿鱼模式自动顺延滚存累积至下一手）
           </span>
         </span>
         <input

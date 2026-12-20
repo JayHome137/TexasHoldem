@@ -287,34 +287,94 @@ test('Multi-Squid N+k all-safe round (0 losers after all N+k dealt) settles clea
   assert.equal(totalTableChips(state), totalBefore);
 });
 
-test('Split pot / multi-winner pot awards NO squid (Locked Rule 3)', () => {
+test('Split pot awards NO squid and rolls over to stack next hand (2, 3...) capped by remainingSquids', () => {
   const state = createSeatedTable(3, {
     squidGame: {
       enabled: true,
       mode: 'multi_n_plus_k',
-      extraSquidsK: 3,
+      extraSquidsK: 3, // N+3 = 6 squids
       bountyUnit: 'bb',
       bountyValue: 2,
       baseMultiplier: 1,
     },
   });
-  // Start hand 1 to initialize the squid round
-  startNewHand(state, () => 0.3, 1000);
-  assert.equal(state.squidGame?.roundActive, true);
-  assert.equal(state.squidGame?.remainingSquids, 6);
+  // Hand 1: p1 wins 1 squid (remaining 5/6)
+  playHandToSoleWinner(state, 'p1', 1000);
+  assert.equal(state.squidGame?.counts.p1, 1);
+  assert.equal(state.squidGame?.remainingSquids, 5);
+  assert.equal(state.squidGame?.carryoverSquids, 0);
 
-  // Simulate multi-way split pot at showdown
+  // Hand 2: split pot -> awards 0 squids, carryover becomes 1 (next hand worth 2 squids!)
+  startNewHand(state, () => 0.3, 2000);
   state.phase = 'showdown';
   state.winners = [
     { playerId: 'p1', playerName: 'Player1', amount: 100, handName: '顺子', bestCards: [], netChange: 0 },
     { playerId: 'p2', playerName: 'Player2', amount: 100, handName: '顺子', bestCards: [], netChange: 0 },
   ];
-  const settlement = processSquidGameOnHandEnd(state, 2000);
-  assert.equal(settlement, null);
-  assert.equal(state.squidGame?.squidsDealt, 0);
-  assert.equal(state.squidGame?.remainingSquids, 6);
+  assert.equal(processSquidGameOnHandEnd(state, 2500), null);
+  assert.equal(state.squidGame?.remainingSquids, 5);
+  assert.equal(state.squidGame?.carryoverSquids, 1);
   assert.equal(state.squidGame?.lastAward?.awarded, false);
   assert.equal(state.squidGame?.lastAward?.reason, 'split_pot');
+  assert.equal(state.squidGame?.lastAward?.carryoverAfter, 1);
+
+  // Hand 3: p1 wins sole pot -> receives 2 squids at once! Jumps 1 -> 3 squids and unlocks 2x tier immediately!
+  playHandToSoleWinner(state, 'p1', 3000);
+  assert.equal(state.squidGame?.counts.p1, 3);
+  assert.equal(state.squidGame?.remainingSquids, 3);
+  assert.equal(state.squidGame?.carryoverSquids, 0);
+  assert.equal(state.squidGame?.lastAward?.awarded, true);
+  assert.equal(state.squidGame?.lastAward?.awardedCount, 2);
+  assert.equal(state.squidGame?.lastAward?.tierMultiplier, 2);
+  assert.equal(state.squidGame?.lastAward?.tierUnlocked, true);
+
+  // Consecutive splits (2 in a row) while remainingSquids = 3 -> carryover caps at 2 (next hand worth 3 squids)
+  for (let i = 0; i < 3; i++) {
+    startNewHand(state, () => 0.3, 4000 + i * 1000);
+    state.phase = 'showdown';
+    state.winners = [
+      { playerId: 'p2', playerName: 'Player2', amount: 50, handName: '两对', bestCards: [], netChange: 0 },
+      { playerId: 'p3', playerName: 'Player3', amount: 50, handName: '两对', bestCards: [], netChange: 0 },
+    ];
+    processSquidGameOnHandEnd(state, 4500 + i * 1000);
+  }
+  // Capped at remainingSquids - 1 = 2 (cannot exceed remaining 3 squids)
+  assert.equal(state.squidGame?.carryoverSquids, 2);
+
+  // Next sole win by p2 takes all 3 remaining squids and settles the round!
+  const chipsBefore = totalTableChips(state);
+  playHandToSoleWinner(state, 'p2', 8000);
+  assert.equal(state.squidGame?.roundActive, false);
+  assert.equal(state.squidGame?.carryoverSquids, 0);
+  assert.equal(state.squidGame?.lastAward?.awardedCount, 3);
+  assert.equal(state.squidGame?.lastSettlement?.players.find((p) => p.playerId === 'p2')?.squidCount, 3);
+  assert.equal(state.squidGame?.lastSettlement?.players.find((p) => p.playerId === 'p2')?.tierMultiplier, 2);
+  assert.equal(totalTableChips(state), chipsBefore);
+});
+
+test('Classic N-1 split pot awards NO squid and does not exceed max 1 squid per player', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'classic_n_minus_1',
+      bountyUnit: 'chips',
+      bountyValue: 50,
+      baseMultiplier: 1,
+    },
+  });
+  startNewHand(state, () => 0.3, 1000);
+  state.phase = 'showdown';
+  state.winners = [
+    { playerId: 'p1', playerName: 'Player1', amount: 100, handName: '顺子', bestCards: [], netChange: 0 },
+    { playerId: 'p2', playerName: 'Player2', amount: 100, handName: '顺子', bestCards: [], netChange: 0 },
+  ];
+  processSquidGameOnHandEnd(state, 1500);
+  assert.equal(state.squidGame?.carryoverSquids, 0);
+  assert.equal(state.squidGame?.remainingSquids, 2);
+
+  playHandToSoleWinner(state, 'p1', 2000);
+  assert.equal(state.squidGame?.counts.p1, 1);
+  assert.equal(state.squidGame?.remainingSquids, 1);
 });
 
 test('Short-stack loser pro-rata truncation strictly conserves total table chips with Largest Remainder rounding', () => {

@@ -1263,6 +1263,18 @@ export function PokerTable({
                     >
                       剩余 {sg.remainingSquids}/{sg.totalSquids} 条
                     </span>
+                    {sg.carryoverSquids > 0 && (
+                      <>
+                        <span aria-hidden="true" className="h-3 w-px bg-white/[0.12]" />
+                        <span
+                          data-testid="squid-carryover-badge"
+                          title="上一手平分/分池未发鱿鱼，已滚存累积至本手"
+                          className="rounded border border-[#F59E0B]/60 bg-[#F59E0B]/18 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-[#FDE68A] whitespace-nowrap"
+                        >
+                          🔥 本手 {Math.min(sg.remainingSquids, 1 + sg.carryoverSquids)} 条
+                        </span>
+                      </>
+                    )}
                     <span aria-hidden="true" className="h-3 w-px bg-white/[0.12] hidden sm:inline-block" />
                     <span className="hidden sm:inline font-mono-num text-[11px] text-[#C8D0CC] whitespace-nowrap">
                       单条 {unitVal.toLocaleString()}
@@ -1298,13 +1310,18 @@ export function PokerTable({
                       }`}
                     >
                       {sg.lastAward.awarded
-                        ? `+1🦑 ${sg.lastAward.awardedPlayerName}${
+                        ? `+${sg.lastAward.awardedCount ?? 1}🦑 ${sg.lastAward.awardedPlayerName}${
                             sg.lastAward.tierUnlocked
                               ? ` (${sg.lastAward.tierMultiplier}x!)`
                               : ''
                           }`
                         : sg.lastAward.reason === 'split_pot'
-                          ? '平分底池未发鱿鱼'
+                          ? (sg.lastAward.carryoverAfter ?? 0) > 0
+                            ? `平分滚存 · 下手 ${Math.min(
+                                sg.remainingSquids,
+                                1 + (sg.lastAward.carryoverAfter ?? 0)
+                              )} 条`
+                            : '平分底池未发鱿鱼'
                           : sg.lastAward.reason === 'already_safe'
                             ? `${sg.lastAward.awardedPlayerName} 已安全未发`
                             : '本手未发鱿鱼'}
