@@ -3,6 +3,7 @@ import type { HandReplayRecord, PotTimelinePoint, StreetPhase } from './types';
 function inferActionTypeFromReplay(actionType: string | undefined, actionLabel: string): string {
   if (actionType && actionType.trim()) return actionType.trim();
   const label = actionLabel.trim();
+  if (label.startsWith('前注') || label.startsWith('大盲前注')) return 'ante';
   if (label.startsWith('小盲') || label.startsWith('大盲')) return 'blind';
   if (label.includes('退还') || label.includes('退回')) return 'refund';
   if (label.includes('弃牌')) return 'fold';
@@ -116,23 +117,27 @@ export function replayHand(record: HandReplayRecord) {
     if (actionType === 'check') checked.add(id);
     if (delta) {
       stacks.set(id, Math.max(0, stack - delta));
-      committed.set(id, paid + delta);
-      if (actionType === 'blind') {
-        bet = lastFullBet = Math.max(bet, paid + delta);
-      } else if (paid + delta > bet && delta > 0) {
-        const increment = paid + delta - lastFullBet;
-        if (increment >= minRaise) {
-          minRaise = increment;
-          lastFullBet = paid + delta;
-          acted.clear();
+      if (actionType === 'ante') {
+        // Dead money: deducts stack and grows pot without altering live street bet or raise state
+      } else {
+        committed.set(id, paid + delta);
+        if (actionType === 'blind') {
+          bet = lastFullBet = Math.max(bet, paid + delta);
+        } else if (paid + delta > bet && delta > 0) {
+          const increment = paid + delta - lastFullBet;
+          if (increment >= minRaise) {
+            minRaise = increment;
+            lastFullBet = paid + delta;
+            acted.clear();
+          }
+          bet = paid + delta;
+          raises++;
+          bettor = id;
+          if (street === 'preflop') aggressor = id;
         }
-        bet = paid + delta;
-        raises++;
-        bettor = id;
-        if (street === 'preflop') aggressor = id;
       }
     }
-    if (actionType !== 'blind' && actionType !== 'refund') {
+    if (actionType !== 'blind' && actionType !== 'ante' && actionType !== 'refund') {
       acted.add(id);
       voluntary.add(id);
     }

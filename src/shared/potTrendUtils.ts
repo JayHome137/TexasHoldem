@@ -176,9 +176,9 @@ export function buildStreetPotTrend(params: {
       runningPot = effectivePot;
     }
 
-    // Highlight the largest betting action in this street (prefer non-blind, exclude refund entries)
+    // Highlight the largest betting action in this street (prefer non-blind/non-ante, exclude refund entries)
     const bettingEvents = streetEvents.filter((e) => e.actionType !== 'refund');
-    const nonBlindEvents = bettingEvents.filter((e) => e.actionType !== 'blind');
+    const nonBlindEvents = bettingEvents.filter((e) => e.actionType !== 'blind' && e.actionType !== 'ante');
     const highlightPool = nonBlindEvents.length > 0 ? nonBlindEvents : bettingEvents;
     let topEvent: PotTimelinePoint | null = null;
     for (const ev of highlightPool) {

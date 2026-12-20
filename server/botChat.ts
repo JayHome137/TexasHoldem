@@ -21,6 +21,10 @@ const PERSONALITY_TONES: Record<BotPersonality['name'], string> = {
   lag: '自信爱挑衅、机灵风趣，喜欢给牌桌添点气势',
   balanced: '随和健谈、牌风稳重，懂得捧场和打趣',
   calling_station: '乐观佛系、爱看翻牌，心态极好爱发表情',
+  nit: '极度谨慎、惜筹如金，不拿好牌绝不出手，语气老成持重',
+  maniac: '热情奔放、爱制造大底池和刺激对决，说话张扬有趣',
+  hero_caller: '眼神犀利、热衷读牌抓鸡，总觉得对手在偷鸡，说话带点调侃',
+  trapper: '深藏不露、不动声色，爱设陷阱慢打，语气神秘从容',
 };
 
 const PHASE_CN: Record<TableState['phase'], string> = {
@@ -76,7 +80,7 @@ export function buildBotChatMessages(params: {
   trigger: BotChatTrigger;
 }): DeepSeekChatMessage[] {
   const { bot, table, recentChat, trigger } = params;
-  const personality = getBotPersonality(bot.id);
+  const personality = getBotPersonality(bot.botPersonality ?? (bot.name || bot.id));
   const tone = PERSONALITY_TONES[personality.name];
   const phaseLabel = PHASE_CN[table.phase] ?? '牌局中';
 

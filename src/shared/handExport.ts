@@ -28,7 +28,7 @@ export function exportHandHistory(records: HandReplayRecord[], heroId: string) {
       actionSource: record.actions?.length ? 'actions' : 'potTimeline',
       actions: replayHand(record).map(snapshot => {
         const { pt, stack, paid, context } = snapshot;
-        const decision = pt.actionType !== 'refund' && pt.actionType !== 'blind';
+        const decision = pt.actionType !== 'refund' && pt.actionType !== 'blind' && pt.actionType !== 'ante';
         const type = pt.actionType === 'allin' ? (snapshot.bet ? 'raise' : 'bet') : pt.actionType;
         return {
           step: pt.step, street: pt.street, seat: seats.get(pt.actorId), type,

@@ -5,7 +5,15 @@ import type {
 } from './achievements';
 import { evaluateBestHand } from './handEvaluator';
 import type {
+  AnteMode,
   AvailableActions,
+  BlindEscalationState,
+  BlindLevel,
+  BlindScheduleConfig,
+  BlindScheduleMode,
+  BlindSchedulePreset,
+  BotPersonalityName,
+  BotStrategyMode,
   Card,
   ClientPlayerView,
   ClientTableView,
@@ -23,6 +31,7 @@ import type {
   TableState,
   WinnerInfo,
 } from './types';
+import { getBotPersonalityProfile } from './botPersonalities';
 
 export const STARTING_CHIPS = 2000;
 export const DEFAULT_SMALL_BLIND = 10;
@@ -58,9 +67,180 @@ const RANKS: Rank[] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 
 export interface EngineOptions {
   stepAllIn?: boolean;
+  /** Optional unbiased integer RNG returning an integer in [0, maxExclusive). */
+  intRng?: (maxExclusive: number) => number;
 }
 
-export function createDeck(rng: () => number = Math.random): Card[] {
+export const DEFAULT_BLIND_SCHEDULE_MULTIPLIERS: Record<
+  Exclude<BlindSchedulePreset, 'custom'>,
+  {
+    intervalHands: number;
+    intervalSec: number;
+    anteMode: AnteMode;
+    steps: Array<{ mult: number; anteRatio: number }>;
+  }
+> = {
+  standard: {
+    intervalHands: 10,
+    intervalSec: 300,
+    anteMode: 'bb_ante',
+    steps: [
+      { mult: 1, anteRatio: 0 },
+      { mult: 1.5, anteRatio: 0 },
+      { mult: 2, anteRatio: 0.5 },
+      { mult: 3, anteRatio: 1 },
+      { mult: 5, anteRatio: 1 },
+      { mult: 7.5, anteRatio: 1 },
+      { mult: 10, anteRatio: 1 },
+      { mult: 15, anteRatio: 1 },
+      { mult: 25, anteRatio: 1 },
+      { mult: 40, anteRatio: 1 },
+    ],
+  },
+  turbo: {
+    intervalHands: 6,
+    intervalSec: 180,
+    anteMode: 'bb_ante',
+    steps: [
+      { mult: 1, anteRatio: 0 },
+      { mult: 2, anteRatio: 0.5 },
+      { mult: 3, anteRatio: 1 },
+      { mult: 5, anteRatio: 1 },
+      { mult: 8, anteRatio: 1 },
+      { mult: 12, anteRatio: 1 },
+      { mult: 20, anteRatio: 1 },
+      { mult: 35, anteRatio: 1 },
+      { mult: 50, anteRatio: 1 },
+    ],
+  },
+  hyper: {
+    intervalHands: 4,
+    intervalSec: 90,
+    anteMode: 'bb_ante',
+    steps: [
+      { mult: 1, anteRatio: 0.5 },
+      { mult: 2, anteRatio: 1 },
+      { mult: 4, anteRatio: 1 },
+      { mult: 8, anteRatio: 1 },
+      { mult: 15, anteRatio: 1 },
+      { mult: 30, anteRatio: 1 },
+      { mult: 50, anteRatio: 1 },
+    ],
+  },
+};
+
+function roundBlindValue(raw: number): number {
+  if (raw <= 10) return Math.max(1, Math.round(raw));
+  if (raw <= 50) return Math.round(raw / 5) * 5;
+  if (raw <= 250) return Math.round(raw / 10) * 10;
+  if (raw <= 1000) return Math.round(raw / 25) * 25;
+  return Math.round(raw / 50) * 50;
+}
+
+export function buildBlindLevelsFromPreset(
+  preset: Exclude<BlindSchedulePreset, 'custom'>,
+  baseSb: number,
+  baseBb: number,
+  anteMode: AnteMode
+): BlindLevel[] {
+  const def = DEFAULT_BLIND_SCHEDULE_MULTIPLIERS[preset] ?? DEFAULT_BLIND_SCHEDULE_MULTIPLIERS.standard;
+  const levels: BlindLevel[] = [];
+  for (let i = 0; i < def.steps.length; i++) {
+    const step = def.steps[i];
+    const sb = i === 0 ? Math.max(1, Math.min(5000, Math.floor(baseSb))) : Math.max(1, Math.min(5000, roundBlindValue(baseSb * step.mult)));
+    const rawBb = i === 0 ? Math.max(sb + 1, Math.min(10000, Math.floor(baseBb))) : Math.max(sb + 1, Math.min(10000, roundBlindValue(baseBb * step.mult)));
+    const ante =
+      anteMode === 'none' || step.anteRatio <= 0
+        ? 0
+        : anteMode === 'bb_ante'
+          ? Math.max(1, Math.min(rawBb, roundBlindValue(rawBb * step.anteRatio)))
+          : Math.max(1, Math.min(sb, roundBlindValue(rawBb * 0.125 * step.anteRatio)));
+    levels.push({ smallBlind: sb, bigBlind: rawBb, ante });
+  }
+  return levels;
+}
+
+export function sanitizeBlindScheduleConfig(
+  raw: Partial<BlindScheduleConfig> | null | undefined,
+  baseSb: number,
+  baseBb: number
+): BlindScheduleConfig | null {
+  if (!raw || raw.mode === 'off' || !raw.mode) return null;
+  const mode: BlindScheduleMode = raw.mode === 'time' ? 'time' : 'hands';
+  const preset: BlindSchedulePreset =
+    raw.preset === 'turbo' || raw.preset === 'hyper' || raw.preset === 'custom'
+      ? raw.preset
+      : 'standard';
+  const anteMode: AnteMode =
+    raw.anteMode === 'classic_ante' || raw.anteMode === 'none' ? raw.anteMode : 'bb_ante';
+  const presetDef =
+    DEFAULT_BLIND_SCHEDULE_MULTIPLIERS[preset === 'custom' ? 'standard' : preset];
+  const intervalHands = Math.max(
+    2,
+    Math.min(100, Math.floor(Number(raw.intervalHands) || presetDef.intervalHands))
+  );
+  const intervalSec = Math.max(
+    30,
+    Math.min(3600, Math.floor(Number(raw.intervalSec) || presetDef.intervalSec))
+  );
+
+  let levels: BlindLevel[] = [];
+  if (Array.isArray(raw.levels) && raw.levels.length >= 2) {
+    for (const lv of raw.levels.slice(0, 20)) {
+      const sb = Math.floor(Number(lv?.smallBlind));
+      const bb = Math.floor(Number(lv?.bigBlind));
+      const ante = Math.max(0, Math.floor(Number(lv?.ante) || 0));
+      if (Number.isFinite(sb) && Number.isFinite(bb) && sb >= 1 && sb <= 5000 && bb > sb && bb <= 10000) {
+        levels.push({
+          smallBlind: sb,
+          bigBlind: bb,
+          ante: anteMode === 'none' ? 0 : Math.min(bb, ante),
+        });
+      }
+    }
+  }
+  if (levels.length < 2) {
+    levels = buildBlindLevelsFromPreset(
+      preset === 'custom' ? 'standard' : preset,
+      baseSb,
+      baseBb,
+      anteMode
+    );
+  }
+
+  return {
+    mode,
+    preset,
+    anteMode,
+    intervalHands,
+    intervalSec,
+    levels,
+    autoRebuyBots: raw.autoRebuyBots === true,
+  };
+}
+
+export function createBlindEscalationState(
+  config: BlindScheduleConfig | null,
+  _now: number = Date.now(),
+  isPaused: boolean = false
+): BlindEscalationState | null {
+  if (!config || config.mode === 'off' || config.levels.length === 0) return null;
+  return {
+    config,
+    currentLevelIndex: 0,
+    handsAtCurrentLevel: 0,
+    // Time-based escalation starts ticking on Hand 1 (not while waiting in lobby)
+    levelStartedAt: null,
+    nextLevelAt: null,
+    pausedRemainingMs:
+      isPaused && config.mode === 'time' ? config.intervalSec * 1000 : null,
+  };
+}
+
+export function createDeck(
+  rng: () => number = Math.random,
+  intRng?: (maxExclusive: number) => number
+): Card[] {
   const deck: Card[] = [];
   for (const suit of SUITS) {
     for (const rank of RANKS) {
@@ -68,7 +248,9 @@ export function createDeck(rng: () => number = Math.random): Card[] {
     }
   }
   for (let i = deck.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
+    const j = intRng
+      ? Math.max(0, Math.min(i, intRng(i + 1)))
+      : Math.floor(rng() * (i + 1));
     [deck[i], deck[j]] = [deck[j], deck[i]];
   }
   return deck;
@@ -81,20 +263,55 @@ export function createTableState(
   startingChips: number = STARTING_CHIPS,
   turnTimeoutSec: number = DEFAULT_TURN_TIMEOUT_SEC,
   allowRebuy: boolean = true,
-  botAutoReveal: boolean = false
+  botAutoReveal: boolean = false,
+  extra?: {
+    ante?: number;
+    anteMode?: AnteMode;
+    blindSchedule?: Partial<BlindScheduleConfig> | null;
+    hideBotPersonality?: boolean;
+    defaultBotStrategyMode?: BotStrategyMode;
+    now?: number;
+  }
 ): TableState {
-  const safeStarting = Math.max(bigBlind * 5, Math.floor(startingChips || STARTING_CHIPS));
   const safeTurnTimeoutSec = sanitizeTurnTimeoutSec(turnTimeoutSec);
+  const sanitizedSchedule = sanitizeBlindScheduleConfig(
+    extra?.blindSchedule,
+    smallBlind,
+    bigBlind
+  );
+  const blindEscalation = createBlindEscalationState(sanitizedSchedule, extra?.now ?? Date.now());
+  const effectiveSb = blindEscalation?.config.levels[0]?.smallBlind ?? smallBlind;
+  const effectiveBb = blindEscalation?.config.levels[0]?.bigBlind ?? bigBlind;
+  const safeStarting = Math.max(effectiveBb * 5, Math.floor(startingChips || STARTING_CHIPS));
+  const effectiveAnteMode: AnteMode =
+    blindEscalation?.config.anteMode ??
+    (extra?.anteMode === 'bb_ante' || extra?.anteMode === 'classic_ante'
+      ? extra.anteMode
+      : extra?.ante && extra.ante > 0
+        ? 'bb_ante'
+        : 'none');
+  const effectiveAnte =
+    blindEscalation?.config.levels[0]?.ante ??
+    (effectiveAnteMode === 'none'
+      ? 0
+      : Math.max(0, Math.min(effectiveBb, Math.floor(Number(extra?.ante) || 0))));
+
   return {
     roomId,
     hostId: null,
     phase: 'waiting',
     handNumber: 0,
-    smallBlind,
-    bigBlind,
+    smallBlind: effectiveSb,
+    bigBlind: effectiveBb,
+    ante: effectiveAnte,
+    anteMode: effectiveAnteMode,
+    antePot: 0,
+    blindEscalation,
     startingChips: safeStarting,
     allowRebuy: allowRebuy !== false,
     botAutoReveal: Boolean(botAutoReveal),
+    hideBotPersonality: Boolean(extra?.hideBotPersonality),
+    defaultBotStrategyMode: extra?.defaultBotStrategyMode ?? 'balanced',
     dealerSeatIndex: -1,
     smallBlindSeatIndex: null,
     bigBlindSeatIndex: null,
@@ -113,7 +330,7 @@ export function createTableState(
     deadContributions: [],
     currentBet: 0,
     lastFullBet: 0,
-    minRaise: bigBlind,
+    minRaise: effectiveBb,
     raiseLockedPlayerIds: [],
     communityCards: [],
     deck: [],
@@ -296,11 +513,18 @@ export function updateTableBlindSettings(
   params: {
     smallBlind?: number;
     bigBlind?: number;
+    ante?: number;
+    anteMode?: AnteMode;
+    blindSchedule?: Partial<BlindScheduleConfig> | null;
     manualBlindTarget?: ManualBlindTarget | null;
-  }
+  },
+  now: number = Date.now()
 ): { ok: boolean; queued?: boolean; error?: string } {
   const hasBlindChange =
     params.smallBlind !== undefined || params.bigBlind !== undefined;
+  const hasAnteChange =
+    params.ante !== undefined || params.anteMode !== undefined;
+  const hasScheduleChange = params.blindSchedule !== undefined;
 
   let nextSb = state.pendingBlinds?.smallBlind ?? state.smallBlind;
   let nextBb = state.pendingBlinds?.bigBlind ?? state.bigBlind;
@@ -327,6 +551,33 @@ export function updateTableBlindSettings(
     }
   }
 
+  let nextAnteMode: AnteMode = state.anteMode ?? 'none';
+  let nextAnte = state.ante ?? 0;
+  if (hasAnteChange) {
+    if (params.anteMode !== undefined) {
+      if (
+        params.anteMode !== 'none' &&
+        params.anteMode !== 'bb_ante' &&
+        params.anteMode !== 'classic_ante'
+      ) {
+        return { ok: false, error: '无效的前注模式' };
+      }
+      nextAnteMode = params.anteMode;
+    }
+    if (params.ante !== undefined) {
+      const parsedAnte = Math.floor(Number(params.ante));
+      if (!Number.isFinite(parsedAnte) || parsedAnte < 0 || parsedAnte > nextBb) {
+        return { ok: false, error: '前注须在 0 至大盲金额之间' };
+      }
+      nextAnte = parsedAnte;
+    }
+    if (nextAnteMode === 'none') {
+      nextAnte = 0;
+    } else if (nextAnte > nextBb) {
+      nextAnte = nextBb;
+    }
+  }
+
   let nextTarget: ManualBlindTarget | null | undefined = undefined;
   if (params.manualBlindTarget !== undefined) {
     if (params.manualBlindTarget === null) {
@@ -347,13 +598,67 @@ export function updateTableBlindSettings(
 
   const isBetweenHands = state.phase === 'waiting' || state.phase === 'showdown';
 
+  if (hasScheduleChange && params.blindSchedule !== null && typeof params.blindSchedule !== 'object') {
+    return { ok: false, error: '无效的自动升盲配置' };
+  }
+  if (
+    hasScheduleChange &&
+    params.blindSchedule &&
+    params.blindSchedule.mode !== undefined &&
+    params.blindSchedule.mode !== 'off' &&
+    params.blindSchedule.mode !== 'hands' &&
+    params.blindSchedule.mode !== 'time'
+  ) {
+    return { ok: false, error: '无效的升盲模式' };
+  }
+
   if (isBetweenHands) {
-    if (hasBlindChange) {
+    if (hasScheduleChange) {
+      const sanitized = sanitizeBlindScheduleConfig(params.blindSchedule, nextSb, nextBb);
+      state.blindEscalation = createBlindEscalationState(sanitized, now, state.isPaused);
+      state.hasPendingBlindSchedule = false;
+      state.pendingBlindSchedule = undefined;
+      if (state.blindEscalation) {
+        const lv0 = state.blindEscalation.config.levels[0];
+        nextSb = lv0.smallBlind;
+        nextBb = lv0.bigBlind;
+        nextAnteMode = state.blindEscalation.config.anteMode;
+        nextAnte = lv0.ante;
+        const modeDesc =
+          state.blindEscalation.config.mode === 'hands'
+            ? `每 ${state.blindEscalation.config.intervalHands} 手升盲`
+            : `每 ${state.blindEscalation.config.intervalSec >= 60 ? `${Number((state.blindEscalation.config.intervalSec / 60).toFixed(1))} 分钟` : `${state.blindEscalation.config.intervalSec} 秒`}升盲`;
+        pushLog(state, `已开启自动升盲（${modeDesc}，共 ${state.blindEscalation.config.levels.length} 级）`);
+      } else {
+        pushLog(state, '已关闭自动升盲，恢复常规盲注');
+      }
+    } else if (hasBlindChange && state.blindEscalation) {
+      // Explicit manual blind override disables conflicting escalation schedule
+      state.blindEscalation = null;
+    }
+
+    if (hasBlindChange || hasScheduleChange) {
       state.smallBlind = nextSb;
       state.bigBlind = nextBb;
       state.minRaise = nextBb;
       state.pendingBlinds = null;
-      pushLog(state, `盲注级别已调整为 ${nextSb}/${nextBb}`);
+      if (!hasScheduleChange) {
+        pushLog(state, `盲注级别已调整为 ${nextSb}/${nextBb}`);
+      }
+    }
+    if (hasAnteChange || hasScheduleChange) {
+      state.anteMode = nextAnteMode;
+      state.ante = nextAnte;
+      state.pendingAnte = null;
+      state.pendingAnteMode = null;
+      if (hasAnteChange && !hasScheduleChange) {
+        pushLog(
+          state,
+          nextAnteMode === 'none' || nextAnte <= 0
+            ? '前注已关闭'
+            : `前注已调整为 ${nextAnte}（${nextAnteMode === 'bb_ante' ? '大盲前注' : '全员前注'}）`
+        );
+      }
     }
     if (nextTarget !== undefined) {
       state.manualBlindTarget = nextTarget;
@@ -373,13 +678,32 @@ export function updateTableBlindSettings(
     return { ok: true, queued: false };
   }
 
-  // Mid-hand: queue safely for the next hand without breaking active pot/raise rules
-  if (hasBlindChange) {
-    if (nextSb === state.smallBlind && nextBb === state.bigBlind) {
-      state.pendingBlinds = null;
+  // Mid-hand: queue safely for the next hand without mutating active hand ante/schedule/blinds
+  if (hasScheduleChange) {
+    state.hasPendingBlindSchedule = true;
+    state.pendingBlindSchedule = params.blindSchedule;
+    const sanitized = sanitizeBlindScheduleConfig(params.blindSchedule, nextSb, nextBb);
+    if (sanitized) {
+      const lv0 = sanitized.levels[0];
+      state.pendingBlinds = { smallBlind: lv0.smallBlind, bigBlind: lv0.bigBlind };
+      state.pendingAnteMode = sanitized.anteMode;
+      state.pendingAnte = lv0.ante;
+      pushLog(state, `已预约下局开启自动升盲（初始 ${lv0.smallBlind}/${lv0.bigBlind}）`);
     } else {
-      state.pendingBlinds = { smallBlind: nextSb, bigBlind: nextBb };
-      pushLog(state, `已预约下局盲注调整为 ${nextSb}/${nextBb}`);
+      pushLog(state, '已预约下局关闭自动升盲');
+    }
+  } else {
+    if (hasAnteChange) {
+      state.pendingAnteMode = nextAnteMode;
+      state.pendingAnte = nextAnte;
+    }
+    if (hasBlindChange) {
+      if (nextSb === state.smallBlind && nextBb === state.bigBlind) {
+        state.pendingBlinds = null;
+      } else {
+        state.pendingBlinds = { smallBlind: nextSb, bigBlind: nextBb };
+        pushLog(state, `已预约下局盲注调整为 ${nextSb}/${nextBb}`);
+      }
     }
   }
   if (nextTarget !== undefined) {
@@ -412,6 +736,8 @@ export function addPlayerToTable(
     winStreak?: number;
     level?: number;
     isBot?: boolean;
+    botPersonality?: BotPersonalityName;
+    botStrategyMode?: BotStrategyMode;
     chips?: number;
   }
 ): { ok: boolean; error?: string } {
@@ -452,6 +778,10 @@ export function addPlayerToTable(
   }
 
   const now = Date.now();
+  const isBot = Boolean(params.isBot);
+  const resolvedBotProfile = isBot
+    ? getBotPersonalityProfile(params.botPersonality ?? params.name)
+    : null;
   const player: TablePlayer = {
     id: params.id,
     name: params.name,
@@ -462,7 +792,10 @@ export function addPlayerToTable(
     winStreak: params.winStreak ?? 0,
     level: typeof params.level === 'number' && params.level >= 1 ? Math.floor(params.level) : 1,
     seatIndex,
-    isBot: Boolean(params.isBot),
+    isBot,
+    botPersonality: resolvedBotProfile?.name,
+    botPersonalityLabel: resolvedBotProfile?.label,
+    botStrategyMode: isBot ? (params.botStrategyMode ?? state.defaultBotStrategyMode ?? 'balanced') : undefined,
     connected: true,
     chips: params.chips ?? state.startingChips,
     holeCards: [],
@@ -473,6 +806,7 @@ export function addPlayerToTable(
     joinedAt: now,
     currentBet: 0,
     totalContributed: 0,
+    anteContributed: 0,
     actedThisRound: false,
   };
 
@@ -612,6 +946,7 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
       state.currentTurnPlayerId = null;
       state.turnDeadline = null;
       state.pot = 0;
+      state.antePot = 0;
       state.deadContributions = [];
     }
   } else if (state.phase === 'showdown') {
@@ -742,6 +1077,18 @@ export function setTablePaused(
       state.pausedNextHandRemainingMs = null;
     }
 
+    if (
+      state.blindEscalation &&
+      state.blindEscalation.config.mode === 'time' &&
+      state.blindEscalation.nextLevelAt !== null
+    ) {
+      state.blindEscalation.pausedRemainingMs = Math.max(
+        1000,
+        state.blindEscalation.nextLevelAt - now
+      );
+      state.blindEscalation.nextLevelAt = null;
+    }
+
     state.isPaused = true;
     return { ok: true, changed: true };
   }
@@ -770,6 +1117,15 @@ export function setTablePaused(
   }
   state.pausedNextHandRemainingMs = null;
 
+  if (
+    state.blindEscalation &&
+    state.blindEscalation.config.mode === 'time' &&
+    state.blindEscalation.pausedRemainingMs !== null
+  ) {
+    state.blindEscalation.nextLevelAt = now + Math.max(1000, state.blindEscalation.pausedRemainingMs);
+    state.blindEscalation.pausedRemainingMs = null;
+  }
+
   return { ok: true, changed: true };
 }
 
@@ -787,10 +1143,86 @@ export function startNewHand(
     return { ok: false, error: '至少需要 2 名有筹码的玩家才能开始牌局' };
   }
 
-  if (state.pendingBlinds) {
-    state.smallBlind = state.pendingBlinds.smallBlind;
-    state.bigBlind = state.pendingBlinds.bigBlind;
+  if (state.hasPendingBlindSchedule) {
+    const baseSb = state.pendingBlinds?.smallBlind ?? state.smallBlind;
+    const baseBb = state.pendingBlinds?.bigBlind ?? state.bigBlind;
+    const sanitized = sanitizeBlindScheduleConfig(state.pendingBlindSchedule, baseSb, baseBb);
+    state.blindEscalation = createBlindEscalationState(sanitized, now, false);
+    state.hasPendingBlindSchedule = false;
+    state.pendingBlindSchedule = undefined;
     state.pendingBlinds = null;
+    state.pendingAnte = null;
+    state.pendingAnteMode = null;
+    if (state.blindEscalation) {
+      const lv0 = state.blindEscalation.config.levels[0];
+      state.smallBlind = lv0.smallBlind;
+      state.bigBlind = lv0.bigBlind;
+      state.anteMode = state.blindEscalation.config.anteMode;
+      state.ante = lv0.ante;
+    }
+  } else {
+    if (state.pendingBlinds) {
+      state.smallBlind = state.pendingBlinds.smallBlind;
+      state.bigBlind = state.pendingBlinds.bigBlind;
+      state.pendingBlinds = null;
+      // Explicit manual blind override disables conflicting automatic schedule
+      state.blindEscalation = null;
+    }
+    if (state.pendingAnteMode !== undefined && state.pendingAnteMode !== null) {
+      state.anteMode = state.pendingAnteMode;
+      state.pendingAnteMode = null;
+    }
+    if (state.pendingAnte !== undefined && state.pendingAnte !== null) {
+      state.ante = state.anteMode === 'none' ? 0 : Math.min(state.bigBlind, state.pendingAnte);
+      state.pendingAnte = null;
+    }
+  }
+
+  // Advance blind escalation schedule if active
+  if (state.blindEscalation && state.blindEscalation.config.mode !== 'off') {
+    const esc = state.blindEscalation;
+    const { config } = esc;
+    const maxLevelIdx = Math.max(0, config.levels.length - 1);
+    let leveledUp = false;
+
+    if (config.mode === 'hands') {
+      if (state.handNumber > 0 && esc.handsAtCurrentLevel >= config.intervalHands && esc.currentLevelIndex < maxLevelIdx) {
+        esc.currentLevelIndex += 1;
+        esc.handsAtCurrentLevel = 0;
+        leveledUp = true;
+      }
+      esc.handsAtCurrentLevel += 1;
+    } else if (config.mode === 'time') {
+      if (state.handNumber === 0 || esc.levelStartedAt === null || esc.nextLevelAt === null) {
+        esc.levelStartedAt = now;
+        esc.nextLevelAt = esc.currentLevelIndex < maxLevelIdx ? now + config.intervalSec * 1000 : null;
+      } else if (now >= esc.nextLevelAt && esc.currentLevelIndex < maxLevelIdx) {
+        esc.currentLevelIndex += 1;
+        esc.handsAtCurrentLevel = 0;
+        esc.levelStartedAt = now;
+        esc.nextLevelAt = esc.currentLevelIndex < maxLevelIdx ? now + config.intervalSec * 1000 : null;
+        leveledUp = true;
+      }
+      esc.handsAtCurrentLevel += 1;
+    }
+
+    const activeLevel = config.levels[Math.min(esc.currentLevelIndex, maxLevelIdx)];
+    if (activeLevel) {
+      state.smallBlind = activeLevel.smallBlind;
+      state.bigBlind = activeLevel.bigBlind;
+      state.anteMode = config.anteMode;
+      state.ante = config.anteMode === 'none' ? 0 : activeLevel.ante;
+      if (leveledUp) {
+        const anteSuffix =
+          state.ante > 0
+            ? ` · ${state.anteMode === 'bb_ante' ? '大盲前注' : '前注'} ${state.ante}`
+            : '';
+        pushLog(
+          state,
+          `⬆ 盲注升级至 Level ${esc.currentLevelIndex + 1} (${state.smallBlind}/${state.bigBlind}${anteSuffix})`
+        );
+      }
+    }
   }
 
   state.handNumber += 1;
@@ -800,6 +1232,7 @@ export function startNewHand(
   state.pausedTurnRemainingMs = null;
   state.pausedNextHandRemainingMs = null;
   state.pot = 0;
+  state.antePot = 0;
   state.deadContributions = [];
   state.currentBet = 0;
   state.lastFullBet = state.bigBlind;
@@ -811,7 +1244,7 @@ export function startNewHand(
   state.currentHandActions = [];
   state.currentHandVpipIds = [];
   state.currentHandRecorded = false;
-  state.deck = createDeck(rng);
+  state.deck = createDeck(rng, options.intRng);
 
   for (const p of state.players) {
     p.holeCards = [];
@@ -821,6 +1254,7 @@ export function startNewHand(
     p.revealed = false;
     p.currentBet = 0;
     p.totalContributed = 0;
+    p.anteContributed = 0;
     p.actedThisRound = false;
     p.lastActionLabel = undefined;
   }
@@ -837,13 +1271,27 @@ export function startNewHand(
   state.smallBlindSeatIndex = sbPlayer.seatIndex;
   state.bigBlindSeatIndex = bbPlayer.seatIndex;
 
+  // Classic ante is posted by all active players before blinds
+  const effectiveAnte = Math.max(0, Math.floor(state.ante ?? 0));
+  const effectiveAnteMode: AnteMode = state.anteMode ?? 'none';
+  if (effectiveAnte > 0 && effectiveAnteMode === 'classic_ante') {
+    for (const p of eligible) {
+      postAnte(state, p, effectiveAnte, '前注', now);
+    }
+  }
+
   postBlind(state, sbPlayer, state.smallBlind, '小盲', now);
   postBlind(state, bbPlayer, state.bigBlind, '大盲', now);
 
-  // Official No-Limit Hold'em: in 3+ player pots, opening call remains full bigBlind even if BB is short-stacked all-in.
-  // In heads-up, SB only needs to match BB's actual posted blind if BB is short all-in.
+  // WSOP/TDA BB-first rule: BB covers live Big Blind first, then posts BB Ante from remaining chips
+  if (effectiveAnte > 0 && effectiveAnteMode === 'bb_ante' && bbPlayer.chips > 0) {
+    postAnte(state, bbPlayer, effectiveAnte, '大盲前注', now);
+  }
+
+  // Official No-Limit Hold'em: in 3+ player pots, opening call remains full bigBlind even if BB is short-stacked all-in,
+  // unless fewer than 2 players remain able to act after antes/blinds (so no lone player is forced to call a phantom blind).
   state.currentBet =
-    eligible.length === 2
+    eligible.length === 2 || countPlayersAbleToAct(state) < 2
       ? Math.max(sbPlayer.currentBet, bbPlayer.currentBet)
       : state.bigBlind;
   state.lastFullBet = state.currentBet;
@@ -863,7 +1311,11 @@ export function startNewHand(
     }
   }
 
-  pushLog(state, `--- 第 ${state.handNumber} 局开始 (盲注 ${state.smallBlind}/${state.bigBlind}) ---`);
+  const anteLogText =
+    effectiveAnte > 0 && effectiveAnteMode !== 'none'
+      ? ` · ${effectiveAnteMode === 'bb_ante' ? '大盲前注' : '前注'} ${effectiveAnte}`
+      : '';
+  pushLog(state, `--- 第 ${state.handNumber} 局开始 (盲注 ${state.smallBlind}/${state.bigBlind}${anteLogText}) ---`);
 
   // Determine first actor preflop
   const firstCandidate =
@@ -892,6 +1344,35 @@ export function startNewHand(
   return { ok: true };
 }
 
+function postAnte(
+  state: TableState,
+  player: TablePlayer,
+  amount: number,
+  label: string,
+  now: number
+): void {
+  const actual = Math.min(player.chips, amount);
+  if (actual <= 0) return;
+  player.chips -= actual;
+  player.anteContributed = (player.anteContributed ?? 0) + actual;
+  state.antePot = (state.antePot ?? 0) + actual;
+  state.pot += actual;
+  if (player.chips === 0) {
+    player.allIn = true;
+    player.lastActionLabel = `${label}全下 ${actual}`;
+  } else if (!player.lastActionLabel) {
+    player.lastActionLabel = `${label} ${actual}`;
+  }
+  recordActionAndPot(state, {
+    playerId: player.id,
+    playerName: player.name,
+    actionType: 'ante',
+    actionLabel: `${label} ${actual}`,
+    amountAdded: actual,
+    timestamp: now,
+  });
+}
+
 function postBlind(
   state: TableState,
   player: TablePlayer,
@@ -900,6 +1381,7 @@ function postBlind(
   now: number
 ): void {
   const actual = Math.min(player.chips, amount);
+  if (actual <= 0) return;
   player.chips -= actual;
   player.currentBet += actual;
   player.totalContributed += actual;
@@ -1434,7 +1916,8 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
     }
     const w = winnerMap.get(p.id);
     const won = Boolean(w);
-    const handNet = w ? w.netChange : -p.totalContributed;
+    const totalInvested = p.totalContributed + (p.anteContributed ?? 0);
+    const handNet = w ? w.netChange : -totalInvested;
     prev.sessionNetChips = (prev.sessionNetChips ?? 0) + handNet;
     if (won) {
       prev.handsWon += 1;
@@ -1471,7 +1954,8 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
       .filter((p) => p.inHand)
       .map((p) => {
         const w = winnerMap.get(p.id);
-        const netChange = w ? w.netChange : -p.totalContributed;
+        const totalInvested = p.totalContributed + (p.anteContributed ?? 0);
+        const netChange = w ? w.netChange : -totalInvested;
         const autoPublic = !wonByFoldOnly && !p.folded;
         return {
           id: p.id,
@@ -1544,7 +2028,8 @@ function resolveFoldWin(state: TableState, now: number = Date.now()): void {
 
   const totalPot = state.pot;
   winner.chips += totalPot;
-  const netChange = totalPot - winner.totalContributed;
+  const totalInvested = winner.totalContributed + (winner.anteContributed ?? 0);
+  const netChange = totalPot - totalInvested;
 
   state.winners = [
     {
@@ -1585,6 +2070,40 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
   const payouts = new Map<string, number>();
   for (const p of state.players) {
     payouts.set(p.id, 0);
+  }
+
+  // Dead antes always belong to the Main Pot (all contenders are eligible, never refunded as uncalled bet)
+  let remainingAntePot = Math.max(0, state.antePot ?? 0);
+  if (levels.length === 0 && remainingAntePot > 0) {
+    let bestScore = -1;
+    let anteWinners: TablePlayer[] = [];
+    for (const p of contenders) {
+      const score = evals.get(p.id)!.score;
+      if (score > bestScore) {
+        bestScore = score;
+        anteWinners = [p];
+      } else if (score === bestScore) {
+        anteWinners.push(p);
+      }
+    }
+    const baseShare = Math.floor(remainingAntePot / anteWinners.length);
+    let remainder = remainingAntePot % anteWinners.length;
+    const seatSpan = Math.max(
+      1,
+      state.dealerSeatIndex + 1,
+      ...state.players.map((p) => p.seatIndex + 1)
+    );
+    const orderedWinners = [...anteWinners].sort((a, b) => {
+      const distA = (((a.seatIndex - state.dealerSeatIndex - 1) % seatSpan) + seatSpan) % seatSpan;
+      const distB = (((b.seatIndex - state.dealerSeatIndex - 1) % seatSpan) + seatSpan) % seatSpan;
+      return distA - distB;
+    });
+    for (const w of orderedWinners) {
+      const extra = remainder > 0 ? 1 : 0;
+      if (remainder > 0) remainder--;
+      payouts.set(w.id, (payouts.get(w.id) ?? 0) + baseShare + extra);
+    }
+    remainingAntePot = 0;
   }
 
   let prevLevel = 0;
@@ -1651,6 +2170,46 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
       continue;
     }
 
+    if (remainingAntePot > 0) {
+      // Main pot receives all dead antes; ensure even contenders all-in via ante alone compete for it
+      const mainAnteEligible = contenders;
+      if (eligible.length < mainAnteEligible.length) {
+        // Award dead ante pot across all non-folded contenders separately from live bet slice
+        let bestAnteScore = -1;
+        let anteWinners: TablePlayer[] = [];
+        for (const p of mainAnteEligible) {
+          const score = evals.get(p.id)!.score;
+          if (score > bestAnteScore) {
+            bestAnteScore = score;
+            anteWinners = [p];
+          } else if (score === bestAnteScore) {
+            anteWinners.push(p);
+          }
+        }
+        const anteBase = Math.floor(remainingAntePot / anteWinners.length);
+        let anteRem = remainingAntePot % anteWinners.length;
+        const seatSpanAnte = Math.max(
+          1,
+          state.dealerSeatIndex + 1,
+          ...state.players.map((p) => p.seatIndex + 1)
+        );
+        const orderedAnteWinners = [...anteWinners].sort((a, b) => {
+          const distA = (((a.seatIndex - state.dealerSeatIndex - 1) % seatSpanAnte) + seatSpanAnte) % seatSpanAnte;
+          const distB = (((b.seatIndex - state.dealerSeatIndex - 1) % seatSpanAnte) + seatSpanAnte) % seatSpanAnte;
+          return distA - distB;
+        });
+        for (const w of orderedAnteWinners) {
+          const extra = anteRem > 0 ? 1 : 0;
+          if (anteRem > 0) anteRem--;
+          payouts.set(w.id, (payouts.get(w.id) ?? 0) + anteBase + extra);
+        }
+        remainingAntePot = 0;
+      } else {
+        sliceAmount += remainingAntePot;
+        remainingAntePot = 0;
+      }
+    }
+
     let bestScore = -1;
     let sliceWinners: TablePlayer[] = [];
     for (const p of eligible) {
@@ -1684,19 +2243,56 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
     }
   }
 
+  // Fallback if all live slices were uncalled refunds while dead ante pot remained
+  if (remainingAntePot > 0) {
+    let bestScore = -1;
+    let anteWinners: TablePlayer[] = [];
+    for (const p of contenders) {
+      const score = evals.get(p.id)!.score;
+      if (score > bestScore) {
+        bestScore = score;
+        anteWinners = [p];
+      } else if (score === bestScore) {
+        anteWinners.push(p);
+      }
+    }
+    const baseShare = Math.floor(remainingAntePot / anteWinners.length);
+    let remainder = remainingAntePot % anteWinners.length;
+    const seatSpanFallback = Math.max(
+      1,
+      state.dealerSeatIndex + 1,
+      ...state.players.map((p) => p.seatIndex + 1)
+    );
+    const orderedFallback = [...anteWinners].sort((a, b) => {
+      const distA =
+        (((a.seatIndex - state.dealerSeatIndex - 1) % seatSpanFallback) + seatSpanFallback) %
+        seatSpanFallback;
+      const distB =
+        (((b.seatIndex - state.dealerSeatIndex - 1) % seatSpanFallback) + seatSpanFallback) %
+        seatSpanFallback;
+      return distA - distB;
+    });
+    for (const w of orderedFallback) {
+      const extra = remainder > 0 ? 1 : 0;
+      if (remainder > 0) remainder--;
+      payouts.set(w.id, (payouts.get(w.id) ?? 0) + baseShare + extra);
+    }
+  }
+
   const winners: WinnerInfo[] = [];
   for (const p of contenders) {
     const won = payouts.get(p.id) ?? 0;
     if (won > 0) {
       p.chips += won;
       const ev = evals.get(p.id)!;
+      const totalInvested = p.totalContributed + (p.anteContributed ?? 0);
       winners.push({
         playerId: p.id,
         playerName: p.name,
         amount: won,
         handName: ev.categoryName,
         bestCards: ev.bestCards,
-        netChange: won - p.totalContributed,
+        netChange: won - totalInvested,
       });
       pushLog(state, `${p.name} 以【${ev.categoryName}】赢得 ${won}`);
     }
@@ -1751,6 +2347,21 @@ export function computeSidePots(state: TableState): SidePotInfo[] {
       prevTier.amount += sliceAmount;
     } else {
       rawTiers.push({ amount: sliceAmount, eligibleIds });
+    }
+  }
+
+  const antePot = Math.max(0, state.antePot ?? 0);
+  if (antePot > 0) {
+    const allContenderIds = contenders.map((p) => p.id).sort();
+    if (rawTiers.length === 0) {
+      rawTiers.push({ amount: antePot, eligibleIds: allContenderIds });
+    } else if (
+      rawTiers[0].eligibleIds.length === allContenderIds.length &&
+      rawTiers[0].eligibleIds.every((id, idx) => id === allContenderIds[idx])
+    ) {
+      rawTiers[0].amount += antePot;
+    } else {
+      rawTiers.unshift({ amount: antePot, eligibleIds: allContenderIds });
     }
   }
 
@@ -1809,6 +2420,9 @@ export function sanitizeTableForPlayer(
       avatar: p.avatar,
       seatIndex: p.seatIndex,
       isBot: p.isBot,
+      botPersonality: p.isBot && !state.hideBotPersonality ? p.botPersonality : undefined,
+      botPersonalityLabel: p.isBot && !state.hideBotPersonality ? p.botPersonalityLabel : undefined,
+      botStrategyMode: p.isBot && !state.hideBotPersonality ? p.botStrategyMode : undefined,
       connected: p.connected,
       chips: p.chips,
       holeCards,
@@ -1820,6 +2434,7 @@ export function sanitizeTableForPlayer(
       joinedAt: p.joinedAt,
       currentBet: p.currentBet,
       totalContributed: p.totalContributed,
+      anteContributed: p.anteContributed ?? 0,
       lastActionLabel: p.lastActionLabel,
       handEvaluation,
       achievements: p.achievements ?? [],
@@ -1859,9 +2474,14 @@ export function sanitizeTableForPlayer(
     handNumber: state.handNumber,
     smallBlind: state.smallBlind,
     bigBlind: state.bigBlind,
+    ante: state.ante ?? 0,
+    anteMode: state.anteMode ?? 'none',
+    blindEscalation: state.blindEscalation ?? null,
     startingChips: state.startingChips,
     allowRebuy: state.allowRebuy,
     botAutoReveal: Boolean(state.botAutoReveal),
+    hideBotPersonality: Boolean(state.hideBotPersonality),
+    defaultBotStrategyMode: state.defaultBotStrategyMode ?? 'balanced',
     dealerSeatIndex: state.dealerSeatIndex,
     smallBlindSeatIndex: state.smallBlindSeatIndex,
     bigBlindSeatIndex: state.bigBlindSeatIndex,

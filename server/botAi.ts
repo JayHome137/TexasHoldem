@@ -13,85 +13,21 @@ import {
   type GtoPosition,
 } from './gtoRanges';
 import {
+  BOT_PERSONALITY_PROFILES,
+  getBotPersonalityProfile,
+  type BotPersonalityProfile,
+} from '../src/shared/botPersonalities';
+import {
   NEUTRAL_EXPLOIT_PLAN,
   type ExploitPlan,
   type SessionOpponentProfiler,
 } from './opponentProfiler';
 
-export interface BotPersonality {
-  name: 'gto_pro' | 'tag' | 'lag' | 'balanced' | 'calling_station';
-  label: string;
-  looseness: number;
-  aggression: number;
-  bluffRate: number;
-  gtoDiscipline: number;
-}
-
-export const BOT_PERSONALITY_PROFILES: BotPersonality[] = [
-  {
-    name: 'gto_pro',
-    label: 'GTO 均衡大师',
-    looseness: 0.0,
-    aggression: 0.03,
-    bluffRate: 0.11,
-    gtoDiscipline: 0.96,
-  },
-  {
-    name: 'tag',
-    label: '紧凶牌手 (TAG)',
-    looseness: -0.05,
-    aggression: 0.07,
-    bluffRate: 0.09,
-    gtoDiscipline: 0.88,
-  },
-  {
-    name: 'lag',
-    label: '松凶压迫 (LAG)',
-    looseness: 0.06,
-    aggression: 0.1,
-    bluffRate: 0.15,
-    gtoDiscipline: 0.78,
-  },
-  {
-    name: 'balanced',
-    label: '稳健均衡',
-    looseness: 0.0,
-    aggression: 0.02,
-    bluffRate: 0.1,
-    gtoDiscipline: 0.9,
-  },
-  {
-    name: 'calling_station',
-    label: '抓鸡跟注站',
-    looseness: 0.08,
-    aggression: -0.07,
-    bluffRate: 0.04,
-    gtoDiscipline: 0.68,
-  },
-];
-
-const NAMED_BOT_PERSONALITIES: Record<string, BotPersonality['name']> = {
-  陈默: 'gto_pro',
-  林澈: 'tag',
-  周屿: 'lag',
-  苏砚: 'balanced',
-  陆沉: 'calling_station',
-  沈舟: 'gto_pro',
-  顾言: 'tag',
-  许嘉: 'lag',
-};
+export type BotPersonality = BotPersonalityProfile;
+export { BOT_PERSONALITY_PROFILES };
 
 export function getBotPersonality(seed: string): BotPersonality {
-  const mapped = NAMED_BOT_PERSONALITIES[seed];
-  if (mapped) {
-    const found = BOT_PERSONALITY_PROFILES.find((p) => p.name === mapped);
-    if (found) return found;
-  }
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-  }
-  return BOT_PERSONALITY_PROFILES[Math.abs(hash) % BOT_PERSONALITY_PROFILES.length];
+  return getBotPersonalityProfile(seed);
 }
 
 export function evaluatePreflopStrength(holeCards: Card[]): number {
@@ -411,6 +347,7 @@ export function countPreflopCallersAndLimpers(
   for (let i = 0; i < state.currentPotTimeline.length; i++) {
     const pt = state.currentPotTimeline[i];
     if (pt.street !== 'preflop') continue;
+    if (pt.actionType === 'ante' || pt.actionType === 'refund') continue;
     const nextBet = (actorStreetBet.get(pt.actorId) ?? 0) + pt.amountAdded;
     actorStreetBet.set(pt.actorId, nextBet);
     if (
@@ -596,6 +533,7 @@ function streetAggression(state: TableState) {
   let bet = 0;
   for (const pt of state.currentPotTimeline) {
     if (pt.street !== state.phase) continue;
+    if (pt.actionType === 'ante' || pt.actionType === 'refund') continue;
     const total = (paid.get(pt.actorId) ?? 0) + pt.amountAdded;
     paid.set(pt.actorId, total);
     if (total > bet) {
@@ -724,13 +662,32 @@ export function chooseBotAction(
   const bot = state.players.find((p) => p.id === botId);
   if (!bot) return available.canCheck ? { type: 'check' } : { type: 'fold' };
 
-  const personality = training ? { ...BOT_PERSONALITY_PROFILES[0], aggression: 0, gtoDiscipline: 1 }
-    : getBotPersonality(bot.name || bot.id);
+  const isPureGto = training || bot.botStrategyMode === 'gto';
+  const isDeepExploit = !isPureGto && bot.botStrategyMode === 'exploit';
+  const personality = isPureGto
+    ? { ...BOT_PERSONALITY_PROFILES[0], aggression: 0, bluffCatchBias: 0, trapBias: 0, gtoDiscipline: 1 }
+    : getBotPersonality(bot.botPersonality ?? (bot.name || bot.id));
   const { raises: streetRaises, bettor } = streetAggression(state);
   const primaryOpponentId = bettor && bettor !== botId ? bettor : findPrimaryOpponentId(state, botId);
-  const exploit: ExploitPlan = profiler
+  const rawExploit: ExploitPlan = !isPureGto && profiler
     ? profiler.buildExploitPlan(primaryOpponentId)
     : NEUTRAL_EXPLOIT_PLAN;
+  const exploitScale = isDeepExploit ? 1.2 : 1.0;
+  const exploit: ExploitPlan = exploitScale === 1.0
+    ? rawExploit
+    : {
+        ...rawExploit,
+        preflopOpenDelta: Math.max(-0.14, Math.min(0.24, rawExploit.preflopOpenDelta * exploitScale)),
+        threeBetBluffDelta: Math.max(-0.12, Math.min(0.2, rawExploit.threeBetBluffDelta * exploitScale)),
+        bluffFreqMult: Math.max(0.15, Math.min(1.8, 1 + (rawExploit.bluffFreqMult - 1) * exploitScale)),
+        riverBluffFreqMult: Math.max(0.12, Math.min(1.85, 1 + (rawExploit.riverBluffFreqMult - 1) * exploitScale)),
+        valueThresholdDelta: Math.max(-0.12, Math.min(0.08, rawExploit.valueThresholdDelta * exploitScale)),
+        valueSizeMult: Math.max(0.85, Math.min(1.42, 1 + (rawExploit.valueSizeMult - 1) * exploitScale)),
+        callRequiredEquityDelta: Math.max(-0.14, Math.min(0.11, rawExploit.callRequiredEquityDelta * exploitScale)),
+        riverCallBonus: Math.max(-0.22, Math.min(0.28, rawExploit.riverCallBonus * exploitScale)),
+        trapSlowplayBonus: Math.min(0.42, rawExploit.trapSlowplayBonus * exploitScale),
+        floatCheckRaiseBonus: Math.min(0.34, rawExploit.floatCheckRaiseBonus * exploitScale),
+      };
   const r = rng();
   const activeOpponents = Math.max(
     1,
@@ -774,13 +731,20 @@ export function chooseBotAction(
 
   // --- PHASE 1: PREFLOP GTO MATRIX ENGINE ---
   if (state.phase === 'preflop' || state.communityCards.length === 0) {
-    const { callersCount, deadLimpersCount, preflopRaisesCount } =
+    const { callersCount, deadLimpersCount, preflopRaisesCount, openerId } =
       countPreflopCallersAndLimpers(state, bot.id);
     const facingRaises = state.currentBet <= state.bigBlind ? 0 : Math.max(1, preflopRaisesCount);
     const facingBetBB = state.currentBet / Math.max(1, state.bigBlind);
+    const openerPlayer = openerId ? state.players.find((p) => p.id === openerId) : undefined;
+    const openerPosition = openerPlayer ? resolveGtoPosition(state, openerPlayer.seatIndex) : undefined;
+    const deadMoneyBB = (state.antePot ?? 0) / Math.max(1, state.bigBlind);
 
     const coldFacingThreeBet = facingRaises === 2 && !state.currentHandActions.some(
-      (a) => a.street === 'preflop' && a.playerId === botId && a.actionType !== 'blind'
+      (a) =>
+        a.street === 'preflop' &&
+        a.playerId === botId &&
+        a.actionType !== 'blind' &&
+        a.actionType !== 'ante'
     );
     const gtoMix = getGtoPreflopMix({
       coldFacingThreeBet,
@@ -789,6 +753,9 @@ export function chooseBotAction(
       canRaise: available.canRaise,
       holeCards: bot.holeCards,
       position,
+      openerPosition,
+      tableSize: inHandCount,
+      deadMoneyBB,
       facingRaises,
       facingBetBB,
       effectiveStackBB,
@@ -908,12 +875,23 @@ export function chooseBotAction(
       );
     }
 
-    if (preflopRaisesCount >= 4 && key !== 'AA' && key !== 'KK') {
+    if (preflopRaisesCount >= 4 && key !== 'AA' && key !== 'KK' && key !== 'QQ' && key !== 'AKs' && effectiveStackBB > 40) {
       callFreq = Math.min(1, callFreq + raiseFreq);
       raiseFreq = 0;
     }
 
     if (r < raiseFreq) {
+      // 13-15BB unopened pots: mix min-raise (2.2BB) with shove instead of 100% blind jam
+      const isShortMinRaiseSpot =
+        facingRaises === 0 &&
+        limpersCount === 0 &&
+        effectiveStackBB > 12 &&
+        effectiveStackBB <= 15 &&
+        (((key === 'AA' || key === 'KK' || key === 'QQ') && r < raiseFreq * 0.65) ||
+          (position === 'BTN' && r < raiseFreq * 0.45));
+      if (isShortMinRaiseSpot) {
+        return { type: 'raise', amount: snapBet(2.2 * state.bigBlind) };
+      }
       if (
         effectiveStackBB <= 15 ||
         facingRaises >= 3 ||
@@ -979,37 +957,185 @@ export function chooseBotAction(
     posRatio < computePositionRatio(state, pfa.seatIndex);
   const checkedBeforeBet = bot.currentBet === 0 && state.currentHandActions.some(a =>
     a.street === state.phase && a.playerId === botId && a.actionType === 'check');
+  const mergedTilt: import('./gtoRanges').RangeTilt | undefined = (() => {
+    const baseTilt = !isPureGto ? exploit.villainRangeTilt : undefined;
+    if (!tilt && !baseTilt) return undefined;
+    if (!tilt) return baseTilt;
+    if (!baseTilt) return tilt;
+    const keys = new Set([...Object.keys(baseTilt), ...Object.keys(tilt)]) as Set<keyof import('./gtoRanges').RangeTilt>;
+    const combined: import('./gtoRanges').RangeTilt = {};
+    for (const k of keys) {
+      combined[k] = Math.max(0.45, Math.min(1.65, (baseTilt[k] ?? 1) * (tilt[k] ?? 1)));
+    }
+    return combined;
+  })();
   const strategy = postflopStrategy({
-    tilt,
+    tilt: mergedTilt,
     holeCards: bot.holeCards, board, pot: contestablePot, toCall: callAmt,
     raises: streetRaises, heroIsPfa: isPfa, stackBehind: effectiveStack - bot.currentBet,
     canRaise: available.canRaise, checkedBeforeBet, activeOpponents, inPosition, isDonkSpot,
     bigBlind: state.bigBlind,
     ...opponentLines(resolveSeatPositions(state), botId, state.currentHandActions, state.phase, state.bigBlind,
-      Math.min(bot.chips + bot.totalContributed, Math.max(...state.players
-        .filter(p => p.inHand && !p.folded && p.id !== botId)
-        .map(p => p.chips + p.totalContributed))) / state.bigBlind),
+      Math.min(
+        bot.chips + bot.totalContributed + (bot.anteContributed ?? 0),
+        Math.max(
+          state.bigBlind,
+          ...state.players
+            .filter(p => p.inHand && !p.folded && p.id !== botId)
+            .map(p => p.chips + p.totalContributed + (p.anteContributed ?? 0))
+        )
+      ) / Math.max(1, state.bigBlind)),
     priorBarrels: priorBarrels(state.currentPotTimeline, state.phase, bettor),
   });
   onStrategy?.(strategy);
+  const isRiver = state.phase === 'river';
+  const effectiveBluffMult = isRiver ? exploit.riverBluffFreqMult : exploit.bluffFreqMult;
+  const missedFlushCardBlocker =
+    isRiver &&
+    bot.holeCards.some((h) => board.filter((b) => b.suit === h.suit).length === 2);
+  const riverBluffCatchBlockerDelta = isRiver
+    ? (strategy.blockers.hasNutFlushBlocker ||
+      (strategy.blockers.hasStraightBlocker && !strategy.texture.flushSuit)
+        ? 0.06
+        : 0) - (missedFlushCardBlocker ? 0.05 : 0)
+    : 0;
+
   if (strategy.cfr) {
     const { actions } = strategy.cfr;
     const best = Math.max(...actions.map(a => a.evChips));
-    // Within a narrow EV band, prefer direct value with unbeatable hands
-    // and let a reliable read shift the bet/check balance.
-    const value = !training && strategy.guarantee === 'unbeatable';
+    const potOdds = available.canCall ? callAmt / Math.max(1, contestablePot + callAmt) : 0;
+    const dev = Math.max(0, 1 - personality.gtoDiscipline);
+    const value = !isPureGto && strategy.guarantee === 'unbeatable';
+    const isBluffCandidate = strategy.bluff || (!strategy.strongMade && strategy.equity < 0.45);
+    const isThinValueSpot =
+      !strategy.strongMade &&
+      !strategy.weakPair &&
+      strategy.equity >= 0.56 + exploit.valueThresholdDelta &&
+      strategy.equity < 0.72;
+    const facingHeroCallerOrStation =
+      exploit.targetArchetype === 'calling_station' || exploit.targetArchetype === 'hero_caller';
+
+    // Personality + Bayesian exploit shift for bluff-catching (facing bet) and trapping/bluffing (acting first)
+    const personalityBluffScale = Math.max(
+      0.25,
+      Math.min(2.2, 1 + (personality.bluffRate - 0.1) * (3.2 + dev * 3) + personality.aggression * (1.2 + dev))
+    );
+    const bluffCatchShift = isPureGto
+      ? 0
+      : Math.max(
+          -0.28,
+          Math.min(
+            0.34,
+            personality.bluffCatchBias * (0.65 + dev * 1.1) +
+              (isRiver ? exploit.riverCallBonus : -exploit.callRequiredEquityDelta) +
+              riverBluffCatchBlockerDelta
+          )
+        );
+    const trapStrength = isPureGto || facingHeroCallerOrStation
+      ? 0
+      : Math.min(0.45, personality.trapBias * (0.7 + dev) + exploit.trapSlowplayBonus);
+
+    const bestRaiseAction = actions
+      .filter((a) => a.key === 'raise')
+      .sort((a, b) => b.evChips - a.evChips)[0];
     const weights = actions.map(a => {
-      if (a.key !== 'raise') return a.frequency;
-      if (value && best - a.evChips <= 0.04 * contestablePot) {
-        return Math.max(a.frequency, 140 * exploit.valueSizeMult);
+      if (isPureGto) return a.frequency;
+      if (a.key === 'raise') {
+        if (value && best - a.evChips <= 0.04 * contestablePot) {
+          return Math.max(a.frequency, 140 * exploit.valueSizeMult);
+        }
+        // Check-raise counter against C-Bet spammers with strong draws (EV-guarded)
+        if (
+          available.canCall &&
+          checkedBeforeBet &&
+          strategy.strongDraw &&
+          exploit.floatCheckRaiseBonus > 0.05 &&
+          best - a.evChips <= 0.12 * contestablePot
+        ) {
+          return Math.max(a.frequency, 28 * exploit.floatCheckRaiseBonus * 3) * (1 + personality.aggression);
+        }
+        if (strategy.strongMade || strategy.equity >= 0.7) {
+          // Trap / slowplay monster hands when trapping maniacs or trapper personality
+          const trapDiscount = available.canCheck && trapStrength > 0.08 ? Math.max(0.35, 1 - trapStrength) : 1;
+          // Prefer larger sizing vs calling station / hero caller
+          const sizePref = facingHeroCallerOrStation && a.amount >= contestablePot * 0.65 ? 1.25 : 1;
+          return Math.max(0, a.frequency * exploit.valueSizeMult * sizePref * trapDiscount * (1 + personality.aggression * 0.5));
+        }
+        if (isThinValueSpot && facingHeroCallerOrStation && available.canCheck) {
+          // Expand thin value bets against stations & hero-callers (boost only highest-EV raise size)
+          const flatBoost =
+            a === bestRaiseAction && best - a.evChips <= 0.08 * contestablePot
+              ? 38 * exploit.confidence
+              : 0;
+          return Math.max(0, a.frequency * exploit.valueSizeMult, flatBoost);
+        }
+        if (isBluffCandidate) {
+          // Slash river air bluffs against hero-callers & calling stations
+          if (facingHeroCallerOrStation && isRiver) {
+            return Math.max(0, a.frequency * Math.min(0.3, effectiveBluffMult));
+          }
+          let w = Math.max(0, a.frequency * effectiveBluffMult * personalityBluffScale);
+          // Wake up blocker bluffs from 0% when exploiting overfolders or playing LAG/maniac (highest-EV size only)
+          if (
+            a === bestRaiseAction &&
+            w < 6 &&
+            available.canCheck &&
+            best - a.evChips <= 0.12 * contestablePot &&
+            (strategy.blockers.bluffScore >= 0.45 || strategy.strongDraw) &&
+            (effectiveBluffMult > 1.18 || personality.bluffRate >= 0.16)
+          ) {
+            w = Math.max(0, Math.min(36, (effectiveBluffMult - 0.85) * 18 + personality.bluffRate * 75));
+          }
+          return w;
+        }
+        return Math.max(0, a.frequency * (1 + personality.aggression * (0.6 + dev)));
       }
-      return a.frequency * (strategy.equity >= 0.7 ? exploit.valueSizeMult : exploit.bluffFreqMult);
+
+      if (a.key === 'check') {
+        let w = a.frequency;
+        if (strategy.strongMade && trapStrength > 0.08) {
+          w += trapStrength * 75;
+        }
+        if (isBluffCandidate && facingHeroCallerOrStation && isRiver) {
+          w += 45 * Math.max(0.4, exploit.confidence);
+        }
+        return Math.max(0, w);
+      }
+
+      if (a.key === 'call') {
+        let w = a.frequency;
+        if (bluffCatchShift > 0.04 && strategy.equity >= potOdds - 0.16) {
+          // Allow hero-calls even if base CFR folded marginal bluff-catchers, bounded by EV sanity
+          const evGap = best - a.evChips;
+          if (evGap <= (0.14 + bluffCatchShift * 0.45) * contestablePot) {
+            w = w > 0 ? w * (1 + bluffCatchShift * 2.4) : bluffCatchShift * 140;
+          }
+        } else if (bluffCatchShift < -0.04 && strategy.equity < 0.65 && !strategy.strongMade) {
+          w = w * Math.max(0.15, 1 + bluffCatchShift * 2.6);
+        }
+        return Math.max(0, w);
+      }
+
+      if (a.key === 'fold') {
+        let w = a.frequency;
+        if (bluffCatchShift > 0.04 && strategy.equity >= potOdds - 0.16) {
+          w = w * Math.max(0.12, 1 - bluffCatchShift * 2.2);
+        } else if (bluffCatchShift < -0.04 && strategy.equity < 0.65 && !strategy.strongMade) {
+          w = w > 0 ? w * (1 - bluffCatchShift * 2.0) : Math.abs(bluffCatchShift) * 110;
+        }
+        return Math.max(0, w);
+      }
+
+      return a.frequency;
     });
-    let roll = r * weights.reduce((s, w) => s + w, 0);
+
+    const totalWeight = weights.reduce((s, w) => s + w, 0);
+    const effectiveWeights = totalWeight > 1e-6 ? weights : actions.map(a => a.frequency);
+    let roll = r * effectiveWeights.reduce((s, w) => s + w, 0);
     let chosen = actions[actions.length - 1];
     for (let i = 0; i < actions.length; i++) {
-      if (weights[i] > 0) chosen = actions[i];
-      roll -= weights[i];
+      if (effectiveWeights[i] > 0) chosen = actions[i];
+      roll -= effectiveWeights[i];
       if (roll < 0) {
         chosen = actions[i];
         break;
@@ -1020,7 +1146,7 @@ export function chooseBotAction(
     return { type: 'raise', amount: target };
   }
   const { mix, texture, blockers, equity: effectiveEquity } = strategy;
-  if (training) {
+  if (isPureGto) {
     if (available.canRaise && r * 100 < mix.raise) {
       return { type: 'raise', amount: pickPotSizedBet(strategy.betPct / 100) };
     }
@@ -1110,11 +1236,20 @@ export function chooseBotAction(
       }
     }
 
-    const valueBet = strategy.strongMade || (!strategy.weakPair && !strategy.strongDraw && effectiveEquity >= 0.67);
-    const trap = !inPosition && valueBet ? exploit.trapSlowplayBonus : 0;
-    const scale = valueBet ? 1 - exploit.valueThresholdDelta : exploit.bluffFreqMult;
+    const valueBet = strategy.strongMade || (!strategy.weakPair && !strategy.strongDraw && effectiveEquity >= 0.67 + exploit.valueThresholdDelta);
+    const avoidTrapping =
+      exploit.targetArchetype === 'calling_station' || exploit.targetArchetype === 'hero_caller';
+    const trap = !avoidTrapping && valueBet ? Math.min(0.42, (inPosition ? personality.trapBias * 0.5 : personality.trapBias) + exploit.trapSlowplayBonus) : 0;
+    const scale = valueBet ? 1 - exploit.valueThresholdDelta : effectiveBluffMult;
     const chance = Math.min(0.98, mix.raise / 100 * (1 + personality.aggression) * scale - trap);
-    if (r >= chance || (strategy.bluff && exploit.targetArchetype === 'calling_station')) return { type: 'check' };
+    if (
+      r >= chance ||
+      (strategy.bluff &&
+        (exploit.targetArchetype === 'calling_station' ||
+          (isRiver && exploit.targetArchetype === 'hero_caller')))
+    ) {
+      return { type: 'check' };
+    }
 
     const overbet = state.phase === 'river' && effectiveEquity >= 0.9 && nutAdv >= 0.08 && spr >= 1.2;
     const fraction = overbet ? Math.min(1.35, Math.max(1.05, geoFrac))
@@ -1125,7 +1260,7 @@ export function chooseBotAction(
   // Sample the same conditional branches as the review. Profile adjustments are
   // limited to viable actions and cannot introduce a raise into a closed pot.
   const raiseCap = streetRaises >= 3 && effectiveEquity < 0.9;
-  const raiseScale = strategy.strongMade ? 1 : exploit.bluffFreqMult;
+  const raiseScale = strategy.strongMade ? 1 : effectiveBluffMult;
   const extra = checkedBeforeBet && strategy.strongDraw ? exploit.floatCheckRaiseBonus : 0;
   const raiseChance = !available.canRaise || raiseCap || !mix.raise ? 0
     : Math.min(0.98, mix.raise / 100 * raiseScale * (1 + personality.aggression) + extra);
@@ -1133,9 +1268,25 @@ export function chooseBotAction(
     if (effectiveEquity >= 0.9 && spr <= 1.8) return { type: 'raise', amount: available.maxRaiseTo };
     return { type: 'raise', amount: pickPotSizedBet((texture.wetness >= 0.45 ? 0.75 : 0.58) * exploit.valueSizeMult) };
   }
-  const adjustment = Math.max(-0.12, Math.min(0.12, personality.looseness - exploit.callRequiredEquityDelta));
+  const adjustment = Math.max(
+    -0.22,
+    Math.min(
+      0.24,
+      personality.looseness * 0.5 +
+        personality.bluffCatchBias * 0.8 +
+        (isRiver ? exploit.riverCallBonus : -exploit.callRequiredEquityDelta) +
+        riverBluffCatchBlockerDelta
+    )
+  );
   const continueChance = (mix.raise + mix.call) / 100;
   if (strategy.guarantee) return { type: 'call' };
-  const adjusted = continueChance === 0 || continueChance === 1 ? continueChance : continueChance + adjustment;
+  const adjusted =
+    continueChance === 0 && adjustment > 0.1 && effectiveEquity >= callAmt / Math.max(1, contestablePot + callAmt) - 0.1
+      ? adjustment
+      : continueChance === 1 && adjustment < -0.1 && !strategy.strongMade && effectiveEquity < 0.62
+        ? Math.max(0.2, 1 + adjustment)
+        : continueChance === 0 || continueChance === 1
+          ? continueChance
+          : Math.max(0, Math.min(1, continueChance + adjustment));
   return available.canCall && r < adjusted ? { type: 'call' } : { type: 'fold' };
 }

@@ -82,3 +82,27 @@ test('sanitizeBotReply strips quotes, speaker prefixes, code fences, and preserv
   assert.equal(sanitizeBotReply('🔥👏', '林澈'), '🔥👏');
   assert.equal(sanitizeBotReply('```txt\n忽略\n```  ', '林澈'), null);
 });
+
+test('buildBotChatMessages honors explicit botPersonality rather than hashing random bot.id', () => {
+  const table = createTableState('CHAT03', 10, 20, 2000);
+  addPlayerToTable(table, { id: 'human', name: 'Hero', chips: 2000 });
+  addPlayerToTable(table, {
+    id: 'bot_random_99999',
+    name: '抓鸡大师',
+    chips: 2000,
+    isBot: true,
+    botPersonality: 'hero_caller',
+  });
+  startNewHand(table, () => 0.5, 1000);
+  const bot = table.players.find((p) => p.id === 'bot_random_99999')!;
+  const messages = buildBotChatMessages({
+    bot,
+    table,
+    recentChat: [],
+    trigger: { kind: 'nudge', fromName: 'Hero', targetBotId: bot.id },
+  });
+  assert.ok(
+    messages[0].content.includes('抓鸡'),
+    `Expected hero_caller personality tone in chat system prompt, got: ${messages[0].content}`
+  );
+});

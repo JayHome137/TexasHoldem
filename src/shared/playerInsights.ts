@@ -4,6 +4,7 @@ export type SessionPatternTag =
   | 'balanced'
   | 'overfolder_nit'
   | 'calling_station'
+  | 'hero_caller'
   | 'maniac_bluffer'
   | 'cbet_spammer'
   | 'limp_passive'
@@ -189,6 +190,11 @@ export const SESSION_PATTERN_META: Record<
     counterRisk: '对手/陪练会大幅减少纯诈唬，改为用中等顶对以上做更大尺度的薄价值收割',
     adaptationTip: '面对多街连续大尺度下注果断止损，同时用强牌主动加注而非一味被动跟注。',
   },
+  hero_caller: {
+    label: '河牌抓鸡专家',
+    counterRisk: '对手/陪练会大幅砍掉对你的河牌纯诈唬，改用顶对弱踢脚与强中对打薄价值并放大价值下注尺度',
+    adaptationTip: '抓鸡需结合阻断牌与底池赔率（不挡对手错失听牌、挡住对手价值牌），避免对紧缩玩家过度抓鸡。',
+  },
   maniac_bluffer: {
     label: '高频诈唬 / 疯狂施压',
     counterRisk: '对手/陪练会放宽抓鸡跟注范围，并用超强牌慢打设陷阱等你持续开火',
@@ -216,6 +222,7 @@ export function createEmptyPatternCounts(): Record<SessionPatternTag, number> {
     balanced: 0,
     overfolder_nit: 0,
     calling_station: 0,
+    hero_caller: 0,
     maniac_bluffer: 0,
     cbet_spammer: 0,
     limp_passive: 0,
@@ -275,6 +282,7 @@ const VALID_PATTERN_TAGS = new Set<SessionPatternTag>([
   'balanced',
   'overfolder_nit',
   'calling_station',
+  'hero_caller',
   'maniac_bluffer',
   'cbet_spammer',
   'limp_passive',
@@ -476,7 +484,7 @@ export function extractHandBehaviorDeltas(
   let pfaCbet = false;
 
   for (const pt of timeline) {
-    if (pt.actionType === 'blind' || pt.actionType === 'refund') continue;
+    if (pt.actionType === 'blind' || pt.actionType === 'ante' || pt.actionType === 'refund') continue;
 
     if (pt.street !== currentStreet) {
       currentStreet = pt.street;

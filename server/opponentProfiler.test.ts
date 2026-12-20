@@ -7,6 +7,7 @@ import {
   createTableState,
   startNewHand,
 } from '../src/shared/pokerEngine';
+import type { PlayerAction } from '../src/shared/types';
 
 function playControlledHand(
   profiler: SessionOpponentProfiler,
@@ -176,4 +177,90 @@ test('nine hands cannot saturate the profile or establish a read on unseen spots
   assert.equal(read.metricConfidence.foldTo3Bet, 0);
   assert.ok(read.metricConfidence.foldToBet > 0);
   assert.equal(p.buildExploitPlan('hero').threeBetBluffDelta, 0);
+});
+
+test('SessionOpponentProfiler detects river hero_caller and generates counter-bluff-catching exploit plan', () => {
+  const profiler = new SessionOpponentProfiler();
+
+  // Play 6 hands where human plays selectively preflop and hero-calls big river bets catching bot bluffs
+  for (let i = 0; i < 6; i++) {
+    const state = createTableState(`HC_${i}`, 10, 20, 2000);
+    addPlayerToTable(state, { id: 'hero', name: 'HeroCaller', chips: 2000 });
+    addPlayerToTable(state, { id: 'bot', name: 'Bot', chips: 2000, isBot: true });
+    startNewHand(state, () => 0.4, 1000 + i * 100);
+
+    // Fold 2 hands preflop so hero has realistic VPIP (not an all-street calling station)
+    if (i < 2) {
+      while (state.phase === 'preflop' && state.currentTurnPlayerId) {
+        const actor = state.currentTurnPlayerId;
+        const act: PlayerAction = actor === 'hero' ? { type: 'fold' } : { type: 'call' };
+        profiler.observeAction(state, actor, act);
+        applyPlayerAction(state, actor, act, 1100 + i * 100);
+      }
+      profiler.observeHandEnd(state);
+      continue;
+    }
+
+    // Preflop: call + check to see flop cleanly
+    while (state.phase === 'preflop' && state.currentTurnPlayerId) {
+      const actor = state.currentTurnPlayerId;
+      const act: PlayerAction =
+        state.currentBet > state.players.find((p) => p.id === actor)!.currentBet
+          ? { type: 'call' }
+          : { type: 'check' };
+      profiler.observeAction(state, actor, act);
+      applyPlayerAction(state, actor, act, 1100 + i * 100);
+    }
+
+    // Check down flop & turn
+    while ((state.phase === 'flop' || state.phase === 'turn') && state.currentTurnPlayerId) {
+      const actor = state.currentTurnPlayerId;
+      profiler.observeAction(state, actor, { type: 'check' });
+      applyPlayerAction(state, actor, { type: 'check' }, 1200 + i * 100);
+    }
+
+    // River: set controlled board & cards so bot bluffs with air and hero hero-calls with 3rd pair
+    if (state.phase === 'river') {
+      state.communityCards = [
+        { suit: 'spades', rank: 14 },
+        { suit: 'hearts', rank: 13 },
+        { suit: 'diamonds', rank: 8 },
+        { suit: 'clubs', rank: 5 },
+        { suit: 'spades', rank: 2 },
+      ];
+      const botP = state.players.find((p) => p.id === 'bot')!;
+      const heroP = state.players.find((p) => p.id === 'hero')!;
+      botP.holeCards = [{ suit: 'clubs', rank: 9 }, { suit: 'diamonds', rank: 4 }]; // pure air bluff
+      heroP.holeCards = [{ suit: 'hearts', rank: 5 }, { suit: 'diamonds', rank: 3 }]; // weak pair bluff-catcher
+
+      while (state.phase === 'river' && state.currentTurnPlayerId) {
+        const actor = state.currentTurnPlayerId;
+        const p = state.players.find((pl) => pl.id === actor)!;
+        const facingBet = state.currentBet > p.currentBet;
+        let act: PlayerAction;
+        if (actor === 'bot' && !facingBet) {
+          act = { type: 'raise', amount: Math.max(state.minRaise, state.pot) };
+        } else if (actor === 'hero' && !facingBet) {
+          act = { type: 'check' };
+        } else if (actor === 'hero' && facingBet) {
+          act = { type: 'call' };
+        } else {
+          act = { type: 'check' };
+        }
+        profiler.observeAction(state, actor, act);
+        applyPlayerAction(state, actor, act, 1300 + i * 100);
+      }
+    }
+    profiler.observeHandEnd(state);
+  }
+
+  const read = profiler.getOpponentRead('hero');
+  const plan = profiler.buildExploitPlan('hero');
+  assert.equal(read.archetype, 'hero_caller');
+  assert.ok(read.riverFoldToBetRate <= 0.1, `Expected low river fold rate, got ${read.riverFoldToBetRate}`);
+  assert.ok(read.riverBigBetCallRate >= 0.8, `Expected high big-bet river call rate, got ${read.riverBigBetCallRate}`);
+  assert.ok(plan.riverBluffFreqMult < 0.78, `Expected bot to cut river bluffs vs hero_caller, got ${plan.riverBluffFreqMult}`);
+  assert.ok(plan.valueThresholdDelta < 0, 'Expected thinner value threshold vs hero_caller');
+  assert.ok(plan.valueSizeMult > 1.05, 'Expected larger value bet sizing vs hero_caller');
+  assert.equal(plan.trapSlowplayBonus, 0, 'Should not slowplay against a hero-caller');
 });

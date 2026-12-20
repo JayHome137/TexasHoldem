@@ -1,12 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type {
+  AnteMode,
   BlindRoleTarget,
+  BlindScheduleConfig,
+  BlindScheduleMode,
+  BlindSchedulePreset,
   BotChatStatus,
   ClientPlayerView,
   ClientTableView,
   ManualBlindTarget,
 } from '../shared/types';
+import { buildBlindLevelsFromPreset } from '../shared/pokerEngine';
 
 export interface BotChatConfigRequest {
   enabled: boolean;
@@ -21,15 +26,19 @@ interface BlindSettingsModalProps {
   open: boolean;
   table: ClientTableView;
   isHost: boolean;
+  isReconnecting?: boolean;
   botChatStatus?: BotChatStatus;
   bgmEnabled?: boolean;
   muted?: boolean;
   onToggleBgm?: () => void;
   onToggleMute?: () => void;
   onSave: (params: {
-    smallBlind: number;
-    bigBlind: number;
-    manualBlindTarget: ManualBlindTarget | null;
+    smallBlind?: number;
+    bigBlind?: number;
+    ante?: number;
+    anteMode?: AnteMode;
+    blindSchedule?: Partial<BlindScheduleConfig> | null;
+    manualBlindTarget?: ManualBlindTarget | null;
   }) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
   onConfigureBotChat?: (
@@ -121,6 +130,7 @@ export function BlindSettingsModal({
   open,
   table,
   isHost,
+  isReconnecting = false,
   botChatStatus = { enabled: false, configured: false, source: 'none' },
   bgmEnabled = true,
   muted = false,
@@ -138,11 +148,32 @@ export function BlindSettingsModal({
   const [bbInput, setBbInput] = useState(
     String(table.pendingBlinds?.bigBlind ?? table.bigBlind)
   );
+  const [anteMode, setAnteMode] = useState<AnteMode>(table.anteMode ?? 'none');
+  const [anteInput, setAnteInput] = useState(String(table.ante ?? 0));
+  const [scheduleMode, setScheduleMode] = useState<BlindScheduleMode>(
+    table.blindEscalation?.config.mode ?? 'off'
+  );
+  const [schedulePreset, setSchedulePreset] = useState<BlindSchedulePreset>(
+    table.blindEscalation?.config.preset ?? 'standard'
+  );
+  const [intervalHands, setIntervalHands] = useState(
+    String(table.blindEscalation?.config.intervalHands ?? 10)
+  );
+  const [intervalSecInput, setIntervalSecInput] = useState(
+    String(table.blindEscalation?.config.intervalSec ?? 300)
+  );
+  const [autoRebuyBots, setAutoRebuyBots] = useState<boolean>(
+    table.blindEscalation?.config.autoRebuyBots ?? false
+  );
+  const [blindsDirty, setBlindsDirty] = useState(false);
+  const [anteDirty, setAnteDirty] = useState(false);
+  const [scheduleDirty, setScheduleDirty] = useState(false);
+  const [manualTargetDirty, setManualTargetDirty] = useState(false);
   const [manualTarget, setManualTarget] = useState<ManualBlindTarget | null>(
     table.manualBlindTarget
   );
   const [error, setError] = useState<string | null>(null);
-  const wasOpenRef = useRef(false);
+  const lastInitKeyRef = useRef<string | null>(null);
 
   // Bot chat & companion settings state (moved cleanly out of TableChatPanel)
   const [botEnabledDraft, setBotEnabledDraft] = useState(botChatStatus.enabled);
@@ -154,20 +185,40 @@ export function BlindSettingsModal({
   } | null>(null);
 
   useEffect(() => {
-    const wasOpen = wasOpenRef.current;
-    wasOpenRef.current = open;
-    if (!open || wasOpen) return;
+    if (!open) {
+      lastInitKeyRef.current = null;
+      return;
+    }
+    const initKey = `${table.roomId}`;
+    if (lastInitKeyRef.current === initKey) return;
+    lastInitKeyRef.current = initKey;
     setActiveTab('blinds');
     setSbInput(String(table.pendingBlinds?.smallBlind ?? table.smallBlind));
     setBbInput(String(table.pendingBlinds?.bigBlind ?? table.bigBlind));
+    setAnteMode(table.anteMode ?? 'none');
+    setAnteInput(String(table.ante ?? 0));
+    setScheduleMode(table.blindEscalation?.config.mode ?? 'off');
+    setSchedulePreset(table.blindEscalation?.config.preset ?? 'standard');
+    setIntervalHands(String(table.blindEscalation?.config.intervalHands ?? 10));
+    setIntervalSecInput(String(table.blindEscalation?.config.intervalSec ?? 300));
+    setAutoRebuyBots(table.blindEscalation?.config.autoRebuyBots ?? false);
+    setBlindsDirty(false);
+    setAnteDirty(false);
+    setScheduleDirty(false);
+    setManualTargetDirty(false);
     setManualTarget(table.manualBlindTarget);
     setBotEnabledDraft(botChatStatus.enabled);
+    setApiKeyDraft('');
     setError(null);
     setBotFeedback(null);
   }, [
     open,
+    table.roomId,
     table.smallBlind,
     table.bigBlind,
+    table.ante,
+    table.anteMode,
+    table.blindEscalation,
     table.pendingBlinds,
     table.manualBlindTarget,
     botChatStatus.enabled,
@@ -198,7 +249,8 @@ export function BlindSettingsModal({
   const eligibleCount = sortedPlayers.filter((p) => p.chips > 0).length;
 
   const handleToggleRole = (seatIndex: number, role: BlindRoleTarget) => {
-    if (!isHost) return;
+    if (!isHost || isReconnecting) return;
+    setManualTargetDirty(true);
     if (
       manualTarget &&
       manualTarget.seatIndex === seatIndex &&
@@ -213,25 +265,77 @@ export function BlindSettingsModal({
 
   const handleBlindSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isHost) return;
+    if (!isHost || isReconnecting) return;
     const sb = Math.floor(Number(sbInput));
     const bb = Math.floor(Number(bbInput));
-    if (
-      !Number.isFinite(sb) ||
-      !Number.isFinite(bb) ||
-      sb < 1 ||
-      sb > 5000 ||
-      bb <= sb ||
-      bb > 10000
-    ) {
-      setError('小盲需在 1–5000 之间，且大盲须大于小盲（上限 10000）');
-      return;
+    const needBlindsPayload = blindsDirty || scheduleDirty;
+    if (needBlindsPayload) {
+      if (
+        !Number.isFinite(sb) ||
+        !Number.isFinite(bb) ||
+        sb < 1 ||
+        sb > 5000 ||
+        bb <= sb ||
+        bb > 10000
+      ) {
+        setError('小盲需在 1–5000 之间，且大盲须大于小盲（上限 10000）');
+        return;
+      }
     }
-    onSave({
-      smallBlind: sb,
-      bigBlind: bb,
-      manualBlindTarget: manualTarget,
-    });
+
+    const payload: {
+      smallBlind?: number;
+      bigBlind?: number;
+      ante?: number;
+      anteMode?: AnteMode;
+      blindSchedule?: Partial<BlindScheduleConfig> | null;
+      manualBlindTarget?: ManualBlindTarget | null;
+    } = {};
+
+    if (needBlindsPayload) {
+      payload.smallBlind = sb;
+      payload.bigBlind = bb;
+    }
+
+    if (scheduleDirty) {
+      payload.blindSchedule =
+        scheduleMode === 'off'
+          ? null
+          : {
+              mode: scheduleMode,
+              preset: schedulePreset,
+              anteMode,
+              intervalHands: Math.max(2, Math.min(100, Math.floor(Number(intervalHands) || 10))),
+              intervalSec: Math.max(30, Math.min(3600, Math.floor(Number(intervalSecInput) || 300))),
+              levels:
+                schedulePreset === 'custom' && table.blindEscalation?.config.levels
+                  ? table.blindEscalation.config.levels
+                  : undefined,
+              autoRebuyBots,
+            };
+    }
+
+    if (anteDirty && scheduleMode === 'off') {
+      const parsedAnte = anteMode === 'none' ? 0 : Math.floor(Number(anteInput) || 0);
+      const effectiveBb = needBlindsPayload ? bb : table.bigBlind;
+      if (
+        anteMode !== 'none' &&
+        (!Number.isFinite(parsedAnte) || parsedAnte < 0 || parsedAnte > effectiveBb)
+      ) {
+        setError('前注须在 0 至大盲金额之间');
+        return;
+      }
+      payload.anteMode = anteMode;
+      payload.ante = parsedAnte;
+    }
+
+    if (manualTargetDirty) {
+      payload.manualBlindTarget = manualTarget;
+    }
+
+    if (Object.keys(payload).length > 0) {
+      onSave(payload);
+    }
     onClose();
   };
 
@@ -289,11 +393,11 @@ export function BlindSettingsModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-xl border border-white/[0.11] bg-[#0C0F11] text-[#F3F1EC] shadow-[0_28px_72px_rgba(0,0,0,0.85)]"
+        className="w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden rounded-xl border border-white/[0.11] bg-[#0C0F11] text-[#F3F1EC] shadow-[0_28px_72px_rgba(0,0,0,0.85)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Clean Editorial Header */}
-        <div className="flex items-center justify-between px-6 pt-5 pb-3">
+        <div className="flex items-center justify-between px-6 pt-5 pb-3 shrink-0">
           <div>
             <h2 className="font-display text-lg font-medium tracking-wide text-[#F4EFE4]">
               牌桌设置
@@ -310,12 +414,18 @@ export function BlindSettingsModal({
         </div>
 
         {/* Minimal Underline Tabs */}
-        <div className="flex items-center gap-6 border-b border-white/[0.08] px-6 text-xs">
+        <div
+          role="tablist"
+          aria-label="牌桌设置分类"
+          className="flex items-center gap-6 border-b border-white/[0.08] px-6 text-xs shrink-0"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'blinds'}
             data-testid="settings-tab-blinds"
             onClick={() => setActiveTab('blinds')}
-            className={`relative pb-2.5 font-medium transition-colors ${
+            className={`relative pb-2.5 font-medium transition-colors cursor-pointer ${
               activeTab === 'blinds'
                 ? 'text-[#F0DFB3]'
                 : 'text-[#87928C] hover:text-[#D5DDD8]'
@@ -329,9 +439,11 @@ export function BlindSettingsModal({
 
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'companion'}
             data-testid="settings-tab-companion"
             onClick={() => setActiveTab('companion')}
-            className={`relative pb-2.5 font-medium transition-colors ${
+            className={`relative pb-2.5 font-medium transition-colors cursor-pointer ${
               activeTab === 'companion'
                 ? 'text-[#F0DFB3]'
                 : 'text-[#87928C] hover:text-[#D5DDD8]'
@@ -346,7 +458,8 @@ export function BlindSettingsModal({
 
         {/* Tab 1: Blinds & Seat Positions */}
         {activeTab === 'blinds' && (
-          <form onSubmit={handleBlindSubmit} className="p-6 space-y-5">
+          <form onSubmit={handleBlindSubmit} className="flex flex-1 min-h-0 flex-col">
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-5">
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-[#D6DDD9]">
@@ -361,7 +474,7 @@ export function BlindSettingsModal({
                 </span>
               </div>
 
-              <div className="grid grid-cols-5 gap-1.5">
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                 {BLIND_PRESETS.map((preset) => {
                   const active =
                     Number(sbInput) === preset.sb && Number(bbInput) === preset.bb;
@@ -369,13 +482,18 @@ export function BlindSettingsModal({
                     <button
                       key={preset.label}
                       type="button"
-                      disabled={!isHost}
+                      disabled={!isHost || isReconnecting}
                       onClick={() => {
                         setSbInput(String(preset.sb));
                         setBbInput(String(preset.bb));
+                        setBlindsDirty(true);
+                        if (anteMode !== 'none' && Number(anteInput) > preset.bb) {
+                          setAnteInput(String(preset.bb));
+                          setAnteDirty(true);
+                        }
                         setError(null);
                       }}
-                      className={`font-mono-num h-8 rounded-md border text-xs font-medium transition-colors disabled:opacity-50 ${
+                      className={`font-mono-num h-8 rounded-md border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                         active
                           ? 'border-[#D4A853]/80 bg-[#D4A853]/14 text-[#F5E4B8]'
                           : 'border-white/[0.08] bg-[#080A0B] text-[#94A09B] hover:text-white'
@@ -401,10 +519,11 @@ export function BlindSettingsModal({
                     type="number"
                     min={1}
                     max={5000}
-                    disabled={!isHost}
+                    disabled={!isHost || isReconnecting}
                     value={sbInput}
                     onChange={(e) => {
                       setSbInput(e.target.value);
+                      setBlindsDirty(true);
                       setError(null);
                     }}
                     className="font-mono-num h-9 w-full rounded-md border border-white/[0.1] bg-[#07090A] px-3 text-sm text-[#F3F1EC] focus:border-[#D4A853]/70 focus:outline-none disabled:opacity-55"
@@ -423,15 +542,221 @@ export function BlindSettingsModal({
                     type="number"
                     min={2}
                     max={10000}
-                    disabled={!isHost}
+                    disabled={!isHost || isReconnecting}
                     value={bbInput}
                     onChange={(e) => {
                       setBbInput(e.target.value);
+                      setBlindsDirty(true);
                       setError(null);
                     }}
                     className="font-mono-num h-9 w-full rounded-md border border-white/[0.1] bg-[#07090A] px-3 text-sm text-[#E8CF96] focus:border-[#D4A853]/70 focus:outline-none disabled:opacity-55"
                   />
                 </div>
+              </div>
+
+              {/* Ante Settings */}
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[#A9B4AE]">前注模式（Ante）</span>
+                  <span className="text-[10px] text-[#78837E]">大盲前注为现代主流规则</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'none', label: '无前注' },
+                      { id: 'bb_ante', label: '大盲前注' },
+                      { id: 'classic_ante', label: '全员前注' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={!isHost || isReconnecting}
+                      data-testid={`ante-mode-${item.id}`}
+                      onClick={() => {
+                        setAnteMode(item.id);
+                        setAnteDirty(true);
+                        if (scheduleMode !== 'off') setScheduleDirty(true);
+                        const bbVal = Math.max(2, Math.floor(Number(bbInput) || 20));
+                        if (item.id === 'none') {
+                          setAnteInput('0');
+                        } else if (item.id === 'bb_ante') {
+                          setAnteInput(String(bbVal));
+                        } else {
+                          setAnteInput(String(Math.max(1, Math.round(bbVal * 0.125))));
+                        }
+                        setError(null);
+                      }}
+                      className={`h-8 rounded-md border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                        anteMode === item.id
+                          ? 'border-[#D4A853]/80 bg-[#D4A853]/14 text-[#F5E4B8]'
+                          : 'border-white/[0.08] bg-[#080A0B] text-[#94A09B] hover:text-white'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                {anteMode !== 'none' && scheduleMode === 'off' && (
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="blind-ante-input" className="text-[11px] text-[#8E9994] shrink-0">
+                      前注金额
+                    </label>
+                    <input
+                      id="blind-ante-input"
+                      data-testid="blind-ante-input"
+                      type="number"
+                      min={0}
+                      max={Math.max(2, Math.floor(Number(bbInput) || 20))}
+                      disabled={!isHost || isReconnecting}
+                      value={anteInput}
+                      onChange={(e) => {
+                        setAnteInput(e.target.value);
+                        setAnteDirty(true);
+                        setError(null);
+                      }}
+                      className="font-mono-num h-8 w-28 rounded-md border border-white/[0.1] bg-[#07090A] px-2.5 text-xs text-[#E8CF96] focus:border-[#D4A853]/70 focus:outline-none disabled:opacity-55"
+                    />
+                    <span className="text-[10px] text-[#73807A]">上限等于大盲</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Blind Escalation Schedule */}
+              <div className="space-y-2.5 rounded-lg border border-white/[0.08] bg-[#080A0C] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#D6DDD9]">自动升盲（锦标赛 / SNG）</span>
+                  {table.blindEscalation && (
+                    <span className="font-mono-num text-[11px] text-[#8CC9AA]">
+                      当前 Lv.{table.blindEscalation.currentLevelIndex + 1} / {table.blindEscalation.config.levels.length}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'off', label: '常规关闭' },
+                      { id: 'hands', label: '按手数升盲' },
+                      { id: 'time', label: '按时间升盲' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={!isHost || isReconnecting}
+                      data-testid={`schedule-mode-${item.id}`}
+                      onClick={() => {
+                        setScheduleMode(item.id);
+                        setScheduleDirty(true);
+                        if (item.id !== 'off' && anteMode === 'none') {
+                          setAnteMode('bb_ante');
+                        }
+                      }}
+                      className={`h-8 rounded-md border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                        scheduleMode === item.id
+                          ? 'border-[#34D399]/75 bg-[#34D399]/14 text-[#A7F3D0]'
+                          : 'border-white/[0.08] bg-[#0C1012] text-[#94A09B] hover:text-white'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+
+                {scheduleMode !== 'off' && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'standard', label: '标准 SNG', hands: '10', sec: '300' },
+                          { id: 'turbo', label: '快速 Turbo', hands: '6', sec: '180' },
+                          { id: 'hyper', label: '超快 Hyper', hands: '4', sec: '90' },
+                        ] as const
+                      ).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          disabled={!isHost || isReconnecting}
+                          onClick={() => {
+                            setSchedulePreset(p.id);
+                            setIntervalHands(p.hands);
+                            setIntervalSecInput(p.sec);
+                            setScheduleDirty(true);
+                          }}
+                          className={`h-7 rounded border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                            schedulePreset === p.id
+                              ? 'border-[#D4A853]/75 bg-[#D4A853]/14 text-[#F5E4B8]'
+                              : 'border-white/[0.08] bg-[#0B0E10] text-[#8E9A94] hover:text-white'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9AA6A0]">
+                      <div className="flex items-center gap-2">
+                        <label htmlFor="blind-escalation-interval">
+                          {scheduleMode === 'hands' ? '每几手升一级' : '每几秒升一级'}
+                        </label>
+                        <input
+                          id="blind-escalation-interval"
+                          type="number"
+                          min={scheduleMode === 'hands' ? 2 : 30}
+                          max={scheduleMode === 'hands' ? 100 : 3600}
+                          step={scheduleMode === 'hands' ? 1 : 30}
+                          disabled={!isHost || isReconnecting}
+                          value={scheduleMode === 'hands' ? intervalHands : intervalSecInput}
+                          onChange={(e) => {
+                            setScheduleDirty(true);
+                            if (scheduleMode === 'hands') {
+                              setIntervalHands(e.target.value);
+                            } else {
+                              setIntervalSecInput(e.target.value);
+                            }
+                          }}
+                          className="font-mono-num h-7 w-18 rounded border border-white/[0.12] bg-[#07090A] px-2 text-center text-xs text-[#F3F1EC] focus:border-[#D4A853] focus:outline-none disabled:opacity-50"
+                        />
+                        <span>{scheduleMode === 'hands' ? '手' : '秒'}</span>
+                      </div>
+
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          disabled={!isHost || isReconnecting}
+                          checked={!autoRebuyBots}
+                          onChange={(e) => {
+                            setAutoRebuyBots(!e.target.checked);
+                            setScheduleDirty(true);
+                          }}
+                          className="h-3.5 w-3.5 accent-[#D4A853]"
+                        />
+                        <span className="text-[11px] text-[#C8D1CC]">AI 输光即淘汰（不补码）</span>
+                      </label>
+                    </div>
+
+                    {/* Preview first 5 blind levels */}
+                    <div className="rounded border border-white/[0.06] bg-[#060809] px-2.5 py-2 text-[10px] text-[#8D9993]">
+                      <div className="mb-1 text-[#A9B4AE]">盲注阶梯预览（前 5 级）</div>
+                      <div className="flex flex-wrap gap-x-2.5 gap-y-1 font-mono-num">
+                        {buildBlindLevelsFromPreset(
+                          schedulePreset === 'custom' ? 'standard' : schedulePreset,
+                          Math.max(1, Math.floor(Number(sbInput) || 10)),
+                          Math.max(2, Math.floor(Number(bbInput) || 20)),
+                          anteMode
+                        )
+                          .slice(0, 5)
+                          .map((lv, idx) => (
+                            <span key={idx} className="text-[#D4A853]/90">
+                              L{idx + 1}: {lv.smallBlind}/{lv.bigBlind}
+                              {lv.ante > 0 ? `(${anteMode === 'bb_ante' ? 'BBA' : 'A'}${lv.ante})` : ''}
+                            </span>
+                          ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
 
@@ -444,7 +769,11 @@ export function BlindSettingsModal({
                   <button
                     type="button"
                     data-testid="blind-auto-rotate-btn"
-                    onClick={() => setManualTarget(null)}
+                    disabled={isReconnecting}
+                    onClick={() => {
+                      setManualTarget(null);
+                      setManualTargetDirty(true);
+                    }}
                     className={`text-[11px] transition-colors ${
                       manualTarget === null
                         ? 'text-[#88C9AA]'
@@ -561,34 +890,38 @@ export function BlindSettingsModal({
               )}
             </section>
 
-            {error && (
-              <div className="text-xs text-[#FCA5A5]">{error}</div>
-            )}
+            </div>
 
-            <div className="flex items-center justify-end gap-3 border-t border-white/[0.07] pt-4">
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-9 px-3 text-xs text-[#9AA5A0] hover:text-white transition-colors"
-              >
-                {isHost ? '取消' : '关闭'}
-              </button>
-              {isHost && (
-                <button
-                  type="submit"
-                  data-testid="save-blind-settings-btn"
-                  className="h-9 rounded-md bg-[#D4A853] px-4 text-xs font-semibold text-[#0F1210] hover:bg-[#E1B968] transition-colors"
-                >
-                  保存盲注
-                </button>
+            <div className="shrink-0 space-y-2 border-t border-white/[0.08] bg-[#0C0F11] px-5 py-3.5 sm:px-6">
+              {error && (
+                <div role="alert" className="text-xs text-[#FCA5A5]">{error}</div>
               )}
+              <div className="flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-9 px-3 text-xs text-[#9AA5A0] hover:text-white transition-colors cursor-pointer"
+                >
+                  {isHost ? '取消' : '关闭'}
+                </button>
+                {isHost && (
+                  <button
+                    type="submit"
+                    disabled={isReconnecting}
+                    data-testid="save-blind-settings-btn"
+                    className="h-9 rounded-md bg-[#D4A853] px-4 text-xs font-semibold text-[#0F1210] hover:bg-[#E1B968] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    保存盲注
+                  </button>
+                )}
+              </div>
             </div>
           </form>
         )}
 
         {/* Tab 2: Companion & Audio Settings */}
         {activeTab === 'companion' && (
-          <div className="max-h-[76vh] overflow-y-auto p-6 space-y-6">
+          <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-6">
             {/* Bot Gameplay Behavior */}
             {onToggleBotAutoReveal && (
               <section className="space-y-2.5">
@@ -603,7 +936,7 @@ export function BlindSettingsModal({
                     type="button"
                     role="switch"
                     aria-checked={Boolean(table.botAutoReveal)}
-                    disabled={!isHost}
+                    disabled={!isHost || isReconnecting}
                     data-testid="settings-bot-auto-reveal-toggle"
                     onClick={() => onToggleBotAutoReveal(!table.botAutoReveal)}
                     className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs text-[#DCE2DF] hover:bg-white/[0.02] transition-colors disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"

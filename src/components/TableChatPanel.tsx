@@ -112,9 +112,7 @@ export function TableChatPanel({
 
   return (
     <div
-      className={`pointer-events-none fixed inset-x-2.5 bottom-3 z-30 flex flex-col items-start sm:inset-x-auto sm:left-4 ${
-        open ? 'sm:bottom-[120px] 2xl:bottom-4' : 'sm:bottom-4'
-      }`}
+      className="pointer-events-none fixed inset-x-2.5 bottom-[58px] z-30 flex flex-col items-start sm:inset-x-auto sm:left-4 sm:bottom-[124px] 2xl:bottom-4"
     >
       {/* Whisper feed while collapsed */}
       {!open && whisperMessages.length > 0 && (

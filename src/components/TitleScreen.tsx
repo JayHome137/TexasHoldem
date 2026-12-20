@@ -13,7 +13,14 @@ import type {
 } from '../shared/achievements';
 import { sanitizeAvatar } from '../shared/avatarUtils';
 import { resolvePlayerAvatarProfile, type RankTier } from '../shared/playerProfile';
-import type { LeaderboardEntry, RoomSummary } from '../shared/types';
+import type {
+  AnteMode,
+  BlindScheduleConfig,
+  BlindScheduleMode,
+  BlindSchedulePreset,
+  LeaderboardEntry,
+  RoomSummary,
+} from '../shared/types';
 import { useAuth } from '../context/AuthContext';
 import type { PersonalCenterTab } from './PersonalCenterModal';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -38,10 +45,14 @@ interface TitleScreenProps {
     roomId?: string;
     smallBlind: number;
     bigBlind: number;
+    ante?: number;
+    anteMode?: AnteMode;
+    blindSchedule?: Partial<BlindScheduleConfig> | null;
     startingChips: number;
     turnTimeoutSec: number;
     allowRebuy?: boolean;
     botAutoReveal?: boolean;
+    hideBotPersonality?: boolean;
   }) => Promise<RoomSummary | null>;
   onDeleteRoom: (roomId: string) => Promise<void> | void;
   onOpenPersonalCenter: (tab?: PersonalCenterTab) => void;
@@ -113,7 +124,12 @@ export function TitleScreen({
   const [startingChips, setStartingChips] = useState<number>(2000);
   const [turnTimeoutSec, setTurnTimeoutSec] = useState<number>(30);
   const [allowRebuy, setAllowRebuy] = useState<boolean>(true);
+  const [prevAllowRebuyBeforeEsc, setPrevAllowRebuyBeforeEsc] = useState<boolean>(true);
   const [botAutoReveal, setBotAutoReveal] = useState<boolean>(false);
+  const [hideBotPersonality, setHideBotPersonality] = useState<boolean>(false);
+  const [scheduleMode, setScheduleMode] = useState<BlindScheduleMode>('off');
+  const [schedulePreset, setSchedulePreset] = useState<Exclude<BlindSchedulePreset, 'custom'>>('standard');
+  const [anteMode, setAnteMode] = useState<AnteMode>('none');
   const [creating, setCreating] = useState(false);
 
   const avatar = sanitizeAvatar(initialAvatar);
@@ -188,19 +204,42 @@ export function TitleScreen({
     const safeTurnTimeout =
       turnTimeoutSec <= 0 ? 0 : Math.max(10, Math.min(180, Math.floor(Number(turnTimeoutSec) || 30)));
     try {
+      const blindSchedule: Partial<BlindScheduleConfig> | null =
+        scheduleMode === 'off'
+          ? null
+          : {
+              mode: scheduleMode,
+              preset: schedulePreset,
+              anteMode,
+              autoRebuyBots: allowRebuy,
+            };
+      const effectiveAnte =
+        scheduleMode !== 'off' || anteMode === 'none'
+          ? 0
+          : anteMode === 'bb_ante'
+            ? bb
+            : Math.max(1, Math.round(bb * 0.125));
       const created = await onCreateRoom({
         tableName: newTableName.trim(),
         smallBlind: sb,
         bigBlind: bb,
+        ante: effectiveAnte,
+        anteMode,
+        blindSchedule,
         startingChips: safeStarting,
         turnTimeoutSec: safeTurnTimeout,
         allowRebuy,
         botAutoReveal,
+        hideBotPersonality,
       });
       if (created) {
         setNewTableName('');
         setAllowRebuy(true);
         setBotAutoReveal(false);
+        setHideBotPersonality(false);
+        setScheduleMode('off');
+        setSchedulePreset('standard');
+        setAnteMode('none');
         setCreateOpen(false);
         openSeatModalForRoom(created.roomId, created.tableName);
       }
@@ -493,7 +532,13 @@ export function TitleScreen({
                       max={10000}
                       aria-label="自定义大盲"
                       value={customBb}
-                      onChange={(e) => setCustomBb(Number(e.target.value))}
+                      onChange={(e) => {
+                        const nextBb = Number(e.target.value);
+                        setCustomBb(nextBb);
+                        if (Number.isFinite(nextBb) && nextBb > 0 && startingChips < nextBb * 10) {
+                          setStartingChips(nextBb * 10);
+                        }
+                      }}
                       className="font-mono-num w-full bg-transparent text-right text-xs text-[#E8CF96] focus:outline-none"
                     />
                   </div>
@@ -512,7 +557,7 @@ export function TitleScreen({
                     最低 {(Math.max(2, customBb) * 10).toLocaleString()}
                   </span>
                 </div>
-                <div className="grid grid-cols-5 gap-1.5">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                   {CHIP_PRESETS.map((chips) => (
                     <button
                       key={chips}
@@ -548,7 +593,7 @@ export function TitleScreen({
                     {turnTimeoutSec === 0 ? '已取消倒计时' : `每回合 ${turnTimeoutSec} 秒`}
                   </span>
                 </div>
-                <div className="grid grid-cols-5 gap-1.5">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                   {TURN_TIMER_PRESETS.map((preset) => {
                     const active = turnTimeoutSec === preset.sec;
                     return (
@@ -650,6 +695,126 @@ export function TitleScreen({
                 </span>
               </label>
 
+              <div className="space-y-2 rounded border border-white/[0.08] bg-[#080A0B]/70 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-[#A1ABA6]">升盲打法 &amp; 前注</span>
+                  <span className="text-[10px] text-[#7D8782]">
+                    {scheduleMode === 'off' ? '常规现金局' : scheduleMode === 'hands' ? '按手数自动升盲' : '按时间自动升盲'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'off', label: '不升盲' },
+                      { id: 'hands', label: '按手数升盲' },
+                      { id: 'time', label: '按时间升盲' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        if (item.id !== 'off' && scheduleMode === 'off') {
+                          setPrevAllowRebuyBeforeEsc(allowRebuy);
+                          if (anteMode === 'none') setAnteMode('bb_ante');
+                          setAllowRebuy(false);
+                        } else if (item.id === 'off' && scheduleMode !== 'off') {
+                          setAllowRebuy(prevAllowRebuyBeforeEsc);
+                        }
+                        setScheduleMode(item.id);
+                      }}
+                      className={`touch-manipulation h-7 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
+                        scheduleMode === item.id
+                          ? 'border-[#34D399]/75 bg-[#34D399]/15 text-[#A7F3D0]'
+                          : 'border-white/[0.1] bg-[#080A0B] text-[#949E99] hover:text-white'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                {scheduleMode !== 'off' && (
+                  <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                    {(
+                      [
+                        { id: 'standard', label: '标准 SNG' },
+                        { id: 'turbo', label: '快速 Turbo' },
+                        { id: 'hyper', label: '超快 Hyper' },
+                      ] as const
+                    ).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSchedulePreset(p.id)}
+                        className={`touch-manipulation h-7 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
+                          schedulePreset === p.id
+                            ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
+                            : 'border-white/[0.1] bg-[#080A0B] text-[#949E99] hover:text-white'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                  {(
+                    [
+                      { id: 'none', label: '无前注' },
+                      {
+                        id: 'bb_ante',
+                        label: `大盲前注 (${Math.max(2, Math.floor(Number(customBb) || 20))})`,
+                      },
+                      {
+                        id: 'classic_ante',
+                        label: `全员前注 (${Math.max(1, Math.round(Math.max(2, Math.floor(Number(customBb) || 20)) * 0.125))})`,
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setAnteMode(item.id)}
+                      className={`touch-manipulation h-7 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
+                        anteMode === item.id
+                          ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
+                          : 'border-white/[0.1] bg-[#080A0B] text-[#949E99] hover:text-white'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label
+                htmlFor="create-hide-bot-style-checkbox"
+                className="flex items-start gap-2.5 rounded border border-white/[0.08] bg-[#080A0B]/70 px-3 py-2.5 cursor-pointer hover:border-white/[0.16] transition-colors select-none"
+              >
+                <input
+                  id="create-hide-bot-style-checkbox"
+                  type="checkbox"
+                  checked={hideBotPersonality}
+                  onChange={(e) => setHideBotPersonality(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#D4A853] cursor-pointer"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center justify-between gap-2 text-xs font-medium text-[#E8EDE9]">
+                    <span>AI 风格盲测模式（隐藏风格标签）</span>
+                    <span
+                      className={`text-[10px] font-semibold ${
+                        hideBotPersonality ? 'text-[#8CC9AA]' : 'text-[#7D8882]'
+                      }`}
+                    >
+                      {hideBotPersonality ? '隐藏风格' : '公开风格'}
+                    </span>
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#838D88]">
+                    开启后隐藏陪练的松凶/抓鸡狂/岩石等标签，考验真实读牌能力
+                  </span>
+                </span>
+              </label>
+
               <button
                 type="submit"
                 data-testid="confirm-create-room-btn"
@@ -696,7 +861,22 @@ export function TitleScreen({
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#8D9792]">
                       <span className="font-mono-num">
                         盲注 {room.smallBlind}/{room.bigBlind}
+                        {room.anteMode && room.anteMode !== 'none' && room.ante && room.ante > 0
+                          ? ` (${room.anteMode === 'bb_ante' ? 'BBA' : 'A'}${room.ante})`
+                          : ''}
                       </span>
+                      {room.blindEscalationMode && room.blindEscalationMode !== 'off' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#8CC9AA] font-medium">升盲赛</span>
+                        </>
+                      )}
+                      {room.hideBotPersonality && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#E8CF96] font-medium">盲测</span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="font-mono-num">
                         初始 {room.startingChips.toLocaleString()}

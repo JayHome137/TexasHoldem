@@ -843,3 +843,115 @@ test('heads-up BB defends more against small opens, without loosening full-ring 
   assert.equal(getGtoPreflopMix({ ...base, isHeadsUp: false }).call, 0);
   assert.equal(getGtoPreflopMix({ ...base, facingBetBB: 100, canRaise: false }).call, 0);
 });
+
+test('preflop defense tightens against UTG open vs BTN open and widens with ante dead money', () => {
+  const hand: Card[] = [{ rank: 10, suit: 'hearts' }, { rank: 9, suit: 'hearts' }];
+  const vsUtg = getGtoPreflopMix({
+    position: 'SB',
+    openerPosition: 'UTG',
+    facingRaises: 1,
+    facingBetBB: 2.5,
+    effectiveStackBB: 100,
+    isHeadsUp: false,
+    canCheck: false,
+    holeCards: hand,
+  });
+  const vsBtn = getGtoPreflopMix({
+    position: 'SB',
+    openerPosition: 'BTN',
+    facingRaises: 1,
+    facingBetBB: 2.5,
+    effectiveStackBB: 100,
+    isHeadsUp: false,
+    canCheck: false,
+    holeCards: hand,
+  });
+  assert.ok(
+    vsUtg.raise < vsBtn.raise,
+    `Expected tighter SB 3-bet vs UTG (${vsUtg.raise}) than vs BTN (${vsBtn.raise})`
+  );
+
+  // Ante dead money widens marginal BTN open
+  const marginalBtn: Card[] = [{ rank: 13, suit: 'spades' }, { rank: 7, suit: 'clubs' }];
+  const noAnte = getGtoPreflopMix({
+    position: 'BTN',
+    facingRaises: 0,
+    facingBetBB: 1,
+    effectiveStackBB: 100,
+    isHeadsUp: false,
+    canCheck: false,
+    deadMoneyBB: 0,
+    holeCards: marginalBtn,
+  });
+  const withAnte = getGtoPreflopMix({
+    position: 'BTN',
+    facingRaises: 0,
+    facingBetBB: 1,
+    effectiveStackBB: 100,
+    isHeadsUp: false,
+    canCheck: false,
+    deadMoneyBB: 1,
+    holeCards: marginalBtn,
+  });
+  assert.ok(
+    withAnte.raise > noAnte.raise,
+    `Expected ante dead money to widen BTN open (${withAnte.raise} > ${noAnte.raise})`
+  );
+});
+
+test('heads-up river CFR+ respects explicit bot personality (hero_caller calls marginal bluff-catchers more than nit)', () => {
+  const makeRiverSpot = (personality: 'hero_caller' | 'nit') => {
+    const state = createTableState(`CFR_P_${personality}`, 10, 20, 2000);
+    addPlayerToTable(state, { id: 'villain', name: 'Villain', chips: 1800 });
+    addPlayerToTable(state, {
+      id: 'bot',
+      name: 'CustomBot',
+      chips: 1800,
+      isBot: true,
+      botPersonality: personality,
+    });
+    state.phase = 'river';
+    state.dealerSeatIndex = 0;
+    state.smallBlindSeatIndex = 0;
+    state.bigBlindSeatIndex = 1;
+    state.pot = 360;
+    state.currentBet = 140;
+    state.lastFullBet = 140;
+    state.minRaise = 140;
+    state.currentTurnPlayerId = 'bot';
+    state.communityCards = [
+      { suit: 'spades', rank: 14 },
+      { suit: 'spades', rank: 11 },
+      { suit: 'hearts', rank: 8 },
+      { suit: 'diamonds', rank: 4 },
+      { suit: 'clubs', rank: 2 },
+    ];
+    const v = state.players[0];
+    const b = state.players[1];
+    v.inHand = true;
+    v.currentBet = 140;
+    v.totalContributed = 250;
+    v.actedThisRound = true;
+    b.inHand = true;
+    b.currentBet = 0;
+    b.totalContributed = 110;
+    b.actedThisRound = false;
+    // Marginal second pair bluff-catcher (J9o on A-J-8-4-2)
+    b.holeCards = [{ suit: 'hearts', rank: 11 }, { suit: 'diamonds', rank: 9 }];
+    return state;
+  };
+
+  let heroCallerCalls = 0;
+  let nitCalls = 0;
+  const hcState = makeRiverSpot('hero_caller');
+  const nitState = makeRiverSpot('nit');
+  for (let i = 0; i < 20; i++) {
+    const r = (i + 0.5) / 20;
+    if (chooseBotAction(hcState, 'bot', () => r).type === 'call') heroCallerCalls++;
+    if (chooseBotAction(nitState, 'bot', () => r).type === 'call') nitCalls++;
+  }
+  assert.ok(
+    heroCallerCalls > nitCalls,
+    `Expected hero_caller (${heroCallerCalls}/20) to bluff-catch more often than nit (${nitCalls}/20) in heads-up CFR+`
+  );
+});

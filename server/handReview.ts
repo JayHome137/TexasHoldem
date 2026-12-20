@@ -127,6 +127,7 @@ const OPPONENT_EXPLOIT_GUIDE: Record<OpponentExploitArchetype, string> = {
   balanced: '对手目前攻守均衡，减少无依据偏离，优先依赖位置与阻断牌微调。',
   overfolder_nit: '对手本场弃牌偏快，可扩大偷盲、轻度 3-Bet 与干燥面小额持续下注频率。',
   calling_station: '对手本场跟注偏粘，果断压缩纯诈唬，拿成牌放大价值尺度并打更薄的价值。',
+  hero_caller: '对手在河牌极爱抓鸡（尤其抓大注），应果断减少河牌空气诈唬，扩张薄价值下注并直接打厚价值。',
   maniac_bluffer: '对手本场高频施压诈唬，适度放宽抓鸡范围，拿超强牌可多用过牌慢打诱敌。',
   cbet_spammer: '对手翻牌几乎无差别持续下注，可多用听牌/后门牌浮跟并在湿润面过牌加注反制。',
   limp_passive: '对手翻前偏好平跟入池，后位用较宽强牌加注隔离（3.5BB+）并拿翻后主动权。',
@@ -191,9 +192,9 @@ function buildSessionProfileContext(
       (d) => d.street === 'river' && d.actualActionType === 'call'
     );
 
-    if (oppRead.archetype === 'calling_station' && heroBluffedOrBetThin) {
+    if ((oppRead.archetype === 'calling_station' || oppRead.archetype === 'hero_caller') && heroBluffedOrBetThin) {
       exploitativeNotes.push(
-        `画像联动提醒：${primaryOpp.playerName} 在本场属于「粘滞跟注站」（弃牌率 ${primaryOpp.foldToBetPct}%），低胜率纯诈唬成功率极低，下一次遇到同类对手应放弃空气偷池、专注厚价值下注。`
+        `画像联动提醒：${primaryOpp.playerName} 在本场属于「${primaryOpp.archetypeLabel}」（弃牌率 ${primaryOpp.foldToBetPct}%），低胜率纯诈唬极易被抓鸡，下一次应放弃空气偷池、专注薄/厚价值下注。`
       );
     } else if (oppRead.archetype === 'maniac_bluffer' && heroFoldedToBet) {
       exploitativeNotes.push(
@@ -317,7 +318,7 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
     streetEventsMap.set(pt.street, eventsList);
 
     // Evaluate Hero's real decision using pre-action state + GTO math (including check & fold!)
-    if (pt.actorId === heroId && heroHoleCards && pt.actionType !== 'blind') {
+    if (pt.actorId === heroId && heroHoleCards && pt.actionType !== 'blind' && pt.actionType !== 'ante') {
       const heroStackNow = Math.max(0, effStackNow - snapshot.paid);
       const effStackBB = Number((effStackNow / bb).toFixed(1));
       const potBaseForMdf = Math.max(1, potBefore - toCallBefore);
@@ -338,11 +339,17 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
         const facingBetBB = Number((streetCurrentBet / bb).toFixed(1));
         const share = !context.canRaise && context.activeOpponents === 1 && toCallBefore > 0
           ? preflopShowdown(heroHoleCards, lines.opponentLines[0], facingBetBB) : undefined;
+        const anteChips = past
+          .filter((a) => a.actionType === 'ante')
+          .reduce((sum, a) => sum + Math.max(0, a.amountAdded), 0);
         const mix = getGtoPreflopMix({
           ...context,
           potOddsPct: Number((potOdds * 100).toFixed(1)),
           holeCards: heroHoleCards,
           position: heroPosition,
+          openerPosition: lines.heroLine?.opener,
+          tableSize: record.players.length,
+          deadMoneyBB: anteChips / bb,
           facingRaises,
           facingBetBB,
           effectiveStackBB: effStackBB,

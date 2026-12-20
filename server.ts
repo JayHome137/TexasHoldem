@@ -44,6 +44,7 @@ import {
   createTableState,
   DEFAULT_BIG_BLIND,
   DEFAULT_SMALL_BLIND,
+  getAvailableActions,
   MAX_HAND_HISTORY,
   STARTING_CHIPS,
   rebuyPlayerChips,
@@ -53,6 +54,7 @@ import {
   resolveNextHandStarter,
   revealAllBotCardsInShowdown,
   revealPlayerCards,
+  sanitizeBlindScheduleConfig,
   sanitizeHandReplayRecord,
   sanitizeTableForPlayer,
   setTablePaused,
@@ -94,8 +96,21 @@ import {
   type PlayerBehaviorStats,
   type SessionPatternTag,
 } from "./src/shared/playerInsights";
+import {
+  BOT_PERSONALITY_PROFILES,
+  MIXED_TABLE_LINEUP,
+  NAMED_BOT_PERSONALITIES,
+  getBotPersonalityProfile,
+  isBotPersonalityName,
+  isBotStrategyMode,
+} from "./src/shared/botPersonalities";
 import type {
+  AnteMode,
+  BlindScheduleConfig,
   BotChatStatus,
+  BotFillMode,
+  BotPersonalityName,
+  BotStrategyMode,
   ChatMessage,
   ClientWsMessage,
   HandCategory,
@@ -136,6 +151,10 @@ const BOT_NAMES = [
   "沈舟",
   "顾言",
   "许嘉",
+  "江野",
+  "韩叙",
+  "季风",
+  "秦岳",
 ];
 
 interface DepartedHandContributor {
@@ -292,6 +311,18 @@ function cryptoRng(): number {
   return crypto.randomInt(0, 0x100000000) / 0x100000000;
 }
 
+function cryptoIntRng(maxExclusive: number): number {
+  return maxExclusive <= 1 ? 0 : crypto.randomInt(0, maxExclusive);
+}
+
+function canBotsAutoRebuy(state: TableState): boolean {
+  if (!state.allowRebuy) return false;
+  if (state.blindEscalation && !state.blindEscalation.config.autoRebuyBots) {
+    return false;
+  }
+  return true;
+}
+
 function generateRoomId(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
@@ -302,6 +333,7 @@ function generateRoomId(): string {
 }
 
 function autoRebuyBustedBots(state: TableState): boolean {
+  if (!canBotsAutoRebuy(state)) return false;
   let rebought = false;
   for (const p of state.players) {
     if (p.isBot && p.chips < state.bigBlind) {
@@ -363,10 +395,15 @@ function createCustomRoom(params: {
   tableName?: string;
   smallBlind?: number;
   bigBlind?: number;
+  ante?: number;
+  anteMode?: AnteMode;
+  blindSchedule?: Partial<BlindScheduleConfig> | null;
   startingChips?: number;
   turnTimeoutSec?: number;
   allowRebuy?: boolean;
   botAutoReveal?: boolean;
+  hideBotPersonality?: boolean;
+  defaultBotStrategyMode?: BotStrategyMode;
   creatorId?: string | null;
   creatorSecret?: string | null;
 }): { ok: true; ctx: RoomContext } | { ok: false; error: string } {
@@ -404,8 +441,10 @@ function createCustomRoom(params: {
   );
   const rawBb = Math.floor(Number(params.bigBlind) || sb * 2);
   const bb = Math.max(sb + 1, Math.min(10000, rawBb));
+  const previewSchedule = sanitizeBlindScheduleConfig(params.blindSchedule, sb, bb);
+  const effectiveInitBb = previewSchedule?.levels[0]?.bigBlind ?? bb;
   const startingChips = Math.max(
-    bb * 10,
+    effectiveInitBb * 10,
     Math.min(
       200_000,
       Math.floor(Number(params.startingChips) || STARTING_CHIPS),
@@ -436,6 +475,16 @@ function createCustomRoom(params: {
         : undefined,
       params.allowRebuy !== false,
       Boolean(params.botAutoReveal),
+      {
+        ante: typeof params.ante === "number" ? params.ante : undefined,
+        anteMode: params.anteMode,
+        blindSchedule: params.blindSchedule,
+        hideBotPersonality: Boolean(params.hideBotPersonality),
+        defaultBotStrategyMode: isBotStrategyMode(params.defaultBotStrategyMode)
+          ? params.defaultBotStrategyMode
+          : undefined,
+        now,
+      },
     ),
     chatHistory: [],
     seatSecrets: new Map(),
@@ -571,19 +620,62 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     phase: ctx.state.phase,
     smallBlind: ctx.state.smallBlind,
     bigBlind: ctx.state.bigBlind,
+    ante: ctx.state.ante ?? 0,
+    anteMode: ctx.state.anteMode ?? "none",
+    blindEscalationMode: ctx.state.blindEscalation?.config.mode ?? "off",
     startingChips: ctx.state.startingChips,
     turnTimeoutSec: ctx.state.turnTimeoutSec,
     allowRebuy: ctx.state.allowRebuy,
     botAutoReveal: Boolean(ctx.state.botAutoReveal),
+    hideBotPersonality: Boolean(ctx.state.hideBotPersonality),
     createdAt: ctx.createdAt,
   };
 }
 
-function addSingleBotToRoom(ctx: RoomContext): { ok: boolean; error?: string } {
+function pickRandomBotPersonality(): BotPersonalityName {
+  return BOT_PERSONALITY_PROFILES[
+    crypto.randomInt(0, BOT_PERSONALITY_PROFILES.length)
+  ].name;
+}
+
+function addSingleBotToRoom(
+  ctx: RoomContext,
+  options?: {
+    personality?: BotPersonalityName | "random";
+    strategyMode?: BotStrategyMode;
+    customName?: string;
+  },
+): { ok: boolean; error?: string } {
   const usedNames = new Set(ctx.state.players.map((p) => p.name));
+  const usedPersonalities = new Set(
+    ctx.state.players
+      .filter((p) => p.isBot && p.botPersonality)
+      .map((p) => p.botPersonality!),
+  );
+
+  let resolvedPersonality: BotPersonalityName;
+  if (options?.personality === "random") {
+    resolvedPersonality = pickRandomBotPersonality();
+  } else if (options?.personality && isBotPersonalityName(options.personality)) {
+    resolvedPersonality = options.personality;
+  } else {
+    // Default smart lineup: pick an unused personality from MIXED_TABLE_LINEUP or random
+    resolvedPersonality =
+      MIXED_TABLE_LINEUP.find((p) => !usedPersonalities.has(p)) ??
+      pickRandomBotPersonality();
+  }
+
+  const cleanCustomName = (options?.customName ?? "").trim().slice(0, 18);
+  const matchingPresetName = BOT_NAMES.find(
+    (n) => !usedNames.has(n) && NAMED_BOT_PERSONALITIES[n] === resolvedPersonality,
+  );
   const nextName =
+    (cleanCustomName && !usedNames.has(cleanCustomName) ? cleanCustomName : null) ??
+    matchingPresetName ??
     BOT_NAMES.find((n) => !usedNames.has(n)) ??
-    `陪练 Bot ${ctx.state.players.length + 1}`;
+    (ctx.state.hideBotPersonality
+      ? `陪练 #${ctx.state.players.length + 1}`
+      : `陪练 ${getBotPersonalityProfile(resolvedPersonality).shortLabel} #${ctx.state.players.length + 1}`);
   const botId = `bot_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
   const botAvatarPool = ["spade", "owl", "fox", "lion", "crown", "phoenix"];
   const fallbackAvatar =
@@ -628,6 +720,9 @@ function addSingleBotToRoom(ctx: RoomContext): { ok: boolean; error?: string } {
       achievementDates: botDates,
     });
   }
+  const resolvedStrategyMode = isBotStrategyMode(options?.strategyMode)
+    ? options.strategyMode
+    : (ctx.state.defaultBotStrategyMode ?? "balanced");
   return addPlayerToTable(ctx.state, {
     id: botId,
     name: nextName,
@@ -637,6 +732,8 @@ function addSingleBotToRoom(ctx: RoomContext): { ok: boolean; error?: string } {
     winStreak: botWinStreak,
     level: botLevel,
     isBot: true,
+    botPersonality: resolvedPersonality,
+    botStrategyMode: resolvedStrategyMode,
   });
 }
 
@@ -888,7 +985,8 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
       const winInfo = winnerMap.get(p.id);
       const won = Boolean(winInfo);
       const potWon = winInfo?.amount ?? 0;
-      const netChips = won ? winInfo!.netChange : -p.totalContributed;
+      const totalInvested = p.totalContributed + (p.anteContributed ?? 0);
+      const netChips = won ? winInfo!.netChange : -totalInvested;
 
       let handName: string | undefined;
       let handScore: number | undefined;
@@ -910,7 +1008,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
       const isBigBlind = p.seatIndex === state.bigBlindSeatIndex;
       const startingHandChips = Math.max(
         0,
-        p.chips + p.totalContributed - potWon,
+        p.chips + p.totalContributed + (p.anteContributed ?? 0) - potWon,
       );
 
       if (p.isBot) {
@@ -1149,10 +1247,11 @@ function broadcastRoomState(ctx: RoomContext): void {
     const hasFundedHuman = state.players.some(
       (p) => !p.isBot && p.connected && p.chips > 0,
     );
+    const botsCanRebuy = canBotsAutoRebuy(state);
     const canScheduleAutoNext =
       state.autoNextHandEnabled &&
       hasFundedHuman &&
-      state.players.filter((p) => p.chips > 0 || p.isBot).length >= 2;
+      state.players.filter((p) => p.chips > 0 || (botsCanRebuy && p.isBot)).length >= 2;
     if (!canScheduleAutoNext) {
       state.nextHandAt = null;
     } else if (!state.nextHandAt) {
@@ -1276,8 +1375,9 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
   );
   if (!hasHuman) return;
 
+  const botsCanRebuy = canBotsAutoRebuy(state);
   const potentialNextHandPlayers = state.players.filter(
-    (p) => p.chips > 0 || p.isBot,
+    (p) => p.chips > 0 || (botsCanRebuy && p.isBot),
   ).length;
   if (potentialNextHandPlayers < 2) {
     return;
@@ -1301,6 +1401,7 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
     ctx.departedContributors = [];
     const started = startNewHand(state, cryptoRng, Date.now(), {
       stepAllIn: true,
+      intRng: cryptoIntRng,
     });
     if (started.ok) {
       broadcastRoomState(ctx);
@@ -1377,12 +1478,13 @@ function recordMidHandDeparture(ctx: RoomContext, playerId: string): void {
   const { state } = ctx;
   if (state.phase === "waiting" || state.phase === "showdown") return;
   const p = state.players.find((pl) => pl.id === playerId);
-  if (!p || p.isBot || !p.inHand || p.totalContributed <= 0) return;
+  const invested = p ? p.totalContributed + (p.anteContributed ?? 0) : 0;
+  if (!p || p.isBot || !p.inHand || invested <= 0) return;
   ctx.departedContributors.push({
     playerId: p.id,
     playerName: p.name,
     uid: ctx.playerUids.get(p.id) ?? null,
-    totalContributed: p.totalContributed,
+    totalContributed: invested,
     handNumber: state.handNumber,
   });
 }
@@ -1888,22 +1990,41 @@ async function startServer() {
       roomId,
       smallBlind,
       bigBlind,
+      ante,
+      anteMode,
+      blindSchedule,
       startingChips,
       turnTimeoutSec,
       allowRebuy,
       botAutoReveal,
+      hideBotPersonality,
+      defaultBotStrategyMode,
     } = req.body ?? {};
     const created = createCustomRoom({
       tableName,
       roomId,
       smallBlind,
       bigBlind,
+      ante: typeof ante === "number" ? ante : undefined,
+      anteMode:
+        anteMode === "none" || anteMode === "bb_ante" || anteMode === "classic_ante"
+          ? anteMode
+          : undefined,
+      blindSchedule:
+        blindSchedule && typeof blindSchedule === "object"
+          ? (blindSchedule as Partial<BlindScheduleConfig>)
+          : undefined,
       startingChips,
       turnTimeoutSec:
         typeof turnTimeoutSec === "number" ? turnTimeoutSec : undefined,
       allowRebuy: typeof allowRebuy === "boolean" ? allowRebuy : undefined,
       botAutoReveal:
         typeof botAutoReveal === "boolean" ? botAutoReveal : undefined,
+      hideBotPersonality:
+        typeof hideBotPersonality === "boolean" ? hideBotPersonality : undefined,
+      defaultBotStrategyMode: isBotStrategyMode(defaultBotStrategyMode)
+        ? defaultBotStrategyMode
+        : undefined,
       creatorId,
       creatorSecret,
     });
@@ -2170,6 +2291,17 @@ async function startServer() {
               typeof msg.smallBlind === "number" ? msg.smallBlind : undefined,
             bigBlind:
               typeof msg.bigBlind === "number" ? msg.bigBlind : undefined,
+            ante: typeof msg.ante === "number" ? msg.ante : undefined,
+            anteMode:
+              msg.anteMode === "none" ||
+              msg.anteMode === "bb_ante" ||
+              msg.anteMode === "classic_ante"
+                ? msg.anteMode
+                : undefined,
+            blindSchedule:
+              msg.blindSchedule && typeof msg.blindSchedule === "object"
+                ? msg.blindSchedule
+                : undefined,
             startingChips:
               typeof msg.startingChips === "number"
                 ? msg.startingChips
@@ -2184,6 +2316,13 @@ async function startServer() {
               typeof msg.botAutoReveal === "boolean"
                 ? msg.botAutoReveal
                 : undefined,
+            hideBotPersonality:
+              typeof msg.hideBotPersonality === "boolean"
+                ? msg.hideBotPersonality
+                : undefined,
+            defaultBotStrategyMode: isBotStrategyMode(msg.defaultBotStrategyMode)
+              ? msg.defaultBotStrategyMode
+              : undefined,
             creatorId: session.playerId,
           });
           if (!created.ok) {
@@ -2636,6 +2775,7 @@ async function startServer() {
           ctx.departedContributors = [];
           const started = startNewHand(ctx.state, cryptoRng, Date.now(), {
             stepAllIn: true,
+            intRng: cryptoIntRng,
           });
           if (!started.ok) {
             sendJson(ws, {
@@ -2674,15 +2814,36 @@ async function startServer() {
             sendJson(ws, { type: "error", message: "未知操作类型" });
             return;
           }
-          const isTurnActor =
-            ctx.state.phase !== "waiting" &&
-            ctx.state.phase !== "showdown" &&
-            ctx.state.currentTurnPlayerId === session.playerId;
-          if (isTurnActor) {
+          const availBefore = getAvailableActions(ctx.state, session.playerId);
+          let validatedAction = msg.action;
+          let canObserve = false;
+          if (availBefore) {
+            if (msg.action.type === "fold" && availBefore.canFold) {
+              canObserve = true;
+            } else if (msg.action.type === "check" && availBefore.canCheck) {
+              canObserve = true;
+            } else if (msg.action.type === "call") {
+              canObserve = true;
+            } else if (
+              msg.action.type === "raise" &&
+              availBefore.canRaise &&
+              (msg.action.amount === undefined ||
+                (typeof msg.action.amount === "number" && Number.isFinite(msg.action.amount)))
+            ) {
+              const targetBet = Math.floor(msg.action.amount ?? availBefore.minRaiseTo);
+              const clampedTarget = Math.max(
+                availBefore.minRaiseTo,
+                Math.min(availBefore.maxRaiseTo, targetBet),
+              );
+              validatedAction = { type: "raise", amount: clampedTarget };
+              canObserve = true;
+            }
+          }
+          if (canObserve) {
             ctx.opponentProfiler.observeAction(
               ctx.state,
               session.playerId,
-              msg.action,
+              validatedAction,
             );
           }
           const res = applyPlayerAction(
@@ -2768,8 +2929,9 @@ async function startServer() {
             const hasFundedHuman = ctx.state.players.some(
               (p) => !p.isBot && p.connected && p.chips > 0,
             );
+            const botsCanRebuy = canBotsAutoRebuy(ctx.state);
             const potentialCount = ctx.state.players.filter(
-              (p) => p.chips > 0 || p.isBot,
+              (p) => p.chips > 0 || (botsCanRebuy && p.isBot),
             ).length;
             if (ctx.state.isPaused) {
               ctx.state.nextHandAt = null;
@@ -2831,7 +2993,20 @@ async function startServer() {
             sendJson(ws, { type: "error", message: "仅房主可添加陪练" });
             return;
           }
-          const added = addSingleBotToRoom(ctx);
+          const requestedPersonality =
+            msg.personality === "random" || isBotPersonalityName(msg.personality)
+              ? msg.personality
+              : undefined;
+          const requestedMode = isBotStrategyMode(msg.strategyMode)
+            ? msg.strategyMode
+            : undefined;
+          const customName =
+            typeof msg.customName === "string" ? msg.customName : undefined;
+          const added = addSingleBotToRoom(ctx, {
+            personality: requestedPersonality,
+            strategyMode: requestedMode,
+            customName,
+          });
           if (!added.ok) {
             sendJson(ws, {
               type: "error",
@@ -2863,13 +3038,105 @@ async function startServer() {
             2,
             Math.min(9, Math.floor(Number(msg.targetCount) || 6)),
           );
+          const fillMode: BotFillMode =
+            msg.mode === "random" || msg.mode === "specific"
+              ? msg.mode
+              : "mixed";
+          const specificPersonality = isBotPersonalityName(msg.personality)
+            ? msg.personality
+            : undefined;
+          const requestedMode = isBotStrategyMode(msg.strategyMode)
+            ? msg.strategyMode
+            : undefined;
           let addedAny = false;
           while (ctx.state.players.length < targetCount) {
-            const added = addSingleBotToRoom(ctx);
+            const added = addSingleBotToRoom(ctx, {
+              personality:
+                fillMode === "random"
+                  ? "random"
+                  : fillMode === "specific" && specificPersonality
+                    ? specificPersonality
+                    : undefined,
+              strategyMode: requestedMode,
+            });
             if (!added.ok) break;
             addedAny = true;
           }
           if (addedAny) {
+            broadcastRoomState(ctx);
+            broadcastRoomsList();
+          }
+          return;
+        }
+
+        if (msg.type === "update_bot_settings") {
+          if (!isRoomHost) {
+            sendJson(ws, { type: "error", message: "仅房主可修改陪练风格配置" });
+            return;
+          }
+          // Validate target botId up front before mutating any room state
+          const targetBotId =
+            typeof msg.botId === "string" && msg.botId.trim()
+              ? msg.botId.trim()
+              : null;
+          const targetBot = targetBotId
+            ? ctx.state.players.find((p) => p.id === targetBotId && p.isBot)
+            : null;
+          if (targetBotId && !targetBot) {
+            sendJson(ws, { type: "error", message: "未找到指定的 AI 陪练" });
+            return;
+          }
+          let changed = false;
+          if (typeof msg.hideBotPersonality === "boolean") {
+            ctx.state.hideBotPersonality = msg.hideBotPersonality;
+            changed = true;
+            ctx.state.actionLog.unshift(
+              msg.hideBotPersonality
+                ? "房主已隐藏 AI 陪练风格标签（盲测模式）"
+                : "房主已公开 AI 陪练风格标签",
+            );
+          }
+          if (
+            msg.defaultBotStrategyMode === "gto" ||
+            msg.defaultBotStrategyMode === "balanced" ||
+            msg.defaultBotStrategyMode === "exploit"
+          ) {
+            ctx.state.defaultBotStrategyMode = msg.defaultBotStrategyMode;
+            for (const p of ctx.state.players) {
+              if (p.isBot && !targetBotId) {
+                p.botStrategyMode = msg.defaultBotStrategyMode;
+              }
+            }
+            changed = true;
+            const modeLabel =
+              msg.defaultBotStrategyMode === "gto"
+                ? "纯 GTO 特训"
+                : msg.defaultBotStrategyMode === "exploit"
+                  ? "深度剥削"
+                  : "均衡剥削";
+            ctx.state.actionLog.unshift(`房主将 AI 陪练全局博弈模式切换为「${modeLabel}」`);
+          }
+          if (targetBot) {
+            if (isBotPersonalityName(msg.personality)) {
+              const profile = getBotPersonalityProfile(msg.personality);
+              targetBot.botPersonality = profile.name;
+              targetBot.botPersonalityLabel = profile.label;
+              changed = true;
+              ctx.state.actionLog.unshift(
+                ctx.state.hideBotPersonality
+                  ? `房主已调整陪练「${targetBot.name}」的打法风格`
+                  : `房主将陪练「${targetBot.name}」的打法风格调整为 ${profile.label}`,
+              );
+            }
+            if (isBotStrategyMode(msg.strategyMode)) {
+              targetBot.botStrategyMode = msg.strategyMode;
+              changed = true;
+            }
+          }
+          if (changed) {
+            if (ctx.state.actionLog.length > 24) {
+              ctx.state.actionLog.length = 24;
+            }
             broadcastRoomState(ctx);
             broadcastRoomsList();
           }
@@ -2928,6 +3195,9 @@ async function startServer() {
           const res = updateTableBlindSettings(ctx.state, {
             smallBlind: msg.smallBlind,
             bigBlind: msg.bigBlind,
+            ante: msg.ante,
+            anteMode: msg.anteMode,
+            blindSchedule: msg.blindSchedule,
             manualBlindTarget: msg.manualBlindTarget,
           });
           if (!res.ok) {

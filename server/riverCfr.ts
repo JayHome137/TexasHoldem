@@ -183,11 +183,12 @@ function createSolver(B: number) {
           ['fold', 0, leaf(heroActs ? pot + bet - toCall : -bet)],
           ['call', raised - bet, showdown(raised, heroActs ? 1 : 0)],
         ];
-        // On the flop a raise does not buy a guaranteed cheap showdown.
-        // Keep the previous full increment as the minimum re-raise.
-        if (board.length === 3 && raised < stackBehind) {
-          const third = Math.min(stackBehind, raised +
-            Math.max(raised - bet, Math.round((pot + 2 * raised - toCall) * 0.75)));
+        // Allow a 3-bet/shove re-raise when stack remains so flop, turn, and river
+        // subgames all model re-raising pressure and bluff-3bet / value-jam dynamics.
+        if (raised < stackBehind) {
+          const third = board.length === 3
+            ? Math.min(stackBehind, raised + Math.max(raised - bet, Math.round((pot + 2 * raised - toCall) * 0.75)))
+            : stackBehind;
           replies.push(['raise', third - bet, decision(player, [
             ['fold', 0, leaf(heroActs ? -raised : pot + raised - toCall)],
             ['call', third - raised, showdown(third, player)],

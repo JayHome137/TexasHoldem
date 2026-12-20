@@ -65,11 +65,14 @@ const isSame = (a: PlayerAction, b: PlayerAction) => a.type === b.type && a.amou
 export async function chooseBotActionWithAiEnhancement(params: AdvisorRequest): Promise<BotAdvisorDecision> {
   const started = performance.now();
   const deadline = Math.min(started + 4350, params.deadline ?? Infinity);
-  const mode = params.mode ?? playMode();
   const { botId, profiler, signal } = params;
+  const rawBot = params.state.players.find(p => p.id === botId);
+  const mode = params.mode ?? rawBot?.botStrategyMode ?? playMode();
   const roll = (params.rng ?? Math.random)();
   const task = localTask(params.state, botId, roll, mode === 'gto' ? undefined : profiler);
   task.training = mode === 'gto';
+  const taskBot = task.state.players.find(p => p.id === botId);
+  if (taskBot) taskBot.botStrategyMode = mode;
   const { state } = task;
   const solve = (tilt?: RangeTilt): Promise<LocalResult | undefined> => {
     const job = { ...task, tilt };

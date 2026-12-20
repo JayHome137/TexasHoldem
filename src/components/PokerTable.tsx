@@ -36,7 +36,12 @@ import {
   resolveSeatPositions,
 } from '../shared/tableOverview';
 import type {
+  AnteMode,
+  BlindScheduleConfig,
   BotChatStatus,
+  BotFillMode,
+  BotPersonalityName,
+  BotStrategyMode,
   ChatMessage,
   ClientPlayerView,
   ClientTableView,
@@ -48,6 +53,7 @@ import type {
 import type { AvatarImpactEvent, ImpactBubbleKind } from '../utils/avatarImpactFx';
 import { ActionDock } from './ActionDock';
 import { BlindSettingsModal, type BotChatConfigRequest } from './BlindSettingsModal';
+import { BotRosterModal } from './BotRosterModal';
 import { ChipStackVisual2D } from './ChipStack2D';
 import { type SessionReviewFetchResult, HandReviewModal } from './HandReviewModal';
 import { PlayerProfileModal } from './PlayerProfileModal';
@@ -88,14 +94,33 @@ interface PokerTableProps {
   onToggleAutoNext: (enabled: boolean) => void;
   onTogglePause: (paused: boolean) => void;
   onNudgePlayer: (targetPlayerId: string) => void;
-  onAddBot: () => void;
-  onFillBots?: (targetCount?: number) => void;
+  onAddBot: (options?: {
+    personality?: BotPersonalityName | 'random';
+    strategyMode?: BotStrategyMode;
+    customName?: string;
+  }) => void;
+  onFillBots?: (options?: {
+    targetCount?: number;
+    mode?: BotFillMode;
+    personality?: BotPersonalityName;
+    strategyMode?: BotStrategyMode;
+  }) => void;
   onRemoveBot: (botId: string) => void;
+  onUpdateBotSettings?: (params: {
+    hideBotPersonality?: boolean;
+    defaultBotStrategyMode?: BotStrategyMode;
+    botId?: string;
+    personality?: BotPersonalityName;
+    strategyMode?: BotStrategyMode;
+  }) => void;
   onRebuy: () => void;
   onUpdateBlindSettings: (params: {
-    smallBlind: number;
-    bigBlind: number;
-    manualBlindTarget: ManualBlindTarget | null;
+    smallBlind?: number;
+    bigBlind?: number;
+    ante?: number;
+    anteMode?: AnteMode;
+    blindSchedule?: Partial<BlindScheduleConfig> | null;
+    manualBlindTarget?: ManualBlindTarget | null;
   }) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
   onAction: (action: PlayerAction) => void;
@@ -152,6 +177,7 @@ export function PokerTable({
   onAddBot,
   onFillBots,
   onRemoveBot,
+  onUpdateBotSettings,
   onRebuy,
   onUpdateBlindSettings,
   onToggleBotAutoReveal,
@@ -165,6 +191,7 @@ export function PokerTable({
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [blindModalOpen, setBlindModalOpen] = useState(false);
+  const [botRosterModalOpen, setBotRosterModalOpen] = useState(false);
   const [fillingBots, setFillingBots] = useState(false);
   const fillBotsTimerRef = useRef<number | null>(null);
   const [handReviewOpen, setHandReviewOpen] = useState(false);
@@ -210,11 +237,24 @@ export function PokerTable({
     };
   }, []);
 
-  // Reset per-room bookmarked hands when switching rooms
+  // Reset all room-scoped modal, chat, and FX state when switching rooms
   useEffect(() => {
     setBookmarkedHands([]);
     setLeavePromptOpen(false);
     setHandReviewOpen(false);
+    setBlindModalOpen(false);
+    setBotRosterModalOpen(false);
+    setInspectedPlayerId(null);
+    setAnalyticsOpen(false);
+    setChatOpen(false);
+    setLastSeenCount(0);
+    setFillingBots(false);
+    setCopied(false);
+    setImpactFxMap({});
+    setNudgeFxMap({});
+    setNewlyJoinedIds({});
+    prevPlayersRef.current.clear();
+    initializedPlayersRef.current = false;
   }, [table.roomId]);
 
   useEffect(() => {
@@ -229,14 +269,14 @@ export function PokerTable({
     return () => window.removeEventListener('keydown', onKey);
   }, [leavePromptOpen]);
 
-  // Tick timer for turn countdown AND next-hand countdown (frozen while table is paused)
+  // Tick timer for turn countdown, next-hand countdown, AND blind escalation timer (frozen while paused)
   useEffect(() => {
     if (table.isPaused) return;
-    if (!table.turnDeadline && !table.nextHandAt) return;
+    if (!table.turnDeadline && !table.nextHandAt && !table.blindEscalation?.nextLevelAt) return;
     setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(id);
-  }, [table.isPaused, table.turnDeadline, table.nextHandAt]);
+  }, [table.isPaused, table.turnDeadline, table.nextHandAt, table.blindEscalation?.nextLevelAt]);
 
   // Detect player join entrances & action transitions for Canvas dynamic impact bubbles
   useEffect(() => {
@@ -504,9 +544,12 @@ export function PokerTable({
 
   const isHost = !table.hostId || table.hostId === myPlayerId;
 
+  const botsCanAutoRebuy =
+    table.allowRebuy !== false &&
+    (!table.blindEscalation || table.blindEscalation.config.autoRebuyBots);
   const hasEnoughPlayersToStart =
     (table.phase === 'waiting' || table.phase === 'showdown') &&
-    table.players.filter((p) => p.chips > 0 || p.isBot).length >= 2;
+    table.players.filter((p) => p.chips > 0 || (botsCanAutoRebuy && p.isBot)).length >= 2;
 
   const nextHandStarter = useMemo(
     () => resolveNextHandStarter(table, table.previewNextBlinds.dealerSeatIndex),
@@ -546,6 +589,7 @@ export function PokerTable({
           modalBlocked:
             externalModalOpen ||
             blindModalOpen ||
+            botRosterModalOpen ||
             handReviewOpen ||
             leavePromptOpen ||
             inspectedPlayerId !== null,
@@ -574,6 +618,7 @@ export function PokerTable({
   }, [
     externalModalOpen,
     blindModalOpen,
+    botRosterModalOpen,
     handReviewOpen,
     leavePromptOpen,
     inspectedPlayerId,
@@ -610,7 +655,11 @@ export function PokerTable({
     selfPlayer!.chips < table.startingChips &&
     isSelfIdleForRebuy;
 
-  const canRemoveBots = isHost && (table.phase === 'waiting' || table.phase === 'showdown');
+  const canRemoveBots =
+    isHost &&
+    !table.isPaused &&
+    !isReconnecting &&
+    (table.phase === 'waiting' || table.phase === 'showdown');
   const completedHeroHands = useMemo(
     () =>
       table.analytics.handHistory.filter((h) => h.players.some((p) => p.id === myPlayerId)).length,
@@ -747,14 +796,14 @@ export function PokerTable({
   return (
     <div className="pointer-events-none relative z-10 flex min-h-dvh flex-col justify-between text-[#F3F1EC]">
       {/* Slim Perimeter Top Bar (clean unboxed luxury nav, zero duplicate chat/emoji buttons) */}
-      <header className="pointer-events-auto flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0A0C0E]/82 backdrop-blur-md px-3 py-2 sm:gap-4 sm:px-6">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+      <header className="pointer-events-auto flex items-center justify-between gap-1.5 border-b border-white/[0.06] bg-[#0A0C0E]/82 backdrop-blur-md px-2.5 py-2 sm:gap-4 sm:px-6">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
           <button
             type="button"
             data-testid="leave-table-btn"
             onClick={handleRequestLeave}
             aria-label="退出房间"
-            className="touch-manipulation flex h-8 items-center gap-1.5 px-1.5 text-xs text-[#9BA6A1] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="touch-manipulation flex h-8 items-center gap-1.5 px-1 sm:px-1.5 text-xs text-[#9BA6A1] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">离桌</span>
@@ -763,7 +812,7 @@ export function PokerTable({
           <span aria-hidden="true" className="h-3.5 w-px bg-white/[0.09] hidden sm:inline-block" />
 
           <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs min-w-0">
-            <span className="font-mono-num font-semibold tracking-wider text-[#E5C989] whitespace-nowrap truncate max-w-[74px] sm:max-w-none">
+            <span className="font-mono-num font-semibold tracking-wider text-[#E5C989] whitespace-nowrap shrink-0">
               {table.roomId}
             </span>
             <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
@@ -777,12 +826,54 @@ export function PokerTable({
               <span className="hidden sm:inline text-[#7D8883]">盲注</span>
               <span>
                 {table.smallBlind}/{table.bigBlind}
+                {table.anteMode && table.anteMode !== 'none' && table.ante && table.ante > 0 && (
+                  <span className="hidden sm:inline">
+                    {` (${table.anteMode === 'bb_ante' ? 'BBA' : 'A'}${table.ante})`}
+                  </span>
+                )}
               </span>
               {table.pendingBlinds && (
-                <span className="text-[10px] text-[#8CC9AA]">
+                <span className="hidden sm:inline text-[10px] text-[#8CC9AA]">
                   → {table.pendingBlinds.smallBlind}/{table.pendingBlinds.bigBlind}
                 </span>
               )}
+              {table.blindEscalation && table.blindEscalation.config.mode !== 'off' && (() => {
+                const esc = table.blindEscalation;
+                const levelNum = esc.currentLevelIndex + 1;
+                const isMax = esc.currentLevelIndex >= esc.config.levels.length - 1;
+                let suffix = isMax ? 'MAX' : '';
+                if (!isMax && esc.config.mode === 'hands') {
+                  const left = Math.max(0, esc.config.intervalHands - esc.handsAtCurrentLevel);
+                  suffix = left === 0 ? '下局升盲' : `剩${left}手`;
+                } else if (!isMax && esc.config.mode === 'time') {
+                  const maxMs = esc.config.intervalSec * 1000;
+                  const refNow = Math.max(now, esc.levelStartedAt ?? 0);
+                  const rawRemMs = table.isPaused
+                    ? (esc.pausedRemainingMs ??
+                        (esc.nextLevelAt ? Math.max(0, esc.nextLevelAt - refNow) : maxMs))
+                    : esc.nextLevelAt
+                      ? Math.max(0, esc.nextLevelAt - refNow)
+                      : maxMs;
+                  const remMs = Math.max(0, Math.min(maxMs, rawRemMs));
+                  if (esc.nextLevelAt !== null && remMs <= 0) {
+                    suffix = '下局升盲';
+                  } else {
+                    const totalSec = Math.ceil(remMs / 1000);
+                    const mm = Math.floor(totalSec / 60);
+                    const ss = String(totalSec % 60).padStart(2, '0');
+                    suffix = `${mm}:${ss}`;
+                  }
+                }
+                return (
+                  <span
+                    data-testid="blind-escalation-badge"
+                    className="hidden sm:inline-flex ml-0.5 rounded border border-[#34D399]/35 bg-[#34D399]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#8CE7C1]"
+                  >
+                    Lv.{levelNum}
+                    {suffix ? ` · ${suffix}` : ''}
+                  </span>
+                );
+              })()}
             </button>
             <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
             <span
@@ -799,7 +890,7 @@ export function PokerTable({
                 <span
                   data-testid="table-no-rebuy-badge"
                   title="本牌桌已禁止玩家补充筹码（淘汰制）"
-                  className="rounded border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#FBBF24] whitespace-nowrap"
+                  className="hidden sm:inline rounded border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#FBBF24] whitespace-nowrap"
                 >
                   禁补码
                 </span>
@@ -952,7 +1043,7 @@ export function PokerTable({
               <section
                 data-testid="hand-overview-panel"
                 aria-label="本局状态"
-                className="pointer-events-auto relative z-30 inline-flex items-center gap-3 sm:gap-4 rounded-full border border-white/[0.08] bg-[#0A0C0E]/82 backdrop-blur-md px-4 py-1 text-xs shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
+                className="pointer-events-auto relative z-30 inline-flex max-w-full flex-wrap items-center justify-center gap-x-2.5 gap-y-1 sm:gap-4 rounded-2xl sm:rounded-full border border-white/[0.08] bg-[#0A0C0E]/82 backdrop-blur-md px-3 sm:px-4 py-1 text-xs shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
               >
                 {overview.isActiveHand && overview.currentStreetBets > 0 ? (
                   <div className="flex items-baseline gap-2 sm:gap-2.5">
@@ -1119,7 +1210,19 @@ export function PokerTable({
                   </div>
                 </div>
                 <div className="text-right font-mono-num text-[11px] text-[#9BC4B2]">
-                  <div>盲注 {table.smallBlind}/{table.bigBlind}</div>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <span>
+                      盲注 {table.smallBlind}/{table.bigBlind}
+                      {table.anteMode && table.anteMode !== 'none' && table.ante && table.ante > 0
+                        ? ` (${table.anteMode === 'bb_ante' ? 'BBA' : 'A'}${table.ante})`
+                        : ''}
+                    </span>
+                    {table.blindEscalation && table.blindEscalation.config.mode !== 'off' && (
+                      <span className="rounded border border-[#34D399]/35 bg-[#34D399]/10 px-1 py-0.5 text-[9.5px] font-semibold text-[#8CE7C1]">
+                        Lv.{table.blindEscalation.currentLevelIndex + 1}
+                      </span>
+                    )}
+                  </div>
                   {(() => {
                     const activeSb =
                       table.phase === 'waiting'
@@ -1272,8 +1375,8 @@ export function PokerTable({
                   type="button"
                   data-testid="add-bot-btn"
                   disabled={isReconnecting}
-                  onClick={onAddBot}
-                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-white/[0.1] bg-[#0B0E10]/88 backdrop-blur-sm px-3.5 text-xs sm:text-sm font-medium text-[#D6DDD9] hover:bg-[#151A1D] hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+                  onClick={() => onAddBot()}
+                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-white/[0.1] bg-[#0B0E10]/88 backdrop-blur-sm px-3.5 text-xs sm:text-sm font-medium text-[#D6DDD9] hover:bg-[#151A1D] hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <UserPlus className="h-3.5 w-3.5 text-[#C8A153]" aria-hidden="true" />
                   <span>添加陪练</span>
@@ -1288,7 +1391,10 @@ export function PokerTable({
                   onClick={() => {
                     if (fillingBots) return;
                     setFillingBots(true);
-                    onFillBots(table.players.length < 6 ? 6 : 8);
+                    onFillBots({
+                      targetCount: table.players.length < 6 ? 6 : 8,
+                      mode: 'mixed',
+                    });
                     if (fillBotsTimerRef.current !== null) {
                       window.clearTimeout(fillBotsTimerRef.current);
                     }
@@ -1306,6 +1412,19 @@ export function PokerTable({
                         ? '补满6人'
                         : '补满8人'}
                   </span>
+                </button>
+              )}
+
+              {isHost && onUpdateBotSettings && (
+                <button
+                  type="button"
+                  data-testid="open-bot-roster-btn"
+                  disabled={isReconnecting}
+                  onClick={() => setBotRosterModalOpen(true)}
+                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-white/[0.12] bg-[#0B0E10]/88 backdrop-blur-sm px-3 text-xs sm:text-sm font-medium text-[#C8D4CE] hover:border-[#D4A853]/55 hover:text-[#F5E4B8] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+                  <span>陪练风格</span>
                 </button>
               )}
 
@@ -1428,6 +1547,7 @@ export function PokerTable({
               inspectedPlayerId !== null ||
               chatOpen ||
               blindModalOpen ||
+              botRosterModalOpen ||
               handReviewOpen ||
               leavePromptOpen ||
               analyticsOpen
@@ -1463,6 +1583,7 @@ export function PokerTable({
         open={blindModalOpen}
         table={table}
         isHost={isHost}
+        isReconnecting={isReconnecting}
         botChatStatus={botChatStatus}
         bgmEnabled={bgmEnabled}
         muted={muted}
@@ -1588,6 +1709,20 @@ export function PokerTable({
         onConfirmLeave={onLeaveRoom}
         onClose={() => setHandReviewOpen(false)}
       />
+
+      {onUpdateBotSettings && (
+        <BotRosterModal
+          open={botRosterModalOpen}
+          table={table}
+          isHost={isHost}
+          isReconnecting={isReconnecting}
+          onAddBot={onAddBot}
+          onFillBots={(opts) => onFillBots?.(opts)}
+          onRemoveBot={onRemoveBot}
+          onUpdateBotSettings={onUpdateBotSettings}
+          onClose={() => setBotRosterModalOpen(false)}
+        />
+      )}
 
       {(() => {
         const inspectedPlayer = inspectedPlayerId

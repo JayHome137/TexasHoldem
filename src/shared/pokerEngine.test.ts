@@ -5,6 +5,7 @@ import {
   advanceAllInRunoutStep,
   applyPlayerAction,
   canPauseSoloBotTable,
+  createDeck,
   createTableState,
   DEFAULT_TURN_TIMEOUT_SEC,
   getAvailableActions,
@@ -816,6 +817,172 @@ test('solo-vs-bots pause eligibility, deadline freeze/resume, and action lock', 
   addPlayerToTable(table, { id: 'h2', name: 'Friend', chips: 2000, isBot: false });
   assert.equal(canPauseSoloBotTable(table, 'h1'), false);
   assert.equal(setTablePaused(table, true, 91_000).ok, false);
+});
+
+test('BB ante and classic ante preserve exact chip conservation across fold win and short-stack showdown', () => {
+  // 1. BB Ante: BB has 40 chips (20 BB + 20 BB-Ante), UTG has 2000. UTG calls 20 -> showdown!
+  // BB's 20 ante is dead money in the main pot and MUST NOT be refunded as uncalled bet if UTG wins.
+  const bbAnteTable = createTableState('ROOM_BB_ANTE', 10, 20, 2000, 30, true, false, {
+    ante: 20,
+    anteMode: 'bb_ante',
+  });
+  addPlayerToTable(bbAnteTable, { id: 'p1', name: 'UTG', chips: 2000 });
+  addPlayerToTable(bbAnteTable, { id: 'p2', name: 'SB', chips: 2000 });
+  addPlayerToTable(bbAnteTable, { id: 'p3', name: 'BB', chips: 40 });
+  assert.equal(startNewHand(bbAnteTable, () => 0.4, 1000).ok, true);
+  assert.equal(bbAnteTable.antePot, 20);
+  assert.equal(bbAnteTable.pot, 50); // SB 10 + BB 20 + BB-Ante 20
+  const bb = bbAnteTable.players.find((p) => p.seatIndex === bbAnteTable.bigBlindSeatIndex)!;
+  assert.equal(bb.chips, 0);
+  assert.equal(bb.allIn, true);
+  assert.equal(bb.anteContributed, 20);
+  assert.equal(bb.totalContributed, 20);
+
+  // Force UTG to have AA and BB to have 72o, SB folds, UTG calls 20 -> UTG wins entire 60 pot!
+  const sb = bbAnteTable.players.find((p) => p.seatIndex === bbAnteTable.smallBlindSeatIndex)!;
+  const utg = bbAnteTable.players.find((p) => p.id !== sb.id && p.id !== bb.id)!;
+  utg.holeCards = [{ suit: 'spades', rank: 14 }, { suit: 'hearts', rank: 14 }];
+  bb.holeCards = [{ suit: 'clubs', rank: 7 }, { suit: 'diamonds', rank: 2 }];
+  // Play out preflop
+  while (bbAnteTable.phase !== 'showdown' && bbAnteTable.currentTurnPlayerId) {
+    const actor = bbAnteTable.currentTurnPlayerId;
+    const action = actor === sb.id ? { type: 'fold' as const } : { type: 'call' as const };
+    assert.equal(applyPlayerAction(bbAnteTable, actor, action, 2000).ok, true);
+  }
+  const totalChips = bbAnteTable.players.reduce((sum, p) => sum + p.chips, 0);
+  assert.equal(totalChips, 4040, 'Total chips must be strictly conserved with BB ante');
+
+  // 2. Classic Ante + fold win conservation
+  const classicTable = createTableState('ROOM_CLASSIC_ANTE', 10, 20, 2000, 30, true, false, {
+    ante: 5,
+    anteMode: 'classic_ante',
+  });
+  addPlayerToTable(classicTable, { id: 'a', name: 'A', chips: 1000 });
+  addPlayerToTable(classicTable, { id: 'b', name: 'B', chips: 1000 });
+  addPlayerToTable(classicTable, { id: 'c', name: 'C', chips: 1000 });
+  assert.equal(startNewHand(classicTable, () => 0.3, 1000).ok, true);
+  assert.equal(classicTable.antePot, 15);
+  assert.equal(classicTable.pot, 45);
+  while (classicTable.phase !== 'showdown' && classicTable.currentTurnPlayerId) {
+    assert.equal(applyPlayerAction(classicTable, classicTable.currentTurnPlayerId, { type: 'fold' }, 1500).ok, true);
+  }
+  assert.equal(
+    classicTable.players.reduce((sum, p) => sum + p.chips, 0),
+    3000,
+    'Total chips must be strictly conserved on classic-ante fold win'
+  );
+});
+
+test('hand-based and time-based blind escalation advances levels cleanly and freezes on pause', () => {
+  // Hand-based escalation every 2 hands
+  const handEsc = createTableState('ROOM_ESC_H', 10, 20, 2000, 30, false, false, {
+    blindSchedule: {
+      mode: 'hands',
+      preset: 'turbo',
+      anteMode: 'bb_ante',
+      intervalHands: 2,
+      autoRebuyBots: false,
+    },
+    now: 1000,
+  });
+  addPlayerToTable(handEsc, { id: 'h1', name: 'Hero', chips: 2000 });
+  addPlayerToTable(handEsc, { id: 'b1', name: 'Bot', chips: 2000, isBot: true, botPersonality: 'maniac' });
+
+  // Hand 1 & 2 stay at Level 1 (10/20)
+  for (let i = 1; i <= 2; i++) {
+    assert.equal(startNewHand(handEsc, () => 0.4, 1000 + i * 1000).ok, true);
+    assert.equal(handEsc.blindEscalation?.currentLevelIndex, 0);
+    assert.equal(handEsc.smallBlind, 10);
+    assert.equal(handEsc.bigBlind, 20);
+    applyPlayerAction(handEsc, handEsc.currentTurnPlayerId!, { type: 'fold' }, 1500 + i * 1000);
+  }
+
+  // Hand 3 escalates to Level 2 (20/40 with BB ante)
+  assert.equal(startNewHand(handEsc, () => 0.4, 5000).ok, true);
+  assert.equal(handEsc.blindEscalation?.currentLevelIndex, 1);
+  assert.equal(handEsc.smallBlind, 20);
+  assert.equal(handEsc.bigBlind, 40);
+  assert.ok((handEsc.ante ?? 0) > 0);
+
+  // Time-based escalation freezes remaining ms while paused
+  const timeEsc = createTableState('ROOM_ESC_T', 10, 20, 2000, 30, false, false, {
+    blindSchedule: {
+      mode: 'time',
+      preset: 'standard',
+      anteMode: 'bb_ante',
+      intervalSec: 60,
+      autoRebuyBots: false,
+    },
+    now: 10_000,
+  });
+  addPlayerToTable(timeEsc, { id: 'h1', name: 'Hero', chips: 2000 });
+  addPlayerToTable(timeEsc, { id: 'b1', name: 'Bot', chips: 2000, isBot: true, botPersonality: 'hero_caller' });
+  assert.equal(startNewHand(timeEsc, () => 0.4, 10_000).ok, true);
+  assert.equal(timeEsc.blindEscalation?.nextLevelAt, 70_000);
+
+  // Pause at t=30_000 -> 40s remaining frozen
+  assert.equal(setTablePaused(timeEsc, true, 30_000).ok, true);
+  assert.equal(timeEsc.blindEscalation?.nextLevelAt, null);
+  assert.equal(timeEsc.blindEscalation?.pausedRemainingMs, 40_000);
+
+  // Resume at t=100_000 -> nextLevelAt becomes 140_000
+  assert.equal(setTablePaused(timeEsc, false, 100_000).ok, true);
+  assert.equal(timeEsc.blindEscalation?.nextLevelAt, 140_000);
+
+  // Verify hideBotPersonality masks style label from client view
+  timeEsc.hideBotPersonality = true;
+  const hiddenView = sanitizeTableForPlayer(timeEsc, 'h1');
+  const hiddenBot = hiddenView.players.find((p) => p.id === 'b1')!;
+  assert.equal(hiddenBot.botPersonality, undefined);
+  assert.equal(hiddenBot.botPersonalityLabel, undefined);
+
+  timeEsc.hideBotPersonality = false;
+  const visibleView = sanitizeTableForPlayer(timeEsc, 'h1');
+  const visibleBot = visibleView.players.find((p) => p.id === 'b1')!;
+  assert.equal(visibleBot.botPersonality, 'hero_caller');
+});
+
+test('createDeck supports unbiased integer RNG without duplicates', () => {
+  const deck = createDeck(Math.random, (max) => (max - 1) % max);
+  assert.equal(deck.length, 52);
+  const uniq = new Set(deck.map((c) => `${c.suit}:${c.rank}`));
+  assert.equal(uniq.size, 52);
+});
+
+test('classic ante short-stack bust-on-ante runs straight to showdown without forcing phantom blind calls', () => {
+  const table = createTableState('ROOM_ANTE_BUST', 10, 20, 2000, 30, true, false, {
+    ante: 5,
+    anteMode: 'classic_ante',
+  });
+  addPlayerToTable(table, { id: 'p1', name: 'BTN', chips: 1000 });
+  addPlayerToTable(table, { id: 'p2', name: 'SB', chips: 5 });
+  addPlayerToTable(table, { id: 'p3', name: 'BB', chips: 5 });
+  assert.equal(startNewHand(table, () => 0.4, 1000).ok, true);
+  // Both SB and BB busted on ante -> only 1 able-to-act player left -> instant runout to showdown!
+  assert.equal(table.phase, 'showdown');
+  assert.equal(table.players.reduce((s, p) => s + p.chips, 0), 1010);
+});
+
+test('time-based blind escalation does not advance before Hand 1 after lobby idle', () => {
+  const table = createTableState('ROOM_IDLE_ESC', 10, 20, 2000, 30, false, false, {
+    blindSchedule: {
+      mode: 'time',
+      preset: 'hyper',
+      anteMode: 'bb_ante',
+      intervalSec: 90,
+      autoRebuyBots: false,
+    },
+    now: 1000,
+  });
+  addPlayerToTable(table, { id: 'h1', name: 'Hero', chips: 2000 });
+  addPlayerToTable(table, { id: 'b1', name: 'Bot', chips: 2000, isBot: true });
+
+  // Idle for 10 minutes before Hand 1 starts -> Hand 1 must still begin at Level 1 (10/20)
+  assert.equal(startNewHand(table, () => 0.4, 601_000).ok, true);
+  assert.equal(table.blindEscalation?.currentLevelIndex, 0);
+  assert.equal(table.smallBlind, 10);
+  assert.equal(table.bigBlind, 20);
+  assert.equal(table.blindEscalation?.nextLevelAt, 691_000);
 });
 
 

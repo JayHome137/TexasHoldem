@@ -189,11 +189,16 @@ const HU_BTN_RFI = parseRangeSpec(
 const VS_RFI_3BET_IP = parseRangeSpec(
   'AA-JJ,TT:0.55,AKs-AJs,ATs:0.45,A5s-A4s:0.75,KQs,KJs:0.55,KTs:0.35,QJs:0.5,JTs:0.4,T9s:0.3,76s:0.35,65s:0.35,AKo-AQo,AJo:0.35,KQo:0.45'
 );
-// Flat sparingly with players behind who can squeeze. BB closes action separately.
+// Flat selectively IP (BTN/CO vs opens); BB closes action separately.
 const VS_RFI_CALL_IP = parseRangeSpec(
-  'TT-88:0.2,77-66:0.1,ATs:0.1,KJs:0.12,QJs:0.2,JTs:0.2,T9s:0.15,98s:0.1'
+  'JJ:0.2,TT-88:0.35,77-66:0.25,55:0.15,AQs:0.2,AJs:0.25,ATs:0.2,KQs:0.2,KJs:0.18,KTs:0.15,QJs:0.25,QTs:0.18,JTs:0.25,T9s:0.2,98s:0.15,87s:0.12,AQo:0.2,KQo:0.15'
 );
 const COLD_4BET = parseRangeSpec('AA-KK,QQ:0.7,AKs:0.85,AKo:0.45,A5s:0.08');
+const SPECULATIVE_DEEP_HANDS = parseRangeSpec(
+  '66-22,A5s-A2s,T9s,98s,87s,76s,65s,54s,J9s,T8s,97s,86s'
+);
+const MID_STACK_3BET_BOOST = parseRangeSpec('JJ,TT,99,AQs,AJs,ATs,KQs,AQo,AJo,KQo');
+const PREMIUM_CORE = new Set(['AA', 'KK', 'QQ', 'JJ', 'AKs', 'AKo']);
 
 // BB Defense vs Open Raise (wide call + polarized 3-bet because BB closes action with pot odds)
 const BB_VS_RFI_3BET = parseRangeSpec(
@@ -252,6 +257,9 @@ interface PreflopSpot {
   canRaise?: boolean;
   handKey: string;
   position: GtoPosition;
+  openerPosition?: GtoPosition;
+  tableSize?: number;
+  deadMoneyBB?: number;
   facingRaises: number; // 0 = unopened (RFI), 1 = facing open, 2 = facing 3-bet, 3+ = facing 4-bet/jam
   facingBetBB: number;
   effectiveStackBB: number;
@@ -287,7 +295,23 @@ export function getGtoPreflopMixForKey(params: PreflopSpot): PreflopActionMix {
 }
 
 function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
-  const { handKey: key, position, facingRaises, facingBetBB, effectiveStackBB, isHeadsUp, canCheck } = params;
+  const {
+    handKey: key,
+    position,
+    openerPosition,
+    tableSize = 6,
+    deadMoneyBB = 0,
+    facingRaises,
+    facingBetBB,
+    effectiveStackBB,
+    isHeadsUp,
+    canCheck,
+  } = params;
+  const anteBoost = Math.min(0.14, Math.max(0, deadMoneyBB) * 0.065);
+  const isSpeculative = SPECULATIVE_DEEP_HANDS.has(key);
+  const isPremium = PREMIUM_CORE.has(key);
+  const isMidShortStack = effectiveStackBB > 15 && effectiveStackBB <= 40;
+  const isDeepStack = effectiveStackBB >= 140;
 
   if (facingRaises === 2 && params.coldFacingThreeBet && params.canRaise !== false) {
     const raise = (facingBetBB >= 30 ? VS_4BET_JAM : COLD_4BET).get(key) ?? 0;
@@ -302,15 +326,20 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
       const late = isHeadsUp || position === 'BTN' || position === 'SB';
       const inPositionRange = RFI_RANGES[position].get(key) ?? 0;
       const fringe = effectiveStackBB <= 9 ? 0.35 : 0.15;
-      const raise = late || SHORT_OPEN_CORE.has(key) ? baseShove
+      let raise = late || SHORT_OPEN_CORE.has(key) ? baseShove
         : baseShove * (fringe + (1 - fringe) * inPositionRange);
+      if (anteBoost > 0 && raise > 0 && raise < 1) {
+        raise = Math.min(1, raise + anteBoost);
+      } else if (anteBoost > 0 && raise === 0 && late && (NASH_PUSH_9BB.get(key) ?? 0) > 0) {
+        raise = Math.min(0.45, anteBoost * 2.2);
+      }
       const call = canCheck ? 1 - raise : 0;
       return { raise, call, fold: Math.max(0, 1 - raise - call) };
     }
     if (facingBetBB >= effectiveStackBB * 0.55) {
       const callFreq = NASH_CALL_SHOVE_12BB.get(key) ?? 0;
-      const loosenForTinyStack = effectiveStackBB <= 6 ? 0.18 : 0;
-      const call = Math.min(1, callFreq > 0 ? callFreq + loosenForTinyStack : loosenForTinyStack * 0.4);
+      const loosenForTinyStack = (effectiveStackBB <= 6 ? 0.18 : 0) + anteBoost * 0.7;
+      const call = Math.min(1, callFreq > 0 ? callFreq + loosenForTinyStack : loosenForTinyStack * 0.35);
       return { raise: 0, call, fold: Math.max(0, 1 - call) };
     }
   }
@@ -318,7 +347,26 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
   // 2. Unopened pot (RFI)
   if (facingRaises === 0) {
     const rfiMap = isHeadsUp && position === 'SB' ? HU_BTN_RFI : RFI_RANGES[position];
-    const raise = rfiMap.get(key) ?? 0;
+    let raise = rfiMap.get(key) ?? 0;
+    // Full-ring (7-9 players): tighten marginal early-position opens
+    if (!isHeadsUp && tableSize >= 7 && (position === 'UTG' || position === 'HJ') && !isPremium) {
+      const fullRingFactor = position === 'UTG' ? (tableSize >= 8 ? 0.72 : 0.84) : 0.9;
+      raise *= fullRingFactor;
+    }
+    // Deep stack boosts speculative suited connectors / small pairs; mid-short trims them OOP
+    if (isDeepStack && isSpeculative && raise > 0) {
+      raise = Math.min(1, raise + 0.12);
+    } else if (isMidShortStack && isSpeculative && (position === 'UTG' || position === 'HJ')) {
+      raise *= 0.72;
+    }
+    // Ante dead money widens steals from CO / BTN / SB
+    if (anteBoost > 0 && (position === 'BTN' || position === 'CO' || position === 'SB')) {
+      if (raise > 0 && raise < 1) {
+        raise = Math.min(1, raise + anteBoost);
+      } else if (raise === 0 && (RFI_RANGES.BTN.get(key) ?? 0) > 0) {
+        raise = Math.min(0.35, anteBoost * 1.8);
+      }
+    }
     if (canCheck) {
       return { raise, call: Math.max(0, 1 - raise), fold: 0 };
     }
@@ -345,13 +393,43 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
     const threeBetMap = isBB ? BB_VS_RFI_3BET : isSB ? SB_VS_RFI_3BET : VS_RFI_3BET_IP;
     const callMap = isBB ? BB_VS_RFI_CALL : isSB ? SB_VS_RFI_CALL : VS_RFI_CALL_IP;
 
-    const posTighten = position === 'UTG' || position === 'HJ' ? 0.78 : position === 'CO' ? 0.9 : 1.0;
-    const premium = key === 'AA' || key === 'KK' || key === 'QQ' || key === 'AKs';
-    const rawRaise = (threeBetMap.get(key) ?? 0) * (isBB || isSB || premium ? 1.0 : posTighten);
+    // Opener-position awareness: defending vs UTG/HJ must be much tighter than vs BTN/SB
+    const openerFactor = isHeadsUp || !openerPosition
+      ? 1.0
+      : openerPosition === 'UTG'
+        ? (tableSize >= 7 ? 0.56 : 0.64)
+        : openerPosition === 'HJ'
+          ? 0.78
+          : openerPosition === 'CO'
+            ? 0.94
+            : 1.08;
+
+    const posTighten = position === 'UTG' || position === 'HJ' ? 0.76 : position === 'CO' ? 0.9 : 1.0;
+    const premium = key === 'AA' || key === 'KK' || key === 'QQ' || key === 'AKs' || key === 'AKo';
+
+    let rawRaise =
+      (threeBetMap.get(key) ?? 0) *
+      (premium ? 1.0 : (isBB || isSB ? 1.0 : posTighten) * openerFactor);
+
+    // Mid-short stack (16-40BB): shift high-card broadways / mid pairs from flatting into 3-betting
+    if (isMidShortStack && MID_STACK_3BET_BOOST.has(key)) {
+      rawRaise = Math.min(1, rawRaise + 0.16 * openerFactor);
+    }
+
     const extra = isHeadsUp && isBB && params.canRaise !== false && effectiveStackBB > 15
       ? (HU_BB_SMALL_OPEN.get(key) ?? 0) * Math.min(1, Math.max(0, (3.5 - facingBetBB) / 1.5))
       : 0;
-    const rawCall = Math.max(extra, callMap.get(key) ?? 0) * sizeTighten * (isBB ? 1.0 : posTighten);
+    const baseCall = Math.max(extra, callMap.get(key) ?? 0);
+    // BB defends wider with antes; mid-short stack cuts speculative flats; deep stack rewards them
+    let stackCallFactor = 1.0;
+    if (isMidShortStack && isSpeculative) stackCallFactor = 0.65;
+    else if (isDeepStack && isSpeculative) stackCallFactor = 1.18;
+
+    const callOpenerFactor = premium ? 1.0 : isBB ? Math.min(1.12, 0.7 + 0.3 * openerFactor) : openerFactor;
+    let rawCall = baseCall * sizeTighten * (isBB ? 1.0 : posTighten) * callOpenerFactor * stackCallFactor;
+    if (isBB && anteBoost > 0 && rawCall > 0) {
+      rawCall = Math.min(1, rawCall + anteBoost * 0.9);
+    }
 
     const raise = Math.min(1, rawRaise);
     const call = Math.min(1 - raise, rawCall);
@@ -365,9 +443,19 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
       const call = Math.min(1 - jam, VS_4BET_CALL.get(key) ?? 0);
       return { raise: jam, call, fold: Math.max(0, 1 - jam - call) };
     }
-    const raise = VS_3BET_4BET.get(key) ?? 0;
+    let raise = VS_3BET_4BET.get(key) ?? 0;
     const ipBonus = position === 'BTN' || position === 'CO' ? 1.08 : 0.92;
-    const call = Math.min(1 - raise, (VS_3BET_CALL.get(key) ?? 0) * ipBonus);
+    let call = (VS_3BET_CALL.get(key) ?? 0) * ipBonus;
+    if (isMidShortStack) {
+      // Mid-short stack vs 3-bet: fewer speculative calls, more 4-bet jams with premiums/AK/JJ
+      if (key === 'JJ' || key === 'AQo' || key === 'AQs' || key === 'AKo') {
+        raise = Math.min(1, raise + 0.22);
+      }
+      if (isSpeculative) call *= 0.55;
+    } else if (isDeepStack && isSpeculative) {
+      call = Math.min(1, call * 1.15);
+    }
+    call = Math.min(1 - raise, call);
     return { raise, call, fold: Math.max(0, 1 - raise - call) };
   }
 

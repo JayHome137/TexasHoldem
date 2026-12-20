@@ -20,6 +20,7 @@ export function opponentLines(
   const paid = new Map<string, number>();
   let bet = 0;
   for (const { playerId, actionType, street: round, amountAdded, potAfter } of actions) {
+    if (actionType === 'ante' || actionType === 'refund') continue;
     if (current !== round) {
       current = round;
       paid.clear();
@@ -43,18 +44,36 @@ export function opponentLines(
         line?.preflop.push(raises === 1 ? 'flat' : raises === 2 ? 'call3' : 'call4');
       }
     } else if (line && round !== street && (round === 'flop' || round === 'turn')) {
+      const isFlop = round === 'flop';
+      const checkedFirstKey = isFlop ? 'flopCheckedFirst' : 'turnCheckedFirst';
+      const checkRaisedKey = isFlop ? 'flopCheckRaised' : 'turnCheckRaised';
+      if (action === 'check' && !line[round]) {
+        line[checkedFirstKey] = true;
+      }
       if (amountAdded > 0 && action !== 'refund') {
         const size = Math.min(5, amountAdded / Math.max(1, potAfter - amountAdded));
-        if (round === 'flop') {
+        if (isFlop) {
           line.flopSize = size;
-          if (total > previous && previous > 0) line.flopRaised = true;
+          if (total > previous && previous > 0) {
+            line.flopRaised = true;
+            if (line.flopCheckedFirst) line.flopCheckRaised = true;
+          }
         } else {
           line.turnSize = size;
-          if (total > previous && previous > 0) line.turnRaised = true;
+          if (total > previous && previous > 0) {
+            line.turnRaised = true;
+            if (line.turnCheckedFirst) line.turnCheckRaised = true;
+          }
         }
       }
-      if (action === 'bet' || action === 'raise' || action === 'allin') line[round] = 'bet';
-      else if (action === 'call' || action === 'check') line[round] = action;
+      if (action === 'bet' || action === 'raise' || action === 'allin') {
+        if (total > previous && previous > 0 && line[checkedFirstKey]) {
+          line[checkRaisedKey] = true;
+        }
+        line[round] = 'bet';
+      } else if (action === 'call' || action === 'check') {
+        line[round] = action;
+      }
     }
   }
   for (const line of lines.values()) line.opener = opener;
@@ -76,6 +95,8 @@ export function parseOpponentLines(raw: unknown, street: StreetPhase): OpponentL
     opener: typeof line?.opener === 'string' ? normalizeToGtoPosition(line.opener) : undefined,
     flopSize: finite(line?.flopSize, 5), turnSize: finite(line?.turnSize, 5),
     flopRaised: line?.flopRaised === true, turnRaised: line?.turnRaised === true,
+    flopCheckedFirst: line?.flopCheckedFirst === true, turnCheckedFirst: line?.turnCheckedFirst === true,
+    flopCheckRaised: line?.flopCheckRaised === true, turnCheckRaised: line?.turnCheckRaised === true,
     preflop: Array.isArray(line?.preflop) ? line.preflop.slice(0, 6).filter((a: unknown) =>
       a === 'open' || a === 'threeBet' || a === 'fourBet' || a === 'flat' || a === 'call3' || a === 'call4') : [],
     flop: street === 'turn' || street === 'river' ? action(line?.flop) : undefined,

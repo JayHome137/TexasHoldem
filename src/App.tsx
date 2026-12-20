@@ -651,8 +651,8 @@ export default function App() {
 
     if (newEvents.length === 0) return;
 
-    // Prioritize player actions (call / bet / raise / allin); blinds play softly when starting a hand
-    const actionable = newEvents.filter((ev) => ev.actionType !== "blind");
+    // Prioritize player actions (call / bet / raise / allin); blinds & antes play softly when starting a hand
+    const actionable = newEvents.filter((ev) => ev.actionType !== "blind" && ev.actionType !== "ante");
     const eventsToPlay =
       actionable.length > 0 ? actionable : newEvents.slice(-1);
     const use3DTable = isDesktop && !webglFailed;
@@ -887,10 +887,14 @@ export default function App() {
       roomId?: string;
       smallBlind: number;
       bigBlind: number;
+      ante?: number;
+      anteMode?: import("./shared/types").AnteMode;
+      blindSchedule?: Partial<import("./shared/types").BlindScheduleConfig> | null;
       startingChips: number;
       turnTimeoutSec: number;
       allowRebuy?: boolean;
       botAutoReveal?: boolean;
+      hideBotPersonality?: boolean;
     }): Promise<RoomSummary | null> => {
       try {
         const res = await fetch(getApiUrl("/api/rooms"), {
@@ -1283,17 +1287,43 @@ export default function App() {
             onNudgePlayer={(targetPlayerId) =>
               sendWs({ type: "nudge_player", targetPlayerId })
             }
-            onAddBot={() => sendWs({ type: "add_bot" })}
-            onFillBots={(targetCount) =>
-              sendWs({ type: "fill_bots", targetCount })
+            onAddBot={(options) =>
+              sendWs({
+                type: "add_bot",
+                personality: options?.personality,
+                strategyMode: options?.strategyMode,
+                customName: options?.customName,
+              })
+            }
+            onFillBots={(options) =>
+              sendWs({
+                type: "fill_bots",
+                targetCount: options?.targetCount,
+                mode: options?.mode,
+                personality: options?.personality,
+                strategyMode: options?.strategyMode,
+              })
             }
             onRemoveBot={(botId) => sendWs({ type: "remove_bot", botId })}
+            onUpdateBotSettings={(params) =>
+              sendWs({
+                type: "update_bot_settings",
+                hideBotPersonality: params.hideBotPersonality,
+                defaultBotStrategyMode: params.defaultBotStrategyMode,
+                botId: params.botId,
+                personality: params.personality,
+                strategyMode: params.strategyMode,
+              })
+            }
             onRebuy={() => sendWs({ type: "rebuy" })}
             onUpdateBlindSettings={(params) =>
               sendWs({
                 type: "update_blind_settings",
                 smallBlind: params.smallBlind,
                 bigBlind: params.bigBlind,
+                ante: params.ante,
+                anteMode: params.anteMode,
+                blindSchedule: params.blindSchedule,
                 manualBlindTarget: params.manualBlindTarget,
               })
             }

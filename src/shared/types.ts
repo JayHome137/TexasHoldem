@@ -63,12 +63,61 @@ export interface AvailableActions {
   maxRaiseTo: number;
 }
 
+export type BotPersonalityName =
+  | 'gto_pro'
+  | 'tag'
+  | 'lag'
+  | 'balanced'
+  | 'calling_station'
+  | 'nit'
+  | 'maniac'
+  | 'hero_caller'
+  | 'trapper';
+
+export type BotStrategyMode = 'gto' | 'balanced' | 'exploit' | 'practice';
+
+export type BotFillMode = 'mixed' | 'random' | 'specific';
+
+export type AnteMode = 'none' | 'bb_ante' | 'classic_ante';
+
+export type BlindScheduleMode = 'off' | 'hands' | 'time';
+
+export type BlindSchedulePreset = 'standard' | 'turbo' | 'hyper' | 'custom';
+
+export interface BlindLevel {
+  smallBlind: number;
+  bigBlind: number;
+  ante: number;
+}
+
+export interface BlindScheduleConfig {
+  mode: BlindScheduleMode;
+  preset: BlindSchedulePreset;
+  anteMode: AnteMode;
+  intervalHands: number;
+  intervalSec: number;
+  levels: BlindLevel[];
+  autoRebuyBots: boolean;
+}
+
+export interface BlindEscalationState {
+  config: BlindScheduleConfig;
+  currentLevelIndex: number;
+  handsAtCurrentLevel: number;
+  levelStartedAt: number | null;
+  nextLevelAt: number | null;
+  pausedRemainingMs: number | null;
+}
+
 export interface TablePlayer {
   id: string;
   name: string;
   avatar?: string;
   seatIndex: number;
   isBot: boolean;
+  botPersonality?: BotPersonalityName;
+  botPersonalityLabel?: string;
+  botStrategyMode?: BotStrategyMode;
   connected: boolean;
   chips: number;
   holeCards: Card[];
@@ -79,6 +128,7 @@ export interface TablePlayer {
   joinedAt?: number;
   currentBet: number;
   totalContributed: number;
+  anteContributed?: number;
   actedThisRound: boolean;
   lastActionLabel?: string;
   achievements?: AchievementId[];
@@ -167,6 +217,10 @@ export interface OpponentLine {
   turnSize?: number;
   flopRaised?: boolean;
   turnRaised?: boolean;
+  flopCheckedFirst?: boolean;
+  turnCheckedFirst?: boolean;
+  flopCheckRaised?: boolean;
+  turnCheckRaised?: boolean;
   preflop: ('open' | 'flat' | 'threeBet' | 'call3' | 'fourBet' | 'call4')[];
   flop?: 'check' | 'call' | 'bet';
   turn?: 'check' | 'call' | 'bet';
@@ -377,14 +431,24 @@ export interface TableState {
   handNumber: number;
   smallBlind: number;
   bigBlind: number;
+  ante?: number;
+  anteMode?: AnteMode;
+  antePot?: number;
+  blindEscalation?: BlindEscalationState | null;
   startingChips: number;
   allowRebuy: boolean;
   botAutoReveal?: boolean;
+  hideBotPersonality?: boolean;
+  defaultBotStrategyMode?: BotStrategyMode;
   dealerSeatIndex: number;
   smallBlindSeatIndex: number | null;
   bigBlindSeatIndex: number | null;
   manualBlindTarget: ManualBlindTarget | null;
   pendingBlinds: BlindPair | null;
+  pendingAnte?: number | null;
+  pendingAnteMode?: AnteMode | null;
+  pendingBlindSchedule?: Partial<BlindScheduleConfig> | null;
+  hasPendingBlindSchedule?: boolean;
   currentTurnPlayerId: string | null;
   turnTimeoutSec: number;
   turnDeadline: number | null;
@@ -419,6 +483,9 @@ export interface ClientPlayerView {
   avatar?: string;
   seatIndex: number;
   isBot: boolean;
+  botPersonality?: BotPersonalityName;
+  botPersonalityLabel?: string;
+  botStrategyMode?: BotStrategyMode;
   connected: boolean;
   chips: number;
   holeCards: Card[] | null; // null if hidden from viewer
@@ -430,6 +497,7 @@ export interface ClientPlayerView {
   joinedAt?: number;
   currentBet: number;
   totalContributed: number;
+  anteContributed?: number;
   lastActionLabel?: string;
   handEvaluation?: HandEvaluation | null;
   achievements?: AchievementId[];
@@ -446,14 +514,23 @@ export interface ClientTableView {
   handNumber: number;
   smallBlind: number;
   bigBlind: number;
+  ante?: number;
+  anteMode?: AnteMode;
+  blindEscalation?: BlindEscalationState | null;
   startingChips: number;
   allowRebuy: boolean;
   botAutoReveal?: boolean;
+  hideBotPersonality?: boolean;
+  defaultBotStrategyMode?: BotStrategyMode;
   dealerSeatIndex: number;
   smallBlindSeatIndex: number | null;
   bigBlindSeatIndex: number | null;
   manualBlindTarget: ManualBlindTarget | null;
   pendingBlinds: BlindPair | null;
+  pendingAnte?: number | null;
+  pendingAnteMode?: AnteMode | null;
+  pendingBlindSchedule?: Partial<BlindScheduleConfig> | null;
+  hasPendingBlindSchedule?: boolean;
   previewNextBlinds: NextBlindPreview;
   currentTurnPlayerId: string | null;
   turnTimeoutSec: number;
@@ -505,10 +582,14 @@ export interface RoomSummary {
   phase: StreetPhase;
   smallBlind: number;
   bigBlind: number;
+  ante?: number;
+  anteMode?: AnteMode;
+  blindEscalationMode?: BlindScheduleMode;
   startingChips: number;
   turnTimeoutSec: number;
   allowRebuy: boolean;
   botAutoReveal?: boolean;
+  hideBotPersonality?: boolean;
   createdAt: number;
 }
 
@@ -563,10 +644,15 @@ export type ClientWsMessage =
       roomId?: string;
       smallBlind?: number;
       bigBlind?: number;
+      ante?: number;
+      anteMode?: AnteMode;
+      blindSchedule?: Partial<BlindScheduleConfig> | null;
       startingChips?: number;
       turnTimeoutSec?: number;
       allowRebuy?: boolean;
       botAutoReveal?: boolean;
+      hideBotPersonality?: boolean;
+      defaultBotStrategyMode?: BotStrategyMode;
     }
   | { type: 'delete_room'; roomId: string }
   | { type: 'leave_room' }
@@ -577,14 +663,36 @@ export type ClientWsMessage =
   | { type: 'toggle_auto_next'; enabled: boolean }
   | { type: 'toggle_pause'; paused?: boolean }
   | { type: 'toggle_bot_auto_reveal'; enabled: boolean }
-  | { type: 'add_bot' }
-  | { type: 'fill_bots'; targetCount?: number }
+  | {
+      type: 'add_bot';
+      personality?: BotPersonalityName | 'random';
+      strategyMode?: BotStrategyMode;
+      customName?: string;
+    }
+  | {
+      type: 'fill_bots';
+      targetCount?: number;
+      mode?: BotFillMode;
+      personality?: BotPersonalityName;
+      strategyMode?: BotStrategyMode;
+    }
   | { type: 'remove_bot'; botId: string }
+  | {
+      type: 'update_bot_settings';
+      hideBotPersonality?: boolean;
+      defaultBotStrategyMode?: BotStrategyMode;
+      botId?: string;
+      personality?: BotPersonalityName;
+      strategyMode?: BotStrategyMode;
+    }
   | { type: 'rebuy' }
   | {
       type: 'update_blind_settings';
       smallBlind?: number;
       bigBlind?: number;
+      ante?: number;
+      anteMode?: AnteMode;
+      blindSchedule?: Partial<BlindScheduleConfig> | null;
       manualBlindTarget?: ManualBlindTarget | null;
     }
   | { type: 'send_chat'; text: string }

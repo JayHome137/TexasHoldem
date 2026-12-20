@@ -1,6 +1,7 @@
 import type { PlayerAction, StreetPhase, TableState } from '../src/shared/types';
 import type { PlayerBehaviorStats } from '../src/shared/playerInsights';
 import { evaluateBestHand } from '../src/shared/handEvaluator';
+import type { RangeTilt } from './gtoRanges';
 
 /**
  * Bayesian Opponent Profiler & Restricted Nash Response (RNR) Safe-Exploitation Engine.
@@ -20,6 +21,7 @@ export type OpponentExploitArchetype =
   | 'balanced'
   | 'overfolder_nit'
   | 'calling_station'
+  | 'hero_caller'
   | 'maniac_bluffer'
   | 'cbet_spammer'
   | 'limp_passive'
@@ -46,6 +48,13 @@ export interface SessionOpponentStats {
   checkRaises: number;
   overbets: number;
   riverBets: number;
+  riverFaceBetOpps: number;
+  riverCallCount: number;
+  riverFoldCount: number;
+  riverBigBetFaceOpps: number;
+  riverBigBetCallCount: number;
+  showdownHeroCalls: number;
+  botBluffsCaughtByPlayer: number;
   sawFlopHands: number;
   showdownBluffsCaught: number;
   showdownValueBets: number;
@@ -64,6 +73,8 @@ export interface BayesianPosteriorMetrics {
   cbetPosterior: number;
   foldToCbetPosterior: number;
   foldToBetPosterior: number;
+  riverFoldToBetPosterior: number;
+  riverBigBetCallPosterior: number;
   wtsdPosterior: number;
   wsdPosterior: number;
   turnBarrelPosterior: number;
@@ -83,6 +94,9 @@ export interface OpponentExploitRead {
   threeBetRate: number;
   foldTo3BetRate: number;
   foldToBetRate: number;
+  riverFoldToBetRate: number;
+  riverBigBetCallRate: number;
+  heroCallRate: number;
   cbetRate: number;
   foldToCbetRate: number;
   wtsdRate: number;
@@ -105,18 +119,24 @@ export interface ExploitPlan {
   isoLimpBonus: number;
   /** Additive 3-bet bluff adjustment [-0.10 .. +0.16] */
   threeBetBluffDelta: number;
-  /** Multiplier on postflop & river bluff frequencies [0.18 .. 1.65] */
+  /** Multiplier on postflop bluff frequencies [0.18 .. 1.65] */
   bluffFreqMult: number;
+  /** Multiplier specifically for river bluffs (adapts to player's hero-calling frequency) [0.15 .. 1.75] */
+  riverBluffFreqMult: number;
   /** Additive adjustment to value-betting equity threshold [-0.10 .. +0.06] (negative = bet thinner for value) */
   valueThresholdDelta: number;
-  /** Multiplier on value bet sizing [0.85 .. 1.38] (higher = extract thicker value vs stations) */
+  /** Multiplier on value bet sizing [0.85 .. 1.38] (higher = extract thicker value vs stations/hero-callers) */
   valueSizeMult: number;
-  /** Additive adjustment to required equity when facing a bet [-0.10 .. +0.08] (negative = call wider vs bluffer) */
+  /** Additive adjustment to required equity when facing a bet [-0.12 .. +0.09] (negative = call wider vs bluffer) */
   callRequiredEquityDelta: number;
+  /** Direct river bluff-catching adjustment [-0.18 .. +0.24] (+ = bot hero-calls more vs bluffers) */
+  riverCallBonus: number;
   /** Extra slowplay / trap probability with monster hands against maniacs [0 .. +0.35] */
   trapSlowplayBonus: number;
   /** Extra float / check-raise counter frequency against C-Bet spammers [0 .. +0.28] */
   floatCheckRaiseBonus: number;
+  /** Optional Bayesian range tilt fed directly into postflop CFR+ */
+  villainRangeTilt?: RangeTilt;
   /** Human-readable counter-strategy note for AI chat/coach integration */
   counterSummary: string;
 }
@@ -129,9 +149,11 @@ export const NEUTRAL_EXPLOIT_PLAN: ExploitPlan = {
   isoLimpBonus: 0,
   threeBetBluffDelta: 0,
   bluffFreqMult: 1,
+  riverBluffFreqMult: 1,
   valueThresholdDelta: 0,
   valueSizeMult: 1,
   callRequiredEquityDelta: 0,
+  riverCallBonus: 0,
   trapSlowplayBonus: 0,
   floatCheckRaiseBonus: 0,
   counterSummary: '样本尚浅，维持纯 GTO 均衡基线策略。',
@@ -147,6 +169,8 @@ const GTO_PRIORS = {
   cbet: { mean: 0.58, kappa: 6 },
   foldToCbet: { mean: 0.44, kappa: 6 },
   foldToBet: { mean: 0.42, kappa: 6 },
+  riverFoldToBet: { mean: 0.45, kappa: 6 },
+  riverBigBetCall: { mean: 0.36, kappa: 5 },
   wtsd: { mean: 0.28, kappa: 8 },
   wsd: { mean: 0.52, kappa: 8 },
   turnBarrel: { mean: 0.54, kappa: 6 },
@@ -161,7 +185,10 @@ function metricWeights(s?: SessionOpponentStats): OpponentExploitRead['metricCon
     limp: weight('limp', s?.handsObserved), threeBet: weight('threeBet', s?.threeBetOpps),
     foldTo3Bet: weight('foldTo3Bet', s?.foldTo3BetOpps),
     cbet: weight('cbet', s?.cbetOpps), foldToCbet: weight('foldToCbet', s?.foldToCbetOpps),
-    foldToBet: weight('foldToBet', s?.foldToBetOpps), turnBarrel: weight('turnBarrel', s?.turnBarrelOpps),
+    foldToBet: weight('foldToBet', s?.foldToBetOpps),
+    riverFoldToBet: weight('riverFoldToBet', s?.riverFaceBetOpps),
+    riverBigBetCall: weight('riverBigBetCall', s?.riverBigBetFaceOpps),
+    turnBarrel: weight('turnBarrel', s?.turnBarrelOpps),
     wtsd: weight('wtsd', s?.sawFlopHands), wsd: weight('wsd', s?.showdownHands),
   };
 }
@@ -192,6 +219,7 @@ interface HandTrackingScratch {
   flopCbetFacedIds: Set<string>;
   turnBarrelOppDone: boolean;
   riverBetIds: Set<string>;
+  riverCallIds: Set<string>;
 }
 
 function createEmptySessionStats(playerId: string): SessionOpponentStats {
@@ -216,6 +244,13 @@ function createEmptySessionStats(playerId: string): SessionOpponentStats {
     checkRaises: 0,
     overbets: 0,
     riverBets: 0,
+    riverFaceBetOpps: 0,
+    riverCallCount: 0,
+    riverFoldCount: 0,
+    riverBigBetFaceOpps: 0,
+    riverBigBetCallCount: 0,
+    showdownHeroCalls: 0,
+    botBluffsCaughtByPlayer: 0,
     sawFlopHands: 0,
     showdownBluffsCaught: 0,
     showdownValueBets: 0,
@@ -244,6 +279,7 @@ function createHandScratch(handNumber: number): HandTrackingScratch {
     flopCbetFacedIds: new Set(),
     turnBarrelOppDone: false,
     riverBetIds: new Set(),
+    riverCallIds: new Set(),
   };
 }
 
@@ -327,11 +363,22 @@ export class SessionOpponentProfiler {
     const street: StreetPhase = stateBefore.phase;
     const toCall = Math.max(0, stateBefore.currentBet - player.currentBet);
     const facingBet = toCall > 0;
-    const streetRaises = stateBefore.currentPotTimeline.filter(
-      (pt) =>
-        pt.street === street &&
-        (pt.actionType === 'raise' || pt.actionType === 'bet' || pt.actionType === 'allin')
-    ).length;
+    let streetRaises = 0;
+    let runningStreetBet = street === 'preflop' ? stateBefore.bigBlind : 0;
+    const streetPaid = new Map<string, number>();
+    for (const pt of stateBefore.currentPotTimeline) {
+      if (pt.street !== street) continue;
+      if (pt.actionType === 'ante' || pt.actionType === 'refund') continue;
+      const nextPaid = (streetPaid.get(pt.actorId) ?? 0) + pt.amountAdded;
+      streetPaid.set(pt.actorId, nextPaid);
+      if (
+        (pt.actionType === 'raise' || pt.actionType === 'bet' || pt.actionType === 'allin') &&
+        nextPaid > runningStreetBet
+      ) {
+        runningStreetBet = nextPaid;
+        streetRaises += 1;
+      }
+    }
 
     if (street === 'preflop') {
       if (streetRaises === 1 && !scratch.threeBetOppIds.has(playerId)) {
@@ -431,6 +478,24 @@ export class SessionOpponentProfiler {
       }
     }
 
+    if (street === 'river' && facingBet) {
+      stats.riverFaceBetOpps += 1;
+      const potBeforeRiverBet = Math.max(stateBefore.bigBlind, stateBefore.pot - toCall);
+      const isBigRiverBet = toCall >= potBeforeRiverBet * 0.65;
+      if (isBigRiverBet) {
+        stats.riverBigBetFaceOpps += 1;
+      }
+      if (action.type === 'call') {
+        stats.riverCallCount += 1;
+        scratch.riverCallIds.add(playerId);
+        if (isBigRiverBet) {
+          stats.riverBigBetCallCount += 1;
+        }
+      } else if (action.type === 'fold') {
+        stats.riverFoldCount += 1;
+      }
+    }
+
     if (action.type === 'raise') {
       if (facingBet) stats.foldToBetOpps++;
       stats.postflopBetsRaises += 1;
@@ -467,6 +532,46 @@ export class SessionOpponentProfiler {
     const actualShowdown = nonFolded.length >= 2 && stateAfter.communityCards.length >= 5;
     const winnerIds = new Set(stateAfter.winners.map((w) => w.playerId));
 
+    const boardRanksDesc = stateAfter.communityCards
+      .map((c) => Number(c.rank))
+      .sort((a, b) => b - a);
+    const boardTopRank = boardRanksDesc[0] ?? 14;
+    const boardSecondRank = boardRanksDesc[1] ?? 10;
+    const boardRankFreq = new Map<number, number>();
+    for (const r of boardRanksDesc) {
+      boardRankFreq.set(r, (boardRankFreq.get(r) ?? 0) + 1);
+    }
+    const boardHasPair = Array.from(boardRankFreq.values()).some((cnt) => cnt >= 2);
+
+    const isWeakBluffOrBluffCatcher = (holeCards: typeof stateAfter.players[0]['holeCards'], category: number): boolean => {
+      if (category === 0) return true;
+      if (category !== 1) return false;
+      const r1 = Number(holeCards[0]?.rank ?? 2);
+      const r2 = Number(holeCards[1]?.rank ?? 2);
+      const isPocket = r1 === r2;
+      const matchedTop = r1 === boardTopRank || r2 === boardTopRank;
+      const isOverpair = isPocket && r1 > boardTopRank;
+      if (matchedTop || isOverpair) return false;
+      // Board-only pair (player holds air) or weak bottom/under-pair
+      const matchesAnyBoard = boardRanksDesc.includes(r1) || boardRanksDesc.includes(r2);
+      if (boardHasPair && !matchesAnyBoard && !isPocket) return true;
+      const pairRank = isPocket ? r1 : boardRanksDesc.includes(r1) ? r1 : r2;
+      return pairRank < boardSecondRank;
+    };
+
+    const botRiverBluffedIds = new Set<string>();
+    if (actualShowdown) {
+      for (const p of stateAfter.players) {
+        if (!p.inHand || p.folded || p.holeCards.length !== 2) continue;
+        if (p.isBot && scratch.riverBetIds.has(p.id)) {
+          const ev = evaluateBestHand([...p.holeCards, ...stateAfter.communityCards]);
+          if (isWeakBluffOrBluffCatcher(p.holeCards, ev.category)) {
+            botRiverBluffedIds.add(p.id);
+          }
+        }
+      }
+    }
+
     for (const p of stateAfter.players) {
       if (!p.inHand) continue;
       const stats = this.ensureStats(p.id);
@@ -483,12 +588,27 @@ export class SessionOpponentProfiler {
         if (winnerIds.has(p.id)) {
           stats.wonAtShowdownHands += 1;
         }
+        const ev = evaluateBestHand([...p.holeCards, ...stateAfter.communityCards]);
         if (scratch.riverBetIds.has(p.id)) {
-          const ev = evaluateBestHand([...p.holeCards, ...stateAfter.communityCards]);
-          if (ev.category === 0) {
+          if (isWeakBluffOrBluffCatcher(p.holeCards, ev.category)) {
             stats.showdownBluffsCaught += 1;
           } else if (ev.category >= 2) {
             stats.showdownValueBets += 1;
+          }
+        }
+        if (scratch.riverCallIds.has(p.id)) {
+          const r1 = Number(p.holeCards[0]?.rank ?? 2);
+          const r2 = Number(p.holeCards[1]?.rank ?? 2);
+          const isTopPairOrOverpair =
+            r1 === boardTopRank || r2 === boardTopRank || (r1 === r2 && r1 > boardTopRank);
+          const isBluffCatcherHand =
+            isWeakBluffOrBluffCatcher(p.holeCards, ev.category) ||
+            (ev.category === 1 && !isTopPairOrOverpair);
+          if (isBluffCatcherHand) {
+            stats.showdownHeroCalls += 1;
+            if (botRiverBluffedIds.size > 0 && !p.isBot && winnerIds.has(p.id)) {
+              stats.botBluffsCaughtByPlayer += 1;
+            }
           }
         }
       }
@@ -527,6 +647,8 @@ export class SessionOpponentProfiler {
       cbetPosterior: warm?.cbetMean ?? GTO_PRIORS.cbet.mean,
       foldToCbetPosterior: GTO_PRIORS.foldToCbet.mean,
       foldToBetPosterior: warm?.foldToBetMean ?? GTO_PRIORS.foldToBet.mean,
+      riverFoldToBetPosterior: GTO_PRIORS.riverFoldToBet.mean,
+      riverBigBetCallPosterior: GTO_PRIORS.riverBigBetCall.mean,
       wtsdPosterior: GTO_PRIORS.wtsd.mean,
       wsdPosterior: GTO_PRIORS.wsd.mean,
       turnBarrelPosterior: GTO_PRIORS.turnBarrel.mean,
@@ -547,6 +669,9 @@ export class SessionOpponentProfiler {
         threeBetRate: defaultPosterior.threeBetPosterior,
         foldTo3BetRate: defaultPosterior.foldTo3BetPosterior,
         foldToBetRate: defaultPosterior.foldToBetPosterior,
+        riverFoldToBetRate: defaultPosterior.riverFoldToBetPosterior,
+        riverBigBetCallRate: defaultPosterior.riverBigBetCallPosterior,
+        heroCallRate: 0,
         cbetRate: defaultPosterior.cbetPosterior,
         foldToCbetRate: defaultPosterior.foldToCbetPosterior,
         wtsdRate: defaultPosterior.wtsdPosterior,
@@ -588,6 +713,8 @@ export class SessionOpponentProfiler {
       cbetPosterior: Number(betaPosterior(s.cbetCount, s.cbetOpps, cbetPrior, GTO_PRIORS.cbet.kappa).toFixed(3)),
       foldToCbetPosterior: Number(betaPosterior(s.foldToCbetCount, s.foldToCbetOpps, GTO_PRIORS.foldToCbet.mean, GTO_PRIORS.foldToCbet.kappa).toFixed(3)),
       foldToBetPosterior: Number(betaPosterior(s.foldToBetCount, s.foldToBetOpps, foldToBetPrior, GTO_PRIORS.foldToBet.kappa).toFixed(3)),
+      riverFoldToBetPosterior: Number(betaPosterior(s.riverFoldCount, s.riverFaceBetOpps, GTO_PRIORS.riverFoldToBet.mean, GTO_PRIORS.riverFoldToBet.kappa).toFixed(3)),
+      riverBigBetCallPosterior: Number(betaPosterior(s.riverBigBetCallCount, s.riverBigBetFaceOpps, GTO_PRIORS.riverBigBetCall.mean, GTO_PRIORS.riverBigBetCall.kappa).toFixed(3)),
       wtsdPosterior: Number(betaPosterior(s.showdownHands, Math.max(1, s.sawFlopHands), GTO_PRIORS.wtsd.mean, GTO_PRIORS.wtsd.kappa).toFixed(3)),
       wsdPosterior: Number(betaPosterior(s.wonAtShowdownHands, s.showdownHands, GTO_PRIORS.wsd.mean, GTO_PRIORS.wsd.kappa).toFixed(3)),
       turnBarrelPosterior: Number(betaPosterior(s.turnBarrelCount, s.turnBarrelOpps, GTO_PRIORS.turnBarrel.mean, GTO_PRIORS.turnBarrel.kappa).toFixed(3)),
@@ -601,6 +728,16 @@ export class SessionOpponentProfiler {
     const foldTo3BetRate = s.foldTo3BetOpps >= 2 ? s.foldTo3BetCount / s.foldTo3BetOpps : posterior.foldTo3BetPosterior;
     const foldToBetRate =
       s.foldToBetOpps >= 2 ? s.foldToBetCount / s.foldToBetOpps : posterior.foldToBetPosterior;
+    const riverFoldToBetRate =
+      s.riverFaceBetOpps >= 2 ? s.riverFoldCount / s.riverFaceBetOpps : posterior.riverFoldToBetPosterior;
+    const riverBigBetCallRate =
+      s.riverBigBetFaceOpps >= 2
+        ? s.riverBigBetCallCount / s.riverBigBetFaceOpps
+        : posterior.riverBigBetCallPosterior;
+    const heroCallRate =
+      s.riverCallCount >= 1
+        ? clamp((s.showdownHeroCalls + s.botBluffsCaughtByPlayer) / Math.max(1, s.riverCallCount), 0, 1)
+        : 0;
     const cbetRate = s.cbetOpps >= 2 ? s.cbetCount / s.cbetOpps : posterior.cbetPosterior;
     const foldToCbetRate =
       s.foldToCbetOpps >= 2 ? s.foldToCbetCount / s.foldToCbetOpps : posterior.foldToCbetPosterior;
@@ -630,11 +767,25 @@ export class SessionOpponentProfiler {
       archetype = 'maniac_bluffer';
       label = '高频诈唬/疯狂施压';
     } else if (
+      (s.showdownHeroCalls >= 2 || s.botBluffsCaughtByPlayer >= 1) &&
+      s.riverBigBetCallCount >= 2 &&
+      (vpipRate < 0.48 || aggressionFactor > 1.2 || s.postflopCalls - s.riverCallCount <= 1)
+    ) {
+      archetype = 'hero_caller';
+      label = '河牌抓鸡专家';
+    } else if (
       (vpipRate >= 0.42 && foldToBetRate <= 0.28 && aggressionFactor <= 1.5) ||
-      (s.foldToBetOpps >= 3 && foldToBetRate <= 0.22 && s.postflopCalls >= 3)
+      (s.foldToBetOpps >= 3 && foldToBetRate <= 0.22 && s.postflopCalls >= 3 && s.riverCallCount < s.postflopCalls)
     ) {
       archetype = 'calling_station';
       label = '粘滞跟注站';
+    } else if (
+      (s.riverFaceBetOpps >= 3 && riverFoldToBetRate <= 0.28) ||
+      (s.riverBigBetFaceOpps >= 2 && riverBigBetCallRate >= 0.65) ||
+      ((s.showdownHeroCalls >= 2 || s.botBluffsCaughtByPlayer >= 1) && riverFoldToBetRate <= 0.38)
+    ) {
+      archetype = 'hero_caller';
+      label = '河牌抓鸡专家';
     } else if (
       (s.foldToBetOpps >= 3 && foldToBetRate >= 0.62) ||
       (hands >= 4 && vpipRate <= 0.2 && foldToBetRate >= 0.5)
@@ -654,6 +805,8 @@ export class SessionOpponentProfiler {
 
     const confidence = archetype === 'cbet_spammer' ? metricConfidence.cbet
       : archetype === 'fit_or_fold' ? metricConfidence.foldToCbet
+      : archetype === 'hero_caller'
+        ? Math.max(metricConfidence.riverFoldToBet, metricConfidence.riverBigBetCall, s.botBluffsCaughtByPlayer >= 1 ? 0.42 : 0)
       : archetype === 'overfolder_nit' || archetype === 'calling_station'
         ? Math.min(metricConfidence.vpip, metricConfidence.foldToBet)
       : archetype === 'maniac_bluffer'
@@ -663,6 +816,12 @@ export class SessionOpponentProfiler {
     const leakTags: string[] = [];
     if (posterior.foldToBetPosterior >= 0.52 && s.foldToBetOpps >= 12) leakTags.push('面对下注弃牌较多');
     if (posterior.foldToBetPosterior <= 0.32) leakTags.push('低弃牌粘滞跟注');
+    if (archetype === 'hero_caller' || (s.riverFaceBetOpps >= 2 && posterior.riverFoldToBetPosterior <= 0.34)) {
+      leakTags.push('河牌高频抓鸡');
+    }
+    if (s.riverFaceBetOpps >= 3 && posterior.riverFoldToBetPosterior >= 0.58) {
+      leakTags.push('河牌偏易弃牌');
+    }
     if (posterior.limpPosterior >= 0.18) leakTags.push('高频平跟范围封顶');
     if (posterior.cbetPosterior >= 0.72) leakTags.push('翻牌过度持续下注');
     if (posterior.foldTo3BetPosterior >= 0.65 && s.foldTo3BetOpps >= 2) leakTags.push('面对 3-Bet 过度弃牌');
@@ -683,6 +842,9 @@ export class SessionOpponentProfiler {
       threeBetRate,
       foldTo3BetRate,
       foldToBetRate,
+      riverFoldToBetRate,
+      riverBigBetCallRate,
+      heroCallRate,
       cbetRate,
       foldToCbetRate,
       wtsdRate,
@@ -713,11 +875,14 @@ export class SessionOpponentProfiler {
     let isoLimpBonus = 0;
     let threeBetBluffDelta = 0;
     let bluffFreqMult = 1;
+    let riverBluffFreqMult = 1;
     let valueThresholdDelta = 0;
     let valueSizeMult = 1;
     let callRequiredEquityDelta = 0;
+    let riverCallBonus = 0;
     let trapSlowplayBonus = 0;
     let floatCheckRaiseBonus = 0;
+    let villainRangeTilt: RangeTilt | undefined;
     let counterSummary = '维持均衡基线并按后验偏差微调频率。';
 
     switch (read.archetype) {
@@ -726,19 +891,51 @@ export class SessionOpponentProfiler {
         isoLimpBonus = 0.14 * rnrWeight;
         threeBetBluffDelta = -0.09 * rnrWeight;
         bluffFreqMult = clamp(1 - 0.78 * rnrWeight, 0.2, 1);
+        riverBluffFreqMult = clamp(1 - 0.85 * rnrWeight, 0.15, 1);
         valueThresholdDelta = -0.095 * rnrWeight;
         valueSizeMult = 1 + 0.36 * rnrWeight;
         callRequiredEquityDelta = 0.055 * rnrWeight;
+        riverCallBonus = -0.08 * rnrWeight;
+        villainRangeTilt = {
+          air: Number(clamp(1 - 0.22 * rnrWeight, 0.65, 1).toFixed(3)),
+          pair: Number((1 + 0.26 * rnrWeight).toFixed(3)),
+          topPair: Number((1 + 0.14 * rnrWeight).toFixed(3)),
+        };
         counterSummary = '跟注站反制：砍掉纯空气偷鸡，扩大中等强牌薄价值下注并抬高价值尺度。';
+        break;
+
+      case 'hero_caller':
+        preflopOpenDelta = -0.02 * rnrWeight;
+        threeBetBluffDelta = -0.04 * rnrWeight;
+        bluffFreqMult = clamp(1 - 0.42 * rnrWeight, 0.45, 1);
+        riverBluffFreqMult = clamp(1 - 0.8 * rnrWeight, 0.18, 1);
+        valueThresholdDelta = -0.08 * rnrWeight;
+        valueSizeMult = 1 + 0.3 * rnrWeight;
+        callRequiredEquityDelta = 0.03 * rnrWeight;
+        trapSlowplayBonus = 0;
+        villainRangeTilt = {
+          air: Number(clamp(1 - 0.15 * rnrWeight, 0.72, 1).toFixed(3)),
+          pair: Number((1 + 0.22 * rnrWeight).toFixed(3)),
+          topPair: Number((1 + 0.15 * rnrWeight).toFixed(3)),
+        };
+        counterSummary = '抓鸡专家反制：大幅削减河牌纯空气诈唬，扩大顶对弱踢脚与强中对薄价值下注，强牌直接打大尺度价值。';
         break;
 
       case 'overfolder_nit':
         preflopOpenDelta = 0.17 * rnrWeight;
         threeBetBluffDelta = 0.13 * rnrWeight;
         bluffFreqMult = 1 + 0.62 * rnrWeight;
+        riverBluffFreqMult = 1 + 0.68 * rnrWeight;
         valueThresholdDelta = 0.02 * rnrWeight;
         valueSizeMult = clamp(1 - 0.1 * rnrWeight, 0.85, 1);
         callRequiredEquityDelta = 0.08 * rnrWeight;
+        riverCallBonus = -0.14 * rnrWeight;
+        villainRangeTilt = {
+          air: Number(clamp(1 - 0.38 * rnrWeight, 0.52, 1).toFixed(3)),
+          draws: Number(clamp(1 - 0.18 * rnrWeight, 0.7, 1).toFixed(3)),
+          sets: Number((1 + 0.22 * rnrWeight).toFixed(3)),
+          strong: Number((1 + 0.26 * rnrWeight).toFixed(3)),
+        };
         counterSummary = '紧缩岩石反制：放宽翻前偷盲与 3-Bet 轻诈唬，高频小注施压，尊重其罕见大加注。';
         break;
 
@@ -746,24 +943,43 @@ export class SessionOpponentProfiler {
         preflopOpenDelta = -0.05 * rnrWeight;
         threeBetBluffDelta = -0.06 * rnrWeight;
         bluffFreqMult = clamp(1 - 0.48 * rnrWeight, 0.42, 1);
+        riverBluffFreqMult = clamp(1 - 0.55 * rnrWeight, 0.38, 1);
         valueThresholdDelta = -0.055 * rnrWeight;
         valueSizeMult = 1 + 0.16 * rnrWeight;
         callRequiredEquityDelta = -0.095 * rnrWeight;
+        riverCallBonus = 0.2 * rnrWeight;
         trapSlowplayBonus = 0.34 * rnrWeight;
-        counterSummary = '疯狂施压者反制：收窄纯空气诈唬，放宽抓鸡跟注门槛并增加顶层强牌慢打陷阱。';
+        villainRangeTilt = {
+          air: Number((1 + 0.42 * rnrWeight).toFixed(3)),
+          draws: Number((1 + 0.24 * rnrWeight).toFixed(3)),
+          strong: Number(clamp(1 - 0.15 * rnrWeight, 0.75, 1).toFixed(3)),
+        };
+        counterSummary = '疯狂施压者反制：收窄纯空气诈唬，大幅放宽河牌抓鸡跟注门槛并增加顶层强牌慢打陷阱。';
         break;
 
       case 'cbet_spammer':
         callRequiredEquityDelta = -0.07 * rnrWeight;
+        riverCallBonus = 0.08 * rnrWeight;
         floatCheckRaiseBonus = 0.27 * rnrWeight;
         bluffFreqMult = 1 + 0.2 * rnrWeight;
+        riverBluffFreqMult = 1 + 0.15 * rnrWeight;
+        villainRangeTilt = {
+          air: Number((1 + 0.26 * rnrWeight).toFixed(3)),
+          draws: Number((1 + 0.16 * rnrWeight).toFixed(3)),
+        };
         counterSummary = '高频 C-Bet 反制：翻牌增加缠打漂浮与过牌加注反击，转牌攻击其弱跟注区间。';
         break;
 
       case 'fit_or_fold':
         preflopOpenDelta = 0.11 * rnrWeight;
         bluffFreqMult = 1 + 0.52 * rnrWeight;
+        riverBluffFreqMult = 1 + 0.45 * rnrWeight;
         callRequiredEquityDelta = 0.06 * rnrWeight;
+        riverCallBonus = -0.1 * rnrWeight;
+        villainRangeTilt = {
+          air: Number(clamp(1 - 0.28 * rnrWeight, 0.6, 1).toFixed(3)),
+          strong: Number((1 + 0.18 * rnrWeight).toFixed(3)),
+        };
         counterSummary = '不中即弃反制：高频小尺度持续下注与转牌试探，遭遇突然反加果断止损。';
         break;
 
@@ -771,20 +987,34 @@ export class SessionOpponentProfiler {
         preflopOpenDelta = 0.09 * rnrWeight;
         isoLimpBonus = 0.24 * rnrWeight;
         bluffFreqMult = clamp(1 - 0.32 * rnrWeight, 0.58, 1);
+        riverBluffFreqMult = clamp(1 - 0.38 * rnrWeight, 0.52, 1);
         valueThresholdDelta = -0.065 * rnrWeight;
         valueSizeMult = 1 + 0.22 * rnrWeight;
         callRequiredEquityDelta = 0.045 * rnrWeight;
+        riverCallBonus = -0.06 * rnrWeight;
         counterSummary = '被动平跟反制：高频位置隔离加注惩罚封顶范围，翻后优先打厚价值。';
         break;
 
       case 'balanced':
-      default:
+      default: {
         // Fine-grained continuous Bayesian adjustments even for balanced opponents
+        const riverEv = evidence('riverFoldToBet');
         if (read.posterior.limpPosterior >= 0.14) isoLimpBonus = 0.1 * evidence('limp');
         if (read.posterior.foldTo3BetPosterior >= 0.62) threeBetBluffDelta = 0.08 * rnrWeight;
         if (read.posterior.foldToBetPosterior >= 0.5) bluffFreqMult = 1 + 0.22 * evidence('foldToBet');
         if (read.posterior.foldToBetPosterior <= 0.33) bluffFreqMult = clamp(1 - 0.24 * evidence('foldToBet'), 0.72, 1);
+        if (read.posterior.riverFoldToBetPosterior <= 0.36) {
+          riverBluffFreqMult = clamp(1 - 0.35 * riverEv, 0.55, 1);
+          valueThresholdDelta = -0.03 * riverEv;
+        } else if (read.posterior.riverFoldToBetPosterior >= 0.55) {
+          riverBluffFreqMult = 1 + 0.32 * riverEv;
+        }
+        if (read.bluffCaughtRate >= 0.35) {
+          riverCallBonus = 0.12 * rnrWeight;
+          villainRangeTilt = { air: Number((1 + 0.22 * rnrWeight).toFixed(3)) };
+        }
         break;
+      }
     }
 
     return {
@@ -795,11 +1025,14 @@ export class SessionOpponentProfiler {
       isoLimpBonus: Number(isoLimpBonus.toFixed(3)),
       threeBetBluffDelta: Number((rnrWeight > 0 ? threeBetBluffDelta * evidence('foldTo3Bet') / rnrWeight : 0).toFixed(3)),
       bluffFreqMult: Number(bluffFreqMult.toFixed(3)),
+      riverBluffFreqMult: Number(riverBluffFreqMult.toFixed(3)),
       valueThresholdDelta: Number(valueThresholdDelta.toFixed(3)),
       valueSizeMult: Number(valueSizeMult.toFixed(3)),
       callRequiredEquityDelta: Number(callRequiredEquityDelta.toFixed(3)),
+      riverCallBonus: Number(riverCallBonus.toFixed(3)),
       trapSlowplayBonus: Number(trapSlowplayBonus.toFixed(3)),
       floatCheckRaiseBonus: Number(floatCheckRaiseBonus.toFixed(3)),
+      villainRangeTilt,
       counterSummary,
     };
   }

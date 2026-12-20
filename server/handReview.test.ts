@@ -587,3 +587,29 @@ test('royal flush on board always calls and the same action keeps its EV across 
     }
   }
 });
+
+test('BB ante and classic ante are treated as dead money in replay and never graded as voluntary folds in handReview', () => {
+  const t = createTableState('ANTE_REV', 10, 20, 2000, 30, true, false, {
+    ante: 20,
+    anteMode: 'bb_ante',
+  });
+  addPlayerToTable(t, { id: 'p1', name: 'BTN', chips: 2000 });
+  addPlayerToTable(t, { id: 'p2', name: 'HeroBB', chips: 2000 });
+  assert.equal(startNewHand(t, () => 0.4, 1000).ok, true);
+  const bb = t.players.find((p) => p.seatIndex === t.bigBlindSeatIndex)!;
+  const sb = t.players.find((p) => p.seatIndex === t.smallBlindSeatIndex)!;
+  bb.holeCards = [{ suit: 'spades', rank: 14 }, { suit: 'hearts', rank: 14 }];
+  sb.holeCards = [{ suit: 'clubs', rank: 7 }, { suit: 'diamonds', rank: 2 }];
+
+  // SB folds to BB -> BB made zero voluntary decisions (only forced blind + BB ante)
+  assert.equal(applyPlayerAction(t, sb.id, { type: 'fold' }, 1100).ok, true);
+  const record = t.handHistory[0];
+  const report = generateHandReview({ record, heroId: bb.id, startingChips: 2000 })!;
+  assert.ok(report);
+  const preflopDecisions = report.streets.find((s) => s.street === 'preflop')?.heroDecisions ?? [];
+  assert.equal(
+    preflopDecisions.length,
+    0,
+    'Forced BB ante must never be graded as a voluntary preflop decision or fold mistake'
+  );
+});

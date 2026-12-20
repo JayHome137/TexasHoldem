@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { BellRing, X } from 'lucide-react';
+import { getBotPersonalityProfile } from '../shared/botPersonalities';
 import { computeChatBubbleOffset, isEmojiOnlyMessage } from '../shared/chatUtils';
 import {
   resolvePlayerAvatarProfile,
@@ -164,7 +165,7 @@ export function SeatNode({
       <div
         data-testid={`seat-${player.id}`}
         className={`relative flex items-end justify-center gap-3 sm:gap-4 ${
-          impactFx ? 'z-50' : ''
+          impactFx ? 'z-30' : ''
         } ${isNewlyJoined ? 'animate-seat-enter' : ''}`}
       >
         {/* Crisp 2D Hero Hole Cards (refined proportion complementing the 3D table) */}
@@ -196,7 +197,7 @@ export function SeatNode({
           data-seat-anchor={player.id}
           data-folded={isFolded ? 'true' : undefined}
           className={`relative overflow-visible min-w-[196px] sm:min-w-[238px] rounded-md px-3 py-2.5 backdrop-blur-md transition-all ${
-            impactFx ? 'z-50' : ''
+            impactFx ? 'z-30' : ''
           } ${
             isWinner
               ? 'border border-[#D4A853]/85 bg-[#121613]/92 animate-chip-impact'
@@ -436,7 +437,7 @@ export function SeatNode({
     <div
       data-testid={`seat-${player.id}`}
       className={`relative flex flex-col items-center gap-1 transition-opacity duration-200 ${
-        impactFx ? 'z-50' : ''
+        impactFx ? 'z-30' : ''
       } ${!player.connected && !player.isBot ? 'opacity-60' : ''} ${
         isNewlyJoined ? 'animate-seat-enter' : ''
       }`}
@@ -444,8 +445,8 @@ export function SeatNode({
       <div
         data-seat-anchor={player.id}
         data-folded={isFolded ? 'true' : undefined}
-        className={`relative overflow-visible ${impactFx ? 'z-50' : ''} ${
-          compact ? 'min-w-[152px] sm:min-w-[172px]' : 'min-w-[168px] sm:min-w-[206px]'
+        className={`relative overflow-visible ${impactFx ? 'z-30' : ''} ${
+          compact ? 'min-w-[162px] sm:min-w-[176px]' : 'min-w-[168px] sm:min-w-[206px]'
         } rounded-md px-2.5 py-2 backdrop-blur-md transition-all ${
           isWinner
             ? 'border border-[#D4A853]/85 bg-[#121613]/92 animate-chip-impact'
@@ -517,7 +518,7 @@ export function SeatNode({
             type="button"
             onClick={() => onRemoveBot(player.id)}
             aria-label={`移除机器人 ${player.name}`}
-            className="absolute -top-2 -left-2 flex h-5 w-5 items-center justify-center rounded-full border border-white/15 bg-[#14181A] text-[#9AA6A1] hover:text-white transition-colors"
+            className="absolute -top-2 -left-2 z-20 flex h-5 w-5 items-center justify-center rounded-full border border-white/15 bg-[#14181A] text-[#9AA6A1] hover:text-white transition-colors cursor-pointer"
           >
             <X className="h-3 w-3" />
           </button>
@@ -594,8 +595,18 @@ export function SeatNode({
                   />
                 )}
                 {player.isBot && (
-                  <span className="shrink-0 text-[10px] font-normal text-[#7B8580]">
-                    陪练
+                  <span
+                    title={player.botPersonalityLabel ?? 'AI 陪练'}
+                    data-testid={`bot-style-tag-${player.id}`}
+                    className={`shrink-0 rounded px-1 py-[0.5px] text-[9.5px] font-medium ${
+                      player.botPersonality
+                        ? 'border border-[#D4A853]/30 bg-[#D4A853]/10 text-[#DFC487]'
+                        : 'text-[#7B8580]'
+                    }`}
+                  >
+                    {player.botPersonality
+                      ? getBotPersonalityProfile(player.botPersonality).shortLabel
+                      : '陪练'}
                   </span>
                 )}
               </div>
@@ -622,6 +633,13 @@ export function SeatNode({
                   >
                     {secondsRemaining}s
                   </span>
+                </span>
+              ) : isTurn ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#E8CF96]">
+                  {player.currentBet > 0 && (
+                    <span className="font-mono-num font-normal text-[#9AA5A0]">注 {player.currentBet}</span>
+                  )}
+                  <span>行动中</span>
                 </span>
               ) : isWinner && winAmount ? (
                 <span className="font-mono-num text-[11px] font-semibold text-[#8CC9AA]">

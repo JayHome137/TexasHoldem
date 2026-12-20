@@ -356,7 +356,7 @@ function preflopWeights(line: OpponentLine): Float64Array {
       const facingRaises = action === 'open' ? 0 : action === 'threeBet' || action === 'flat' ? 1
         : action === 'call4' ? 3 : 2;
       const mix = getGtoPreflopMixForKey({
-        handKey, position: line.position, isHeadsUp: !!line.headsUp, canCheck: false,
+        handKey, position: line.position, openerPosition: line.opener, isHeadsUp: !!line.headsUp, canCheck: false,
         effectiveStackBB: line.depthBB || 100, facingRaises,
         facingBetBB: line.facingBB?.[i] ?? [1, 2.5, 9, 22][facingRaises],
         coldFacingThreeBet: facingRaises === 2 && i === 0,
@@ -385,6 +385,8 @@ function lineWeight(line: OpponentLine, board: Card[]) {
     const category = evaluateCardsFast(cards, count + 2) >> 20;
     const size = (street === 'flop' ? line.flopSize : line.turnSize) ?? 0.5;
     const raised = street === 'flop' ? line.flopRaised : line.turnRaised;
+    const checkRaised = street === 'flop' ? line.flopCheckRaised : line.turnCheckRaised;
+    const checkedFirst = street === 'flop' ? line.flopCheckedFirst : line.turnCheckedFirst;
     let draw = false;
     for (let h = 0; h < 2 && category < 4; h++) {
       const suit = Math.floor(cards[h] / 13);
@@ -393,10 +395,19 @@ function lineWeight(line: OpponentLine, board: Card[]) {
       if (suited === 4) draw = true;
     }
     const strong = category >= 2;
-    const pressure = Math.min(1.75, size + (raised ? 0.65 : 0));
+    const pressure = Math.min(1.75, size + (raised ? 0.65 : 0) + (checkRaised ? 0.35 : 0));
     if (action === 'check') return strong ? 0.8 : 1;
+    if (checkRaised) {
+      // Polarized check-raise range: heavy on sets/two-pair/straights + semi-bluff draws, light on medium one-pair
+      return strong ? 1.8 + pressure : draw ? 1.55 : category === 1 ? 0.7 : 0.68 - pressure * 0.18;
+    }
     if (action === 'bet') return strong ? 1.4 + pressure
       : draw ? 1.2 : category === 1 ? 1.25 - pressure * 0.2 : 0.85 - pressure * 0.34;
+    // Check-call slightly caps top-end value compared to leading/raising
+    if (checkedFirst && action === 'call') {
+      return strong ? 0.95 + pressure * 0.2 : draw ? 1.38 : category === 1
+        ? 1.45 - pressure * 0.32 : 0.65 - pressure * 0.28;
+    }
     return strong ? 1.1 + pressure * 0.3 : draw ? 1.35 : category === 1
       ? 1.4 - pressure * 0.35 : 0.72 - pressure * 0.3;
   };
