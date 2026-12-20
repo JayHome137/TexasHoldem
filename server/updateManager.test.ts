@@ -11,8 +11,8 @@ test('isUpdateNewer and formatShortVersion handle SHA prefixes and unknown value
   assert.equal(isUpdateNewer('d45d7a5', 'd45d7a58d0d6bf5fc09b95'), false);
   assert.equal(isUpdateNewer('d45d7a58d0d6', 'a9d1e1a99999'), true);
   assert.equal(isUpdateNewer('unknown', 'a9d1e1a99999'), false);
-  assert.equal(formatShortVersion({ version: '1.2.0', shortSha: 'd45d7a5' }), 'v1.2.0 · d45d7a5');
-  assert.equal(formatShortVersion({ version: '1.2.0', shortSha: 'dev' }), 'v1.2.0');
+  assert.equal(formatShortVersion({ version: '1.2.0' }), 'v1.2.0');
+  assert.equal(formatShortVersion({ version: 'v1.2.0' }), 'v1.2.0');
 });
 
 test('UpdateManager detects remote update, handles offline fallback, and writes trigger file cleanly', async () => {

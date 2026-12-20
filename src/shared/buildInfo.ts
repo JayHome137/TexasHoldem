@@ -19,6 +19,7 @@ export interface RemoteVersionCheck {
   status: RemoteUpdateStatus;
   checkedAt: number;
   source: 'server' | 'client';
+  latestVersion?: string;
   latestSha?: string;
   latestShortSha?: string;
   latestMessage?: string;
@@ -62,7 +63,6 @@ export function isUpdateNewer(currentSha: string, latestSha?: string | null): bo
   return true;
 }
 
-export function formatShortVersion(info: Pick<AppBuildInfo, 'version' | 'shortSha'>): string {
-  const v = info.version.startsWith('v') ? info.version : `v${info.version}`;
-  return info.shortSha && info.shortSha !== 'dev' ? `${v} · ${info.shortSha}` : v;
+export function formatShortVersion(info: Pick<AppBuildInfo, 'version'>): string {
+  return info.version.startsWith('v') ? info.version : `v${info.version}`;
 }

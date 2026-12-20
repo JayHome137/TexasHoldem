@@ -222,6 +222,26 @@ export class UpdateManager {
         return result;
       }
       const hasUpdate = isUpdateNewer(this.buildInfo.commitSha, latestSha);
+      let latestVersion: string | undefined;
+      if (hasUpdate) {
+        try {
+          const [owner, repoName] = repo.split('/');
+          if (owner && repoName) {
+            const pkgRes = await this.fetchImpl(
+              `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/${encodeURIComponent(branch)}/package.json`,
+              { signal: controller.signal }
+            );
+            if (pkgRes.ok) {
+              const pkgJson = (await pkgRes.json()) as { version?: string };
+              if (typeof pkgJson.version === 'string' && pkgJson.version.trim()) {
+                latestVersion = pkgJson.version.trim();
+              }
+            }
+          }
+        } catch {
+          // optional version lookup
+        }
+      }
       const firstLine = String(data.commit?.message ?? '').split('\n')[0].trim();
       const latestDate = data.commit?.committer?.date || data.commit?.author?.date || undefined;
       const compareUrl =
@@ -232,6 +252,7 @@ export class UpdateManager {
         status: hasUpdate ? 'update_available' : 'up_to_date',
         checkedAt: now,
         source: 'server',
+        latestVersion,
         latestSha,
         latestShortSha: latestSha.slice(0, 7),
         latestMessage: firstLine,

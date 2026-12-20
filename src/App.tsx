@@ -1252,22 +1252,30 @@ export default function App() {
         const latestSha = typeof data.sha === "string" ? data.sha : "";
         if (!latestSha) return null;
         const hasUpdate = isUpdateNewer(baseBuild.commitSha, latestSha);
-        const firstLine = String(data.commit?.message ?? "")
-          .split("\n")[0]
-          .trim();
+        let latestVersion: string | undefined;
+        if (hasUpdate) {
+          try {
+            const pkgRes = await fetch(
+              `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/${encodeURIComponent(branch)}/package.json`,
+              { signal: controller.signal },
+            );
+            if (pkgRes.ok) {
+              const pkgJson = (await pkgRes.json()) as { version?: string };
+              if (typeof pkgJson.version === "string" && pkgJson.version.trim()) {
+                latestVersion = pkgJson.version.trim();
+              }
+            }
+          } catch {
+            // optional version lookup
+          }
+        }
         return {
           status: hasUpdate ? "update_available" : "up_to_date",
           checkedAt: Date.now(),
           source: "client",
+          latestVersion,
           latestSha,
           latestShortSha: latestSha.slice(0, 7),
-          latestMessage: firstLine,
-          latestDate:
-            data.commit?.committer?.date || data.commit?.author?.date || undefined,
-          compareUrl:
-            hasUpdate && baseBuild.commitSha !== "unknown"
-              ? `https://github.com/${repo}/compare/${baseBuild.shortSha}...${latestSha.slice(0, 7)}`
-              : data.html_url || `https://github.com/${repo}/commits/${branch}`,
         };
       } catch {
         return null;

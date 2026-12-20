@@ -1062,7 +1062,7 @@ export function PokerTable({
                   : 'border-white/[0.1] bg-white/[0.03] text-[#8E9893] hover:border-white/[0.2] hover:text-[#E5E2D9]'
               }`}
             >
-              <span>{versionLabel.split(' · ')[0]}</span>
+              <span>{versionLabel}</span>
               {hasUpdateAvailable && (
                 <span
                   data-testid="table-update-dot"
