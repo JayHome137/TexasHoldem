@@ -62,6 +62,9 @@ interface TitleScreenProps {
   onOpenPersonalCenter: (tab?: PersonalCenterTab) => void;
   onOpenEmailLogin: () => void;
   onOpenCardGallery: () => void;
+  versionLabel?: string;
+  hasUpdateAvailable?: boolean;
+  onOpenVersionModal?: () => void;
   fadingOut?: boolean;
 }
 
@@ -110,6 +113,9 @@ export function TitleScreen({
   onOpenPersonalCenter,
   onOpenEmailLogin,
   onOpenCardGallery,
+  versionLabel,
+  hasUpdateAvailable = false,
+  onOpenVersionModal,
   fadingOut = false,
 }: TitleScreenProps) {
   const { profile, authError, clearAuthError } = useAuth();
@@ -299,6 +305,30 @@ export function TitleScreen({
           <span className="font-display text-lg sm:text-xl font-bold tracking-[0.08em] text-[#F3F1EC]">
             VELVET
           </span>
+          {versionLabel && onOpenVersionModal && (
+            <button
+              type="button"
+              data-testid="lobby-version-btn"
+              onClick={onOpenVersionModal}
+              title={hasUpdateAvailable ? '发现新版本，点击查看与手动更新' : '查看当前版本与检查更新'}
+              className={`touch-manipulation inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono-num text-[10.5px] font-medium transition-colors cursor-pointer ${
+                hasUpdateAvailable
+                  ? 'border-[#D4A853]/75 bg-[#D4A853]/16 text-[#FCE29F] hover:bg-[#D4A853]/25'
+                  : 'border-white/[0.1] bg-white/[0.03] text-[#8E9893] hover:border-white/[0.2] hover:text-[#E5E2D9]'
+              }`}
+            >
+              <span>{versionLabel}</span>
+              {hasUpdateAvailable && (
+                <span
+                  data-testid="lobby-update-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-[#D4A853] px-1.5 py-[0.5px] text-[9.5px] font-bold text-[#0F1210]"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#0F1210] animate-pulse" aria-hidden="true" />
+                  <span>有更新</span>
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
         <nav

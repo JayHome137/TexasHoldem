@@ -10,7 +10,15 @@ import {
 import { type CameraPreset, PokerScene3D } from "./components/PokerScene3D";
 import { PokerTable } from "./components/PokerTable";
 import { TitleScreen } from "./components/TitleScreen";
+import { VersionUpdateModal } from "./components/VersionUpdateModal";
 import { type AccountProfile, useAuth } from "./context/AuthContext";
+import {
+  formatShortVersion,
+  isUpdateNewer,
+  type AppBuildInfo,
+  type RemoteVersionCheck,
+  type VersionApiResponse,
+} from "./shared/buildInfo";
 import {
   ACHIEVEMENT_MAP,
   sanitizeAchievementIds,
@@ -46,6 +54,20 @@ const SERVER_BASE_URL = (
 )
   .trim()
   .replace(/\/+$/, "");
+
+const CLIENT_BUILD_INFO: AppBuildInfo =
+  typeof __APP_BUILD_INFO__ !== "undefined"
+    ? __APP_BUILD_INFO__
+    : {
+        version: "1.2.0",
+        commitSha: "unknown",
+        shortSha: "dev",
+        commitSubject: "",
+        committedAt: "",
+        builtAt: "",
+        repo: "JayHome137/TexasHoldem",
+        branch: "main",
+      };
 
 function getApiUrl(path: string): string {
   return SERVER_BASE_URL ? `${SERVER_BASE_URL}${path}` : path;
@@ -148,6 +170,14 @@ export default function App() {
   const [personalCenterTab, setPersonalCenterTab] =
     useState<PersonalCenterTab>("achievements");
   const [emailModalOpen, setEmailModalOpen] = useState(false);
+  const [versionModalOpen, setVersionModalOpen] = useState(false);
+  const [versionInfo, setVersionInfo] = useState<VersionApiResponse | null>(null);
+  const [clientRemoteCheck, setClientRemoteCheck] = useState<RemoteVersionCheck | null>(null);
+  const [checkingVersion, setCheckingVersion] = useState(false);
+  const [triggeringUpdate, setTriggeringUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateNeedsForce, setUpdateNeedsForce] = useState(false);
+  const updatePollingRef = useRef<number | null>(null);
   const [rankingsOpen, setRankingsOpen] = useState(false);
   const [rankingsTab, setRankingsTab] = useState<"rankings" | "gallery">(
     "rankings",
@@ -1193,6 +1223,206 @@ export default function App() {
 
   const use3D = isDesktop && !webglFailed;
 
+  const checkClientGithubFallback = useCallback(
+    async (baseBuild: AppBuildInfo): Promise<RemoteVersionCheck | null> => {
+      const repo = baseBuild.repo || "JayHome137/TexasHoldem";
+      const branch = baseBuild.branch || "main";
+      const [owner, repoName] = repo.split("/");
+      if (!owner || !repoName) return null;
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/commits/${encodeURIComponent(branch)}`,
+          {
+            headers: { Accept: "application/vnd.github+json" },
+            signal: controller.signal,
+          },
+        );
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          sha?: string;
+          html_url?: string;
+          commit?: {
+            message?: string;
+            committer?: { date?: string };
+            author?: { date?: string };
+          };
+        };
+        const latestSha = typeof data.sha === "string" ? data.sha : "";
+        if (!latestSha) return null;
+        const hasUpdate = isUpdateNewer(baseBuild.commitSha, latestSha);
+        const firstLine = String(data.commit?.message ?? "")
+          .split("\n")[0]
+          .trim();
+        return {
+          status: hasUpdate ? "update_available" : "up_to_date",
+          checkedAt: Date.now(),
+          source: "client",
+          latestSha,
+          latestShortSha: latestSha.slice(0, 7),
+          latestMessage: firstLine,
+          latestDate:
+            data.commit?.committer?.date || data.commit?.author?.date || undefined,
+          compareUrl:
+            hasUpdate && baseBuild.commitSha !== "unknown"
+              ? `https://github.com/${repo}/compare/${baseBuild.shortSha}...${latestSha.slice(0, 7)}`
+              : data.html_url || `https://github.com/${repo}/commits/${branch}`,
+        };
+      } catch {
+        return null;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    },
+    [],
+  );
+
+  const fetchVersionInfo = useCallback(
+    async (refresh = false): Promise<VersionApiResponse | null> => {
+      setCheckingVersion(true);
+      try {
+        const res = await fetch(
+          getApiUrl(refresh ? "/api/version?refresh=1" : "/api/version"),
+          { cache: "no-store" },
+        );
+        if (!res.ok) return null;
+        const data = (await res.json()) as VersionApiResponse;
+        setVersionInfo(data);
+        if (
+          data.remote.status === "offline" ||
+          data.remote.status === "error"
+        ) {
+          const browserCheck = await checkClientGithubFallback(data.current);
+          if (browserCheck) {
+            setClientRemoteCheck(browserCheck);
+          }
+        } else {
+          setClientRemoteCheck(null);
+        }
+        return data;
+      } catch {
+        const browserCheck = await checkClientGithubFallback(CLIENT_BUILD_INFO);
+        if (browserCheck) {
+          setClientRemoteCheck(browserCheck);
+        }
+        return null;
+      } finally {
+        setCheckingVersion(false);
+      }
+    },
+    [checkClientGithubFallback],
+  );
+
+  useEffect(() => {
+    void fetchVersionInfo(false);
+    const interval = window.setInterval(() => {
+      void fetchVersionInfo(false);
+    }, 15 * 60 * 1000);
+    return () => {
+      window.clearInterval(interval);
+      if (updatePollingRef.current !== null) {
+        window.clearInterval(updatePollingRef.current);
+        updatePollingRef.current = null;
+      }
+    };
+  }, [fetchVersionInfo]);
+
+  const stopUpdatePolling = useCallback(() => {
+    if (updatePollingRef.current !== null) {
+      window.clearInterval(updatePollingRef.current);
+      updatePollingRef.current = null;
+    }
+  }, []);
+
+  const handleTriggerManualUpdate = useCallback(
+    async (force = false) => {
+      setTriggeringUpdate(true);
+      setUpdateError(null);
+      setUpdateNeedsForce(false);
+      try {
+        const effectiveRemoteNow = clientRemoteCheck ?? versionInfo?.remote ?? null;
+        const res = await fetch(getApiUrl("/api/system/update"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Player-Id": playerId,
+          },
+          body: JSON.stringify({
+            force,
+            targetSha: effectiveRemoteNow?.latestSha ?? null,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          needsForce?: boolean;
+          activeTablesCount?: number;
+          job?: VersionApiResponse["updateJob"];
+        };
+        if (res.status === 409 && data.needsForce) {
+          setUpdateNeedsForce(true);
+          setUpdateError(data.error ?? "当前有进行中的牌桌");
+          return;
+        }
+        if (!res.ok || !data.ok) {
+          setUpdateError(data.error ?? "触发手动更新失败");
+          return;
+        }
+        if (data.job) {
+          setVersionInfo((prev) =>
+            prev ? { ...prev, updateJob: data.job! } : prev,
+          );
+        }
+        stopUpdatePolling();
+        updatePollingRef.current = window.setInterval(() => {
+          void fetchVersionInfo(false).then((latest) => {
+            if (!latest) return;
+            const reloaded = isUpdateNewer(
+              CLIENT_BUILD_INFO.commitSha,
+              latest.current.commitSha,
+            );
+            if (
+              reloaded ||
+              latest.updateJob.status === "succeeded" ||
+              latest.updateJob.status === "failed"
+            ) {
+              stopUpdatePolling();
+            }
+          });
+        }, 2500);
+      } catch {
+        setUpdateError("无法连接服务器触发更新");
+      } finally {
+        setTriggeringUpdate(false);
+      }
+    },
+    [
+      clientRemoteCheck,
+      versionInfo?.remote,
+      playerId,
+      stopUpdatePolling,
+      fetchVersionInfo,
+    ],
+  );
+
+  const effectiveRemoteCheck =
+    versionInfo &&
+    versionInfo.remote.status !== "offline" &&
+    versionInfo.remote.status !== "error"
+      ? versionInfo.remote
+      : clientRemoteCheck ?? versionInfo?.remote ?? null;
+
+  const clientNeedsReload = Boolean(
+    versionInfo &&
+      isUpdateNewer(CLIENT_BUILD_INFO.commitSha, versionInfo.current.commitSha),
+  );
+  const hasUpdateAvailable =
+    clientNeedsReload || effectiveRemoteCheck?.status === "update_available";
+  const displayVersionLabel = formatShortVersion(
+    versionInfo?.current ?? CLIENT_BUILD_INFO,
+  );
+
   const handleDismissInvite = useCallback(() => {
     setInvitedRoomId(null);
     if (window.location.search.includes("room=")) {
@@ -1225,6 +1455,12 @@ export default function App() {
       onOpenCardGallery={() => {
         setRankingsTab("gallery");
         setRankingsOpen(true);
+      }}
+      versionLabel={displayVersionLabel}
+      hasUpdateAvailable={hasUpdateAvailable}
+      onOpenVersionModal={() => {
+        setVersionModalOpen(true);
+        void fetchVersionInfo(true);
       }}
     />
   );
@@ -1266,8 +1502,17 @@ export default function App() {
             bgmEnabled={bgmEnabled}
             isDesktop={use3D}
             externalModalOpen={
-              personalCenterOpen || rankingsOpen || emailModalOpen
+              personalCenterOpen ||
+              rankingsOpen ||
+              emailModalOpen ||
+              versionModalOpen
             }
+            versionLabel={displayVersionLabel}
+            hasUpdateAvailable={hasUpdateAvailable}
+            onOpenVersionModal={() => {
+              setVersionModalOpen(true);
+              void fetchVersionInfo(true);
+            }}
             isReconnecting={wsStatus === "reconnecting"}
             cameraPreset={cameraPreset}
             onToggleCameraPreset={handleToggleCameraPreset}
@@ -1409,6 +1654,22 @@ export default function App() {
         localAchievementDates={currentAchievementDates}
         onClose={() => setEmailModalOpen(false)}
         onSuccess={handleEmailAuthSuccess}
+      />
+
+      <VersionUpdateModal
+        open={versionModalOpen}
+        clientBuild={CLIENT_BUILD_INFO}
+        serverInfo={versionInfo}
+        effectiveRemote={effectiveRemoteCheck}
+        clientNeedsReload={clientNeedsReload}
+        checking={checkingVersion}
+        updating={triggeringUpdate}
+        updateError={updateError}
+        needsForceConfirm={updateNeedsForce}
+        onCheckNow={() => void fetchVersionInfo(true)}
+        onTriggerUpdate={(force) => void handleTriggerManualUpdate(force)}
+        onReloadClient={() => window.location.reload()}
+        onClose={() => setVersionModalOpen(false)}
       />
 
       <HandRankingsModal

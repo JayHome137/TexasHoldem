@@ -37,6 +37,7 @@ interface SeatNodeProps {
   nudgeFx?: SeatNudgeFx | null;
   isNewlyJoined?: boolean;
   compact?: boolean;
+  dockSide?: 'top' | 'left' | 'right';
   canRemoveBot?: boolean;
   squidRemaining?: number | null;
   syncedProfile?: ResolvedPlayerAvatarProfile | null;
@@ -68,6 +69,7 @@ export function SeatNode({
   nudgeFx = null,
   isNewlyJoined = false,
   compact = false,
+  dockSide = 'top',
   canRemoveBot = false,
   squidRemaining = null,
   syncedProfile = null,
@@ -465,11 +467,32 @@ export function SeatNode({
     );
   }
 
-  // Opponent Plate positioned in upper perimeter
+  // Opponent Plate positioned on left/right edge rail (desktop) or compact top strip (mobile)
+  const isSideDocked = dockSide === 'left' || dockSide === 'right';
+  const alignClass =
+    dockSide === 'left'
+      ? 'items-start'
+      : dockSide === 'right'
+        ? 'items-end'
+        : 'items-center';
+  const bubblePosClass =
+    dockSide === 'left'
+      ? 'left-2'
+      : dockSide === 'right'
+        ? 'right-2'
+        : 'left-1/2 -translate-x-1/2';
+  const bubbleTailPosClass =
+    dockSide === 'left'
+      ? 'left-5'
+      : dockSide === 'right'
+        ? 'right-5'
+        : 'left-1/2 -translate-x-1/2';
+
   return (
     <div
       data-testid={`seat-${player.id}`}
-      className={`relative flex flex-col items-center gap-1 transition-opacity duration-200 ${
+      data-dock-side={dockSide}
+      className={`relative flex flex-col ${alignClass} gap-1 transition-opacity duration-200 ${
         impactFx ? 'z-30' : ''
       } ${!player.connected && !player.isBot ? 'opacity-60' : ''} ${
         isNewlyJoined ? 'animate-seat-enter' : ''
@@ -479,8 +502,12 @@ export function SeatNode({
         data-seat-anchor={player.id}
         data-folded={isFolded ? 'true' : undefined}
         className={`relative overflow-visible ${impactFx ? 'z-30' : ''} ${
-          compact ? 'min-w-[162px] sm:min-w-[176px]' : 'min-w-[168px] sm:min-w-[206px]'
-        } rounded-md px-2.5 py-2 backdrop-blur-md transition-all ${
+          isSideDocked
+            ? 'w-[162px] xl:w-[174px] px-2 py-1.5'
+            : compact
+              ? 'min-w-[138px] sm:min-w-[166px] px-2 py-1.5'
+              : 'min-w-[144px] sm:min-w-[176px] px-2.5 py-1.5'
+        } rounded-md backdrop-blur-md transition-all ${
           isWinner
             ? 'border border-[#D4A853]/85 bg-[#121613]/92 animate-chip-impact'
             : isTurn
@@ -742,7 +769,7 @@ export function SeatNode({
             data-testid={`chat-bubble-${player.id}`}
             data-bubble-offset-x={bubbleJitter?.offsetX ?? 0}
             style={bubbleStyle}
-            className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 -translate-x-1/2 select-none text-[30px] leading-none tracking-tight drop-shadow-[0_6px_14px_rgba(0,0,0,0.82)] animate-emote-pop"
+            className={`pointer-events-none absolute bottom-full ${bubblePosClass} z-50 mb-1.5 select-none text-[28px] leading-none tracking-tight drop-shadow-[0_6px_14px_rgba(0,0,0,0.82)] animate-emote-pop`}
           >
             {chatBubble.text}
           </div>
@@ -753,21 +780,21 @@ export function SeatNode({
             data-testid={`chat-bubble-${player.id}`}
             data-bubble-offset-x={bubbleJitter?.offsetX ?? 0}
             style={bubbleStyle}
-            className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[200px] -translate-x-1/2 rounded-xl border border-white/[0.16] bg-[#0D1114]/94 backdrop-blur-md px-3 py-1.5 text-xs font-medium text-[#F5F2EB] shadow-[0_10px_28px_rgba(0,0,0,0.65)] animate-chat-bubble"
+            className={`pointer-events-none absolute bottom-full ${bubblePosClass} z-50 mb-2 w-max max-w-[192px] rounded-xl border border-white/[0.16] bg-[#0D1114]/94 backdrop-blur-md px-3 py-1.5 text-xs font-medium text-[#F5F2EB] shadow-[0_10px_28px_rgba(0,0,0,0.65)] animate-chat-bubble`}
           >
             <span className="block break-words leading-snug text-center">{chatBubble.text}</span>
             <span
               aria-hidden="true"
-              className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-b border-r border-white/[0.16] bg-[#0D1114]"
+              className={`absolute -bottom-1 ${bubbleTailPosClass} h-2 w-2 rotate-45 border-b border-r border-white/[0.16] bg-[#0D1114]`}
             />
           </div>
         ))}
 
-      {/* Persistent Current-Street Action & Bet Pill (remains readable throughout the street) */}
-      {persistentActionText && (
+      {/* Persistent Current-Street Action & Bet Pill (remains readable throughout the street; tucked inline on compact mobile grids) */}
+      {persistentActionText && !(dockSide === 'top' && compact) && (
         <div
           data-testid={`seat-street-action-${player.id}`}
-          className={`pointer-events-none inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-num text-[10.5px] font-semibold shadow-[0_3px_10px_rgba(0,0,0,0.5)] backdrop-blur-sm ${persistentActionTone}`}
+          className={`pointer-events-none inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono-num text-[10px] font-semibold shadow-[0_3px_10px_rgba(0,0,0,0.5)] backdrop-blur-sm ${persistentActionTone}`}
         >
           <span>{persistentActionText}</span>
           {player.currentBet > 0 && !persistentActionText.includes(String(player.currentBet)) && (
@@ -778,7 +805,11 @@ export function SeatNode({
 
       {/* Showdown / All-in / Manually Revealed Opponent Cards + Hand Category */}
       {player.holeCards && player.holeCards.length > 0 ? (
-        <div className="flex flex-col items-center gap-1 animate-deal">
+        <div
+          className={`flex ${
+            isSideDocked ? 'flex-row items-center gap-1.5' : 'flex-col items-center gap-1'
+          } animate-deal`}
+        >
           <div className="flex items-center gap-1">
             {player.holeCards.map((card, idx) => (
               <PlayingCard
@@ -795,13 +826,13 @@ export function SeatNode({
             ))}
           </div>
           {player.folded ? (
-            <span className="rounded bg-[#0A0D0F]/85 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-[#8C9691]">
+            <span className="rounded bg-[#0A0D0F]/85 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-[#8C9691] whitespace-nowrap">
               弃牌亮牌
             </span>
           ) : player.handEvaluation?.categoryName ? (
             <span
               data-testid={`opponent-hand-cat-${player.id}`}
-              className={`rounded bg-[#0A0D0F]/90 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide ${
+              className={`rounded bg-[#0A0D0F]/90 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide whitespace-nowrap ${
                 isWinner ? 'text-[#F3DFAC]' : 'text-[#A5B0AA]'
               }`}
             >
@@ -809,7 +840,7 @@ export function SeatNode({
             </span>
           ) : null}
         </div>
-      ) : player.inHand && !player.folded && player.cardCount > 0 ? (
+      ) : player.inHand && !player.folded && player.cardCount > 0 && !compact ? (
         <div className="md:hidden flex items-center gap-0.5" aria-hidden="true">
           <div className="h-6 w-4 rounded-[3px] border border-[#D4A853]/50 bg-[#12382A]" />
           <div className="h-6 w-4 rounded-[3px] border border-[#D4A853]/50 bg-[#12382A]" />

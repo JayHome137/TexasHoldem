@@ -13,6 +13,7 @@ COPY package.json ./
 RUN npm config set registry "${NPM_REGISTRY}" && npm install --no-audit --no-fund
 
 COPY index.html tsconfig.json vite.config.ts server.ts ./
+COPY scripts/generate-build-info.mjs ./scripts/generate-build-info.mjs
 COPY src ./src
 COPY server ./server
 

@@ -61,6 +61,7 @@ import {
 } from './BlindSettingsModal';
 import { BotRosterModal } from './BotRosterModal';
 import { ChipStackVisual2D } from './ChipStack2D';
+import { CommunityBoardPanel } from './CommunityBoardPanel';
 import { type SessionReviewFetchResult, HandReviewModal } from './HandReviewModal';
 import { PlayerProfileModal } from './PlayerProfileModal';
 import { PlayingCard } from './PlayingCard';
@@ -136,6 +137,9 @@ interface PokerTableProps {
   onConfigureBotChat: (
     params: BotChatConfigRequest
   ) => Promise<{ ok: boolean; error?: string; status?: BotChatStatus }>;
+  versionLabel?: string;
+  hasUpdateAvailable?: boolean;
+  onOpenVersionModal?: () => void;
 }
 
 const PHASE_LABELS = PHASE_STAGE_LABELS;
@@ -193,6 +197,9 @@ export function PokerTable({
   onAction,
   onSendChat,
   onConfigureBotChat,
+  versionLabel,
+  hasUpdateAvailable = false,
+  onOpenVersionModal,
 }: PokerTableProps) {
   const [now, setNow] = useState(() => Date.now());
   const [chatNow, setChatNow] = useState(() => Date.now());
@@ -202,6 +209,7 @@ export function PokerTable({
   const [blindModalOpen, setBlindModalOpen] = useState(false);
   const [blindModalTab, setBlindModalTab] = useState<SettingsTab>('blinds');
   const [squidSettlementOpen, setSquidSettlementOpen] = useState(false);
+  const [boardCollapsed, setBoardCollapsed] = useState(false);
   const seenSettlementIdRef = useRef<string | null>(null);
   const [botRosterModalOpen, setBotRosterModalOpen] = useState(false);
   const [fillingBots, setFillingBots] = useState(false);
@@ -1039,6 +1047,32 @@ export function PokerTable({
             <span className="hidden sm:inline">设置</span>
           </button>
 
+          {versionLabel && onOpenVersionModal && (
+            <button
+              type="button"
+              data-testid="table-version-btn"
+              onClick={onOpenVersionModal}
+              title={hasUpdateAvailable ? '发现新版本，点击查看与手动更新' : `当前版本 ${versionLabel}`}
+              aria-label={hasUpdateAvailable ? '发现新版本，点击查看更新' : '查看版本与更新'}
+              className={`touch-manipulation relative ${
+                hasUpdateAvailable ? 'inline-flex' : 'hidden md:inline-flex'
+              } h-7 items-center gap-1 rounded-full border px-2 font-mono-num text-[10.5px] transition-colors whitespace-nowrap cursor-pointer ${
+                hasUpdateAvailable
+                  ? 'border-[#D4A853]/70 bg-[#D4A853]/16 text-[#FCE29F] hover:bg-[#D4A853]/25'
+                  : 'border-white/[0.1] bg-white/[0.03] text-[#8E9893] hover:border-white/[0.2] hover:text-[#E5E2D9]'
+              }`}
+            >
+              <span>{versionLabel.split(' · ')[0]}</span>
+              {hasUpdateAvailable && (
+                <span
+                  data-testid="table-update-dot"
+                  className="h-1.5 w-1.5 rounded-full bg-[#F59E0B] animate-pulse"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             data-testid="toggle-bgm-btn"
@@ -1358,16 +1392,32 @@ export function PokerTable({
             );
           })()}
 
-          <section
-            aria-label="对手座位"
-            className="pointer-events-auto relative z-40 mt-1 sm:mt-2 flex flex-wrap items-start justify-center gap-2 sm:gap-3"
-          >
-            {opponents.length === 0 ? (
-              <div className="rounded border border-white/[0.08] bg-[#0B0D0E]/88 px-4 py-2 text-center text-xs text-[#9BA5A0]">
+          {/* Desktop Dedicated 2D Community Cards Showcase (unobstructed center display) */}
+          {isDesktop && (
+            <CommunityBoardPanel
+              communityCards={table.communityCards}
+              phase={table.phase}
+              allInRunout={table.allInRunout}
+              pot={table.pot}
+              sidePots={table.sidePots}
+              highlightedCards={highlightedCards}
+              handEvaluationName={table.myHandEvaluation?.categoryName ?? null}
+              collapsed={boardCollapsed}
+              onToggleCollapsed={() => setBoardCollapsed((prev) => !prev)}
+            />
+          )}
+
+          {/* Opponents: On Desktop, dock neatly along Left & Right screen edges so center felt & cards stay 100% clear; on Mobile, keep compact top strip */}
+          {isDesktop ? (
+            opponents.length === 0 ? (
+              <div className="pointer-events-auto rounded border border-white/[0.08] bg-[#0B0D0E]/88 px-4 py-2 text-center text-xs text-[#9BA5A0]">
                 当前牌桌仅你 1 人 · 2 人以上即可开局，可复制邀请或添加陪练
               </div>
-            ) : (
-              opponents.map((opp) => {
+            ) : (() => {
+              const leftCount = Math.ceil(opponents.length / 2);
+              const leftOpponents = opponents.slice(0, leftCount);
+              const rightOpponents = opponents.slice(leftCount);
+              const renderEdgeOpponent = (opp: ClientPlayerView, side: 'left' | 'right') => {
                 const win = winnerMap.get(opp.id);
                 const oppProfile = resolvePlayerAvatarProfile(opp, leaderboard);
                 return (
@@ -1377,6 +1427,7 @@ export function PokerTable({
                     positionLabel={seatPositionMap.get(opp.id)}
                     syncedProfile={oppProfile}
                     isSelf={false}
+                    dockSide={side}
                     isTurn={table.currentTurnPlayerId === opp.id}
                     isDealer={displayDealerSeat === opp.seatIndex}
                     isSmallBlind={displaySbSeat === opp.seatIndex}
@@ -1390,7 +1441,7 @@ export function PokerTable({
                     impactFx={impactFxMap[opp.id] ?? null}
                     nudgeFx={nudgeFxMap[opp.id] ?? null}
                     isNewlyJoined={Boolean(newlyJoinedIds[opp.id])}
-                    compact={compactOpponents}
+                    compact
                     canRemoveBot={canRemoveBots}
                     squidRemaining={
                       table.squidGame?.roundActive ? table.squidGame.remainingSquids : null
@@ -1400,9 +1451,82 @@ export function PokerTable({
                     onInspectPlayer={setInspectedPlayerId}
                   />
                 );
-              })
-            )}
-          </section>
+              };
+
+              return (
+                <>
+                  <aside
+                    data-testid="opponent-rail-left"
+                    aria-label="左侧对手座位"
+                    className={`pointer-events-auto fixed left-2.5 xl:left-4 top-16 bottom-44 z-30 flex flex-col-reverse justify-center gap-2.5 py-2 ${
+                      leftOpponents.length > 5 ? 'overflow-y-auto pr-1' : 'overflow-visible'
+                    }`}
+                  >
+                    {leftOpponents.map((opp) => renderEdgeOpponent(opp, 'left'))}
+                  </aside>
+
+                  {rightOpponents.length > 0 && (
+                    <aside
+                      data-testid="opponent-rail-right"
+                      aria-label="右侧对手座位"
+                      className={`pointer-events-auto fixed right-2.5 xl:right-4 top-16 bottom-44 z-30 flex flex-col justify-center gap-2.5 py-2 ${
+                        rightOpponents.length > 5 ? 'overflow-y-auto pl-1' : 'overflow-visible'
+                      }`}
+                    >
+                      {rightOpponents.map((opp) => renderEdgeOpponent(opp, 'right'))}
+                    </aside>
+                  )}
+                </>
+              );
+            })()
+          ) : (
+            <section
+              aria-label="对手座位"
+              className="pointer-events-auto relative z-40 mt-0.5 flex flex-wrap items-start justify-center gap-1.5"
+            >
+              {opponents.length === 0 ? (
+                <div className="rounded border border-white/[0.08] bg-[#0B0D0E]/88 px-4 py-2 text-center text-xs text-[#9BA5A0]">
+                  当前牌桌仅你 1 人 · 2 人以上即可开局，可复制邀请或添加陪练
+                </div>
+              ) : (
+                opponents.map((opp) => {
+                  const win = winnerMap.get(opp.id);
+                  const oppProfile = resolvePlayerAvatarProfile(opp, leaderboard);
+                  return (
+                    <SeatNode
+                      key={opp.id}
+                      player={opp}
+                      positionLabel={seatPositionMap.get(opp.id)}
+                      syncedProfile={oppProfile}
+                      isSelf={false}
+                      dockSide="top"
+                      isTurn={table.currentTurnPlayerId === opp.id}
+                      isDealer={displayDealerSeat === opp.seatIndex}
+                      isSmallBlind={displaySbSeat === opp.seatIndex}
+                      isBigBlind={displayBbSeat === opp.seatIndex}
+                      isWinner={Boolean(win)}
+                      winAmount={win?.amount}
+                      highlightedCards={highlightedCards}
+                      secondsRemaining={getSecondsLeft(opp.id)}
+                      turnTimeoutSec={table.turnTimeoutSec}
+                      chatBubble={activeBubbles.get(opp.id) ?? null}
+                      impactFx={impactFxMap[opp.id] ?? null}
+                      nudgeFx={nudgeFxMap[opp.id] ?? null}
+                      isNewlyJoined={Boolean(newlyJoinedIds[opp.id])}
+                      compact={compactOpponents}
+                      canRemoveBot={canRemoveBots}
+                      squidRemaining={
+                        table.squidGame?.roundActive ? table.squidGame.remainingSquids : null
+                      }
+                      onRemoveBot={onRemoveBot}
+                      onNudgePlayer={onNudgePlayer}
+                      onInspectPlayer={setInspectedPlayerId}
+                    />
+                  );
+                })
+              )}
+            </section>
+          )}
         </div>
 
         {/* Center: Clean 2D Felt Board on Mobile (<768px) or Open 3D Arena on Desktop */}

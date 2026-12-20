@@ -105,6 +105,7 @@ import {
   isBotStrategyMode,
 } from "./src/shared/botPersonalities";
 import { updateSquidGameSettings } from "./src/shared/squidGame";
+import { UpdateManager, loadServerBuildInfo } from "./server/updateManager";
 import type {
   AnteMode,
   BlindScheduleConfig,
@@ -273,6 +274,22 @@ const personaAiLimiter = new SlidingWindowRateLimiter({
 const wsMessageLimiter = new SlidingWindowRateLimiter({
   maxRequests: 45,
   windowMs: 10 * 1000,
+});
+const systemUpdateLimiter = new SlidingWindowRateLimiter({
+  maxRequests: 5,
+  windowMs: 10 * 60 * 1000,
+});
+
+const serverBuildInfo = loadServerBuildInfo([
+  __dirname,
+  path.resolve(process.cwd(), "dist"),
+]);
+const updateManager = new UpdateManager({
+  buildInfo: serverBuildInfo,
+  dataDir: process.env.DATA_DIR?.trim() || path.resolve(process.cwd(), "data"),
+  triggerFilePath: process.env.UPDATE_TRIGGER_FILE,
+  statusFilePath: process.env.UPDATE_STATUS_FILE,
+  updateCommand: process.env.UPDATE_COMMAND,
 });
 
 const rooms = new Map<string, RoomContext>();
@@ -1630,6 +1647,8 @@ async function startServer() {
     }
     res.status(dbOk ? 200 : 503).json({
       ok: dbOk,
+      version: serverBuildInfo.version,
+      commitSha: serverBuildInfo.shortSha,
       uptimeSec: Math.floor((Date.now() - SERVER_STARTED_AT) / 1000),
       rooms: rooms.size,
       humans,
@@ -1680,6 +1699,82 @@ async function startServer() {
         misses: sharedGtoSpotCache.misses,
       },
     });
+  });
+
+  app.get("/api/version", async (req, res) => {
+    const refresh =
+      req.query.refresh === "1" || req.query.refresh === "true";
+    const activeTablesCount = Array.from(rooms.values()).filter(
+      (ctx) =>
+        ctx.state.phase !== "waiting" &&
+        ctx.state.players.some((p) => !p.isBot && p.connected),
+    ).length;
+    const payload = await updateManager.getVersionPayload({
+      refresh,
+      activeTablesCount,
+    });
+    res.json(payload);
+  });
+
+  app.post("/api/system/update", (req, res) => {
+    const ip = getClientIp(req);
+    const rate = systemUpdateLimiter.consume(ip);
+    if (!rate.allowed) {
+      runtimeMetrics.rateLimitRejections += 1;
+      res.status(429).json({
+        ok: false,
+        error: `操作过于频繁，请 ${rate.retryAfterSec} 秒后再试`,
+      });
+      return;
+    }
+
+    const expectedToken = process.env.UPDATE_ADMIN_TOKEN?.trim();
+    if (expectedToken) {
+      const provided =
+        typeof req.headers["x-update-token"] === "string"
+          ? req.headers["x-update-token"].trim()
+          : typeof req.body?.token === "string"
+            ? req.body.token.trim()
+            : "";
+      if (!provided || provided !== expectedToken) {
+        res.status(403).json({ ok: false, error: "更新口令无效" });
+        return;
+      }
+    }
+
+    const activeTablesCount = Array.from(rooms.values()).filter(
+      (ctx) =>
+        ctx.state.phase !== "waiting" &&
+        ctx.state.players.some((p) => !p.isBot && p.connected),
+    ).length;
+    const force = Boolean(req.body?.force);
+    if (activeTablesCount > 0 && !force) {
+      res.status(409).json({
+        ok: false,
+        needsForce: true,
+        activeTablesCount,
+        error: `当前有 ${activeTablesCount} 张牌桌正在对局中，确认后可强制更新`,
+      });
+      return;
+    }
+
+    const requestedBy =
+      typeof req.headers["x-player-id"] === "string"
+        ? req.headers["x-player-id"].trim().slice(0, 48)
+        : ip;
+    const targetSha =
+      typeof req.body?.targetSha === "string"
+        ? req.body.targetSha.trim().slice(0, 40)
+        : null;
+    const result = updateManager.triggerManualUpdate({
+      requestedBy,
+      targetSha,
+    });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error, job: result.job });
+      return;
+    }
+    res.status(202).json({ ok: true, job: result.job });
   });
 
   const extractBearerToken = (req: express.Request): string | null => {

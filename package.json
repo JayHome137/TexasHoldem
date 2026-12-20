@@ -2,22 +2,23 @@
   "name": "velvet-holdem",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "engines": {
     "node": ">=22.5.0"
   },
   "scripts": {
     "dev": "tsx server.ts",
+    "build:info": "node scripts/generate-build-info.mjs",
     "build:client": "vite build",
     "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs && esbuild server/decisionWorker.ts --bundle --platform=node --format=esm --minify --outfile=dist/decision-worker.mjs",
-    "build": "npm run build:client && npm run build:server",
+    "build": "npm run build:client && npm run build:server && npm run build:info",
     "start": "node dist/server.mjs",
     "preview": "vite preview",
     "test:advisor": "tsx scripts/compare-advisor.ts",
     "test:compare": "tsx scripts/compare-bots.ts",
     "test:simulation": "tsx scripts/simulate-bots.ts",
-    "test": "node --test --import tsx server/authStore.test.ts server/botAi.test.ts server/squidBotAi.test.ts server/botChat.test.ts server/roomAuth.test.ts server/backend.test.ts server/handReview.test.ts server/opponentProfiler.test.ts server/personaAi.test.ts server/gtoSolver.test.ts server/riverCfr.test.ts server/decisionPipeline.test.ts src/shared/pokerEngine.test.ts src/shared/squidGame.test.ts src/shared/handEvaluator.test.ts src/shared/achievements.test.ts src/shared/avatarUtils.test.ts src/shared/chatUtils.test.ts src/shared/handHistorySync.test.ts src/shared/handExport.test.ts src/shared/playerProfile.test.ts src/shared/playerInsights.test.ts src/shared/sessionReview.test.ts src/shared/gtoWorkbench.test.ts src/shared/potTrendUtils.test.ts src/shared/tableOverview.test.ts src/shared/tableHotkeys.test.ts src/utils/soundFx.test.ts src/utils/avatarImpactFx.test.ts",
+    "test": "node --test --import tsx server/authStore.test.ts server/botAi.test.ts server/squidBotAi.test.ts server/botChat.test.ts server/roomAuth.test.ts server/backend.test.ts server/handReview.test.ts server/opponentProfiler.test.ts server/personaAi.test.ts server/gtoSolver.test.ts server/riverCfr.test.ts server/decisionPipeline.test.ts server/updateManager.test.ts src/shared/pokerEngine.test.ts src/shared/squidGame.test.ts src/shared/handEvaluator.test.ts src/shared/achievements.test.ts src/shared/avatarUtils.test.ts src/shared/chatUtils.test.ts src/shared/handHistorySync.test.ts src/shared/handExport.test.ts src/shared/playerProfile.test.ts src/shared/playerInsights.test.ts src/shared/sessionReview.test.ts src/shared/gtoWorkbench.test.ts src/shared/potTrendUtils.test.ts src/shared/tableOverview.test.ts src/shared/tableHotkeys.test.ts src/utils/soundFx.test.ts src/utils/avatarImpactFx.test.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
