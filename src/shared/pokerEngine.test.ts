@@ -9,6 +9,7 @@ import {
   createTableState,
   DEFAULT_TURN_TIMEOUT_SEC,
   getAvailableActions,
+  getMaxRebuyChips,
   rebuyPlayerChips,
   rebuyPlayerChipsDetailed,
   rebindPlayerIdInTable,
@@ -993,12 +994,22 @@ test('custom rebuy allows busted players to enter custom chip amounts and respec
   addPlayerToTable(table, { id: 'p1', name: 'Hero', chips: 0 });
   addPlayerToTable(table, { id: 'p2', name: 'Villain', chips: 2000 });
 
-  // Rejects invalid / below-BB / above-cap amounts
+  // Rejects invalid / below-BB / above-cap (5x startingChips = 10,000) amounts
   assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 10).ok, false);
-  assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 250_000).ok, false);
+  assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 10_001).ok, false);
   assert.equal(rebuyPlayerChipsDetailed(table, 'p1', Number.NaN).ok, false);
 
-  // Busted player can custom-rebuy to any amount in [BB, 200_000], even higher than startingChips
+  // Cap scales with startingChips: 200,000 default -> up to 1,000,000
+  assert.equal(getMaxRebuyChips(2000), 10_000);
+  assert.equal(getMaxRebuyChips(200_000), 1_000_000);
+
+  // Busted player can custom-rebuy up to exactly 5x startingChips
+  const resMax = rebuyPlayerChipsDetailed(table, 'p1', 10_000);
+  assert.equal(resMax.ok, true);
+  assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 10_000);
+  table.players.find((p) => p.id === 'p1')!.chips = 0;
+
+  // Busted player can custom-rebuy to any amount in [BB, 5x], even higher than startingChips
   const resHigh = rebuyPlayerChipsDetailed(table, 'p1', 6500);
   assert.equal(resHigh.ok, true);
   assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 6500);

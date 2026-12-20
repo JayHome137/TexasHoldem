@@ -44,7 +44,12 @@ import {
 } from './squidGame';
 
 export const STARTING_CHIPS = 2000;
-export const MAX_REBUY_CHIPS = 200_000;
+export const MAX_REBUY_MULTIPLIER = 5;
+
+/** Custom rebuy cap = 5x the table's configured starting chips (e.g. 200,000 -> 1,000,000). */
+export function getMaxRebuyChips(startingChips: number): number {
+  return Math.max(1, Math.floor(startingChips)) * MAX_REBUY_MULTIPLIER;
+}
 export const DEFAULT_SMALL_BLIND = 10;
 export const DEFAULT_BIG_BLIND = 20;
 export const DEFAULT_TURN_TIMEOUT_SEC = 30;
@@ -1018,10 +1023,11 @@ export function rebuyPlayerChipsDetailed(
     }
     const minRebuy = Math.max(1, state.bigBlind);
     const target = Math.floor(customTargetChips);
-    if (target < minRebuy || target > MAX_REBUY_CHIPS) {
+    const maxRebuy = getMaxRebuyChips(state.startingChips);
+    if (target < minRebuy || target > maxRebuy) {
       return {
         ok: false,
-        error: `补码金额需在 ${minRebuy.toLocaleString()} 至 ${MAX_REBUY_CHIPS.toLocaleString()} 之间`,
+        error: `补码金额需在 ${minRebuy.toLocaleString()} 至 ${maxRebuy.toLocaleString()} 之间`,
       };
     }
     const isBusted = player.chips < state.bigBlind;

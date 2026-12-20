@@ -28,7 +28,7 @@ import {
   resolvePlayerAvatarProfile,
   type ResolvedPlayerAvatarProfile,
 } from '../shared/playerProfile';
-import { canPauseSoloBotTable, resolveNextHandStarter } from '../shared/pokerEngine';
+import { canPauseSoloBotTable, getMaxRebuyChips, resolveNextHandStarter } from '../shared/pokerEngine';
 import { resolveTableHotkeyAction } from '../shared/tableHotkeys';
 import {
   getHandOverviewStats,
@@ -713,18 +713,19 @@ export function PokerTable({
     table.bigBlind,
     (selfPlayer?.chips ?? 0) + 1
   );
+  const customRebuyMax = getMaxRebuyChips(table.startingChips);
   const customRebuyPresets = useMemo(() => {
     const base = table.startingChips;
     const raw = [
       Math.max(table.bigBlind * 10, Math.round(base * 0.5)),
       base,
-      Math.min(200_000, base * 2),
-      Math.min(200_000, base * 5),
+      Math.min(customRebuyMax, base * 2),
+      customRebuyMax,
     ];
-    return Array.from(new Set(raw.filter((v) => v >= customRebuyMin && v <= 200_000))).sort(
-      (a, b) => a - b
-    );
-  }, [table.startingChips, table.bigBlind, customRebuyMin]);
+    return Array.from(
+      new Set(raw.filter((v) => v >= customRebuyMin && v <= customRebuyMax))
+    ).sort((a, b) => a - b);
+  }, [table.startingChips, table.bigBlind, customRebuyMin, customRebuyMax]);
 
   const handleOpenCustomRebuy = () => {
     setCustomRebuyError(null);
@@ -737,9 +738,9 @@ export function PokerTable({
     e.preventDefault();
     if (isReconnecting || !allowCustomRebuy) return;
     const parsed = Math.floor(Number(customRebuyInput));
-    if (!Number.isFinite(parsed) || parsed < customRebuyMin || parsed > 200_000) {
+    if (!Number.isFinite(parsed) || parsed < customRebuyMin || parsed > customRebuyMax) {
       setCustomRebuyError(
-        `请输入 ${customRebuyMin.toLocaleString()} 至 200,000 之间的整数`
+        `请输入 ${customRebuyMin.toLocaleString()} 至 ${customRebuyMax.toLocaleString()}（初始筹码的 5 倍）之间的整数`
       );
       return;
     }
@@ -1886,7 +1887,7 @@ export function PokerTable({
                 data-testid="custom-rebuy-input"
                 aria-label="自定义补码目标筹码数"
                 min={customRebuyMin}
-                max={200000}
+                max={customRebuyMax}
                 step={table.bigBlind}
                 value={customRebuyInput}
                 onChange={(e) => {
@@ -1999,7 +2000,7 @@ export function PokerTable({
                     data-testid="custom-rebuy-input"
                     aria-label="自定义补码筹码数"
                     min={customRebuyMin}
-                    max={200000}
+                    max={customRebuyMax}
                     step={table.bigBlind}
                     value={customRebuyInput}
                     onChange={(e) => {
