@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, KeyRound, RefreshCw, Smartphone, ShieldCheck, X } from 'lucide-react';
 import { encodeQrCodeMatrix } from '../utils/qrCodeSvg';
 
@@ -76,8 +76,10 @@ export function DeviceHandoffModal({
     }
   }, [onCreateHandoff]);
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
     if (!open) {
+      wasOpenRef.current = false;
       setTicket(null);
       setTicketError(null);
       setPinNotice(null);
@@ -85,7 +87,10 @@ export function DeviceHandoffModal({
       setCopiedKind(null);
       return;
     }
-    void fetchFreshTicket();
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      void fetchFreshTicket();
+    }
   }, [open, fetchFreshTicket]);
 
   useEffect(() => {
@@ -130,14 +135,36 @@ export function DeviceHandoffModal({
 
   const copyText = async (text: string, kind: 'code' | 'link') => {
     if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
+    let ok = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      } catch {
+        // Fall through to execCommand fallback on HTTP LAN origins
+      }
+    }
+    if (!ok) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        textarea.style.pointerEvents = 'none';
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
       setCopiedKind(kind);
       window.setTimeout(() => {
         setCopiedKind((curr) => (curr === kind ? null : curr));
       }, 2000);
-    } catch {
-      // Clipboard may be blocked on insecure HTTP origins; user can still read/scan code directly
     }
   };
 
@@ -193,7 +220,7 @@ export function DeviceHandoffModal({
       aria-modal="true"
       aria-labelledby="device-handoff-title"
       data-testid="device-handoff-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/74 backdrop-blur-sm p-4"
+      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/74 backdrop-blur-sm p-4"
       onClick={onClose}
     >
       <div

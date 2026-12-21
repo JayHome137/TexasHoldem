@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, KeyRound, Smartphone, X } from 'lucide-react';
 import type { RoomSummary } from '../shared/types';
 
@@ -33,13 +33,20 @@ export function LobbyHandoffModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setCode('');
-    setPin('');
-    setRoomId(defaultRoomId || rooms[0]?.roomId || 'CLUB01');
-    setPlayerName(defaultPlayerName || '');
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setError(null);
+      setCode('');
+      setPin('');
+      setRoomId(defaultRoomId || rooms[0]?.roomId || 'CLUB01');
+      setPlayerName(defaultPlayerName || '');
+    }
   }, [open, defaultRoomId, defaultPlayerName, rooms]);
 
   useEffect(() => {
@@ -124,7 +131,7 @@ export function LobbyHandoffModal({
       aria-modal="true"
       aria-labelledby="lobby-handoff-title"
       data-testid="lobby-handoff-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/74 backdrop-blur-sm p-4"
+      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/74 backdrop-blur-sm p-4"
       onClick={onClose}
     >
       <div
