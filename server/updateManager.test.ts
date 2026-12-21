@@ -120,7 +120,54 @@ test('UpdateManager tracks GitHub Releases, handles 404/same-version/offline, an
     });
     assert.equal(noReleasePayload.remote.status, 'up_to_date');
 
-    // Offline fallback test
+    // Offline fallback with host release cache file (LAN-sandboxed server reads latest-release.json)
+    const cacheFile = path.join(tmpDir, 'latest-release.json');
+    fs.writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        tagName: 'v1.2.7',
+        checkedAt: Date.now(),
+        releaseUrl: 'https://github.com/JayHome137/TexasHoldem/releases/tag/v1.2.7',
+      })
+    );
+    const cachedHostManager = new UpdateManager({
+      buildInfo,
+      dataDir: tmpDir,
+      triggerFilePath: triggerFile,
+      statusFilePath: statusFile,
+      fetchImpl: (async () => {
+        throw new Error('EHOSTUNREACH');
+      }) as typeof fetch,
+    });
+    const cachedPayload = await cachedHostManager.getVersionPayload({
+      refresh: true,
+      activeTablesCount: 0,
+    });
+    assert.equal(cachedPayload.remote.status, 'update_available');
+    assert.equal(cachedPayload.remote.latestVersion, '1.2.7');
+    assert.equal(cachedPayload.remote.latestTag, 'v1.2.7');
+
+    // Web redirect zero-rate-limit check
+    const redirectManager = new UpdateManager({
+      buildInfo,
+      dataDir: tmpDir,
+      fetchImpl: (async () =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            Location: 'https://github.com/JayHome137/TexasHoldem/releases/tag/v1.2.7',
+          },
+        })) as typeof fetch,
+    });
+    const redirectPayload = await redirectManager.getVersionPayload({
+      refresh: true,
+      activeTablesCount: 0,
+    });
+    assert.equal(redirectPayload.remote.status, 'update_available');
+    assert.equal(redirectPayload.remote.latestVersion, '1.2.7');
+    assert.equal(redirectPayload.remote.latestTag, 'v1.2.7');
+
+    // Pure offline fallback (no host cache file)
     const offlineManager = new UpdateManager({
       buildInfo,
       dataDir: tmpDir,

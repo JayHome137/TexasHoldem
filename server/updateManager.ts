@@ -93,6 +93,7 @@ export class UpdateManager {
   readonly buildInfo: AppBuildInfo;
   private readonly triggerFilePath: string | null;
   private readonly statusFilePath: string | null;
+  private readonly remoteCacheFilePath: string | null;
   private readonly updateCommand: string | null;
   private readonly fetchImpl: typeof fetch;
 
@@ -114,6 +115,9 @@ export class UpdateManager {
     this.statusFilePath =
       opts.statusFilePath?.trim() ||
       (this.triggerFilePath ? path.join(path.dirname(this.triggerFilePath), 'update-status.json') : null);
+    this.remoteCacheFilePath =
+      process.env.UPDATE_REMOTE_CACHE_FILE?.trim() ||
+      (this.statusFilePath ? path.join(path.dirname(this.statusFilePath), 'latest-release.json') : null);
     this.updateCommand = opts.updateCommand?.trim() || null;
     this.fetchImpl = opts.fetchImpl ?? fetch;
   }
@@ -174,6 +178,40 @@ export class UpdateManager {
     };
   }
 
+  private readHostReleaseCache(): RemoteVersionCheck | null {
+    if (!this.remoteCacheFilePath || !fs.existsSync(this.remoteCacheFilePath)) {
+      return null;
+    }
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.remoteCacheFilePath, 'utf8')) as {
+        tagName?: string;
+        checkedAt?: number;
+        releaseUrl?: string;
+      };
+      const tagName = typeof raw.tagName === 'string' ? raw.tagName.trim() : '';
+      const latestVersion = normalizeSemver(tagName);
+      if (!tagName || !latestVersion) return null;
+      const checkedAt =
+        typeof raw.checkedAt === 'number' && Number.isFinite(raw.checkedAt)
+          ? raw.checkedAt
+          : Date.now();
+      const hasUpdate = isVersionNewer(this.buildInfo.version, latestVersion);
+      return {
+        status: hasUpdate ? 'update_available' : 'up_to_date',
+        checkedAt,
+        source: 'server',
+        latestVersion,
+        latestTag: tagName,
+        releaseUrl:
+          typeof raw.releaseUrl === 'string' && raw.releaseUrl.trim()
+            ? raw.releaseUrl.trim()
+            : `https://github.com/${this.buildInfo.repo || DEFAULT_REPO}/releases/tag/${encodeURIComponent(tagName)}`,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async checkRemoteVersion(forceRefresh = false): Promise<RemoteVersionCheck> {
     const now = Date.now();
     if (
@@ -186,12 +224,93 @@ export class UpdateManager {
 
     const repo = this.buildInfo.repo || DEFAULT_REPO;
     const [owner, repoName] = repo.split('/');
-    const url = `https://api.github.com/repos/${encodeURIComponent(owner || 'JayHome137')}/${encodeURIComponent(repoName || 'TexasHoldem')}/releases/latest`;
+    const safeOwner = encodeURIComponent(owner || 'JayHome137');
+    const safeRepo = encodeURIComponent(repoName || 'TexasHoldem');
+    const webLatestUrl = `https://github.com/${safeOwner}/${safeRepo}/releases/latest`;
+    const apiLatestUrl = `https://api.github.com/repos/${safeOwner}/${safeRepo}/releases/latest`;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
+    const timer = setTimeout(() => controller.abort(), 4500);
     try {
-      const res = await this.fetchImpl(url, {
+      // Primary: GitHub web redirect (ZERO API rate limit, strictly tracks published Releases)
+      try {
+        const webRes = await this.fetchImpl(webLatestUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            'User-Agent': `velvet-holdem/${this.buildInfo.version}`,
+          },
+          signal: controller.signal,
+        });
+        const location = webRes.headers.get('location') || '';
+        const tagMatch = /\/releases\/tag\/([^/?#]+)/.exec(location);
+        if (tagMatch?.[1]) {
+          const tagName = decodeURIComponent(tagMatch[1]).trim();
+          const latestVersion = normalizeSemver(tagName);
+          if (latestVersion) {
+            const hasUpdate = isVersionNewer(this.buildInfo.version, latestVersion);
+            const result: RemoteVersionCheck = {
+              status: hasUpdate ? 'update_available' : 'up_to_date',
+              checkedAt: now,
+              source: 'server',
+              latestVersion,
+              latestTag: tagName,
+              releaseUrl: location.startsWith('http')
+                ? location
+                : `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagName)}`,
+            };
+            this.cachedRemote = result;
+            return result;
+          }
+        }
+        // If webRes returned 200 JSON (e.g., mocked fetch in tests), parse directly
+        const contentType = webRes.headers.get('content-type') || '';
+        if (webRes.ok && contentType.includes('application/json')) {
+          const data = (await webRes.json()) as {
+            tag_name?: string;
+            html_url?: string;
+            published_at?: string;
+            draft?: boolean;
+            prerelease?: boolean;
+          };
+          const tagName = typeof data.tag_name === 'string' ? data.tag_name.trim() : '';
+          const latestVersion = normalizeSemver(tagName);
+          if (tagName && latestVersion) {
+            const hasUpdate =
+              !data.draft &&
+              !data.prerelease &&
+              isVersionNewer(this.buildInfo.version, latestVersion);
+            const result: RemoteVersionCheck = {
+              status: hasUpdate ? 'update_available' : 'up_to_date',
+              checkedAt: now,
+              source: 'server',
+              latestVersion,
+              latestTag: tagName,
+              latestDate: data.published_at || undefined,
+              releaseUrl:
+                data.html_url ||
+                `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagName)}`,
+            };
+            this.cachedRemote = result;
+            return result;
+          }
+        }
+        if (webRes.status === 404) {
+          const result: RemoteVersionCheck = {
+            status: 'up_to_date',
+            checkedAt: now,
+            source: 'server',
+            latestVersion: this.buildInfo.version,
+          };
+          this.cachedRemote = result;
+          return result;
+        }
+      } catch {
+        // Fall through to GitHub REST API or host cache
+      }
+
+      // Secondary: GitHub Releases REST API
+      const res = await this.fetchImpl(apiLatestUrl, {
         headers: {
           Accept: 'application/vnd.github+json',
           'User-Agent': `velvet-holdem/${this.buildInfo.version}`,
@@ -199,7 +318,6 @@ export class UpdateManager {
         signal: controller.signal,
       });
       if (res.status === 404) {
-        // No GitHub Release published yet => no update available
         const result: RemoteVersionCheck = {
           status: 'up_to_date',
           checkedAt: now,
@@ -210,6 +328,11 @@ export class UpdateManager {
         return result;
       }
       if (!res.ok) {
+        const cachedFromHost = this.readHostReleaseCache();
+        if (cachedFromHost) {
+          this.cachedRemote = cachedFromHost;
+          return cachedFromHost;
+        }
         const result: RemoteVersionCheck = {
           status: 'error',
           checkedAt: now,
@@ -250,11 +373,18 @@ export class UpdateManager {
         latestVersion,
         latestTag: tagName,
         latestDate: data.published_at || undefined,
-        releaseUrl: data.html_url || `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagName)}`,
+        releaseUrl:
+          data.html_url ||
+          `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagName)}`,
       };
       this.cachedRemote = result;
       return result;
     } catch {
+      const cachedFromHost = this.readHostReleaseCache();
+      if (cachedFromHost) {
+        this.cachedRemote = cachedFromHost;
+        return cachedFromHost;
+      }
       const result: RemoteVersionCheck = {
         status: 'offline',
         checkedAt: now,

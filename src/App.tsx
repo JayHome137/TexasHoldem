@@ -1231,17 +1231,74 @@ export default function App() {
       const repo = baseBuild.repo || "JayHome137/TexasHoldem";
       const [owner, repoName] = repo.split("/");
       if (!owner || !repoName) return null;
+      const safeOwner = encodeURIComponent(owner);
+      const safeRepo = encodeURIComponent(repoName);
       const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 5000);
+      const timer = window.setTimeout(() => controller.abort(), 5500);
       try {
-        const res = await fetch(
-          `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/releases/latest`,
-          {
-            headers: { Accept: "application/vnd.github+json" },
-            signal: controller.signal,
-          },
+        // 1) Primary: GitHub Releases REST API
+        try {
+          const res = await fetch(
+            `https://api.github.com/repos/${safeOwner}/${safeRepo}/releases/latest`,
+            {
+              headers: { Accept: "application/vnd.github+json" },
+              signal: controller.signal,
+            },
+          );
+          if (res.status === 404) {
+            return {
+              status: "up_to_date",
+              checkedAt: Date.now(),
+              source: "client",
+              latestVersion: baseBuild.version,
+            };
+          }
+          if (res.ok) {
+            const data = (await res.json()) as {
+              tag_name?: string;
+              html_url?: string;
+              published_at?: string;
+              draft?: boolean;
+              prerelease?: boolean;
+            };
+            const tagName =
+              typeof data.tag_name === "string" ? data.tag_name.trim() : "";
+            const latestVersion = normalizeSemver(tagName);
+            if (tagName && latestVersion) {
+              const hasUpdate =
+                !data.draft &&
+                !data.prerelease &&
+                isVersionNewer(baseBuild.version, latestVersion);
+              return {
+                status: hasUpdate ? "update_available" : "up_to_date",
+                checkedAt: Date.now(),
+                source: "client",
+                latestVersion,
+                latestTag: tagName,
+                latestDate: data.published_at || undefined,
+                releaseUrl: data.html_url || undefined,
+              };
+            }
+          }
+        } catch {
+          // Fall through to rate-limit-free jsDelivr mirror
+        }
+
+        // 2) Fallback: jsDelivr GitHub package metadata (CORS-enabled, zero GitHub API rate limit)
+        const cdnRes = await fetch(
+          `https://data.jsdelivr.com/v1/packages/gh/${safeOwner}/${safeRepo}`,
+          { signal: controller.signal },
         );
-        if (res.status === 404) {
+        if (!cdnRes.ok) return null;
+        const cdnData = (await cdnRes.json()) as {
+          versions?: Array<{ version?: string }>;
+        };
+        const versions = Array.isArray(cdnData.versions)
+          ? cdnData.versions
+              .map((v) => normalizeSemver(v?.version))
+              .filter((v): v is string => Boolean(v))
+          : [];
+        if (versions.length === 0) {
           return {
             status: "up_to_date",
             checkedAt: Date.now(),
@@ -1249,29 +1306,21 @@ export default function App() {
             latestVersion: baseBuild.version,
           };
         }
-        if (!res.ok) return null;
-        const data = (await res.json()) as {
-          tag_name?: string;
-          html_url?: string;
-          published_at?: string;
-          draft?: boolean;
-          prerelease?: boolean;
-        };
-        const tagName = typeof data.tag_name === "string" ? data.tag_name.trim() : "";
-        const latestVersion = normalizeSemver(tagName);
-        if (!tagName || !latestVersion) return null;
-        const hasUpdate =
-          !data.draft &&
-          !data.prerelease &&
-          isVersionNewer(baseBuild.version, latestVersion);
+        let best = versions[0];
+        for (let i = 1; i < versions.length; i++) {
+          if (isVersionNewer(best, versions[i])) {
+            best = versions[i];
+          }
+        }
+        const tagName = `v${best}`;
+        const hasUpdate = isVersionNewer(baseBuild.version, best);
         return {
           status: hasUpdate ? "update_available" : "up_to_date",
           checkedAt: Date.now(),
           source: "client",
-          latestVersion,
+          latestVersion: best,
           latestTag: tagName,
-          latestDate: data.published_at || undefined,
-          releaseUrl: data.html_url || undefined,
+          releaseUrl: `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagName)}`,
         };
       } catch {
         return null;
