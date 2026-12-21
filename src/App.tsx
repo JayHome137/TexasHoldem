@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AchievementUnlockBanner } from "./components/AchievementUnlockBanner";
+import type { HandoffTicketResponse } from "./components/DeviceHandoffModal";
 import { EmailOtpModal } from "./components/EmailOtpModal";
 import { HandRankingsModal } from "./components/HandRankingsModal";
 import type { SessionReviewFetchResult } from "./components/HandReviewModal";
@@ -129,8 +130,14 @@ function getOrCreateSeatSecret(): string {
 }
 
 export default function App() {
-  const [playerId] = useState<string>(() => getOrCreatePlayerId());
-  const [seatSecret] = useState<string>(() => getOrCreateSeatSecret());
+  const [playerId, setPlayerId] = useState<string>(() => getOrCreatePlayerId());
+  const [seatSecret, setSeatSecret] = useState<string>(() =>
+    getOrCreateSeatSecret(),
+  );
+  const playerIdRef = useRef(playerId);
+  const seatSecretRef = useRef(seatSecret);
+  playerIdRef.current = playerId;
+  seatSecretRef.current = seatSecret;
   const [playerName, setPlayerName] = useState<string>(() => {
     return localStorage.getItem("velvet_holdem_name") ?? "";
   });
@@ -425,8 +432,8 @@ export default function App() {
             JSON.stringify({
               type: "join_room",
               roomId: joinedRoomRef.current.roomId,
-              playerId,
-              seatSecret,
+              playerId: playerIdRef.current,
+              seatSecret: seatSecretRef.current,
               authToken,
               playerName: joinedRoomRef.current.name,
               avatar: joinedRoomRef.current.avatar,
@@ -592,7 +599,7 @@ export default function App() {
       wsRef.current = null;
       current?.close();
     };
-  }, [playerId, seatSecret]);
+  }, []);
 
   // Support ?autostart=1 for instant entry into table
   useEffect(() => {
@@ -771,8 +778,243 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const adoptSeatCredentials = useCallback(
+    (creds: {
+      roomId: string;
+      playerId: string;
+      seatSecret: string;
+      playerName: string;
+      avatar: string;
+    }) => {
+      const cleanRoom = creds.roomId.trim().toUpperCase() || "CLUB01";
+      const cleanName = creds.playerName.trim();
+      const cleanAvatar = sanitizeAvatar(creds.avatar);
+      try {
+        localStorage.setItem("velvet_holdem_player_id", creds.playerId);
+        localStorage.setItem("velvet_holdem_seat_secret", creds.seatSecret);
+        localStorage.setItem("velvet_holdem_name", cleanName);
+        localStorage.setItem("velvet_holdem_avatar", cleanAvatar);
+      } catch {
+        // Ignore storage quota errors
+      }
+      playerIdRef.current = creds.playerId;
+      seatSecretRef.current = creds.seatSecret;
+      setPlayerId(creds.playerId);
+      setSeatSecret(creds.seatSecret);
+      setPlayerName(cleanName);
+      setPlayerAvatar(cleanAvatar);
+      setActiveRoomId(cleanRoom);
+      setInvitedRoomId(null);
+      setChatMessages([]);
+      setLastNudge(null);
+      setErrorMsg(null);
+      joinedRoomRef.current = {
+        roomId: cleanRoom,
+        name: cleanName,
+        avatar: cleanAvatar,
+      };
+      const authToken =
+        localStorage.getItem("velvet_holdem_auth_token") ?? undefined;
+      sendWs({
+        type: "join_room",
+        roomId: cleanRoom,
+        playerId: creds.playerId,
+        seatSecret: creds.seatSecret,
+        authToken,
+        playerName: cleanName,
+        avatar: cleanAvatar,
+        achievements:
+          latestAchievementsRef.current.achievements ?? profile?.achievements,
+        achievementDates:
+          latestAchievementsRef.current.achievementDates ??
+          profile?.achievementDates,
+        equippedAchievement: equippedPref ?? profile?.equippedAchievement,
+      });
+    },
+    [sendWs, profile, equippedPref],
+  );
+
+  // Auto-claim one-time QR handoff token when arriving via ?handoff=<token>
+  const handoffTokenAttemptedRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (handoffTokenAttemptedRef.current) return;
+    const url = new URL(window.location.href);
+    const token = url.searchParams.get("handoff")?.trim();
+    if (!token) return;
+    handoffTokenAttemptedRef.current = true;
+    url.searchParams.delete("handoff");
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+
+    void fetch(getApiUrl("/api/handoff/claim"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    })
+      .then((res) => res.json())
+      .then((data: {
+        ok?: boolean;
+        error?: string;
+        roomId?: string;
+        playerId?: string;
+        seatSecret?: string;
+        playerName?: string;
+        avatar?: string;
+      }) => {
+        if (
+          !data.ok ||
+          !data.roomId ||
+          !data.playerId ||
+          !data.seatSecret ||
+          !data.playerName
+        ) {
+          setErrorMsg(data.error ?? "换机二维码已失效，请在原设备重新生成");
+          return;
+        }
+        adoptSeatCredentials({
+          roomId: data.roomId,
+          playerId: data.playerId,
+          seatSecret: data.seatSecret,
+          playerName: data.playerName,
+          avatar: data.avatar ?? "default",
+        });
+      })
+      .catch(() => {
+        setErrorMsg("网络异常，扫码接管失败，请重试");
+      });
+  }, [adoptSeatCredentials]);
+
+  const handleCreateHandoff = useCallback(async (): Promise<HandoffTicketResponse> => {
+    const roomId = table?.roomId || joinedRoomRef.current?.roomId || activeRoomId;
+    if (!roomId) return { ok: false, error: "当前未加入牌桌" };
+    const res = await fetch(
+      getApiUrl(`/api/rooms/${encodeURIComponent(roomId)}/handoff`),
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Player-Id": playerIdRef.current,
+          "X-Seat-Secret": seatSecretRef.current,
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    return (await res.json()) as HandoffTicketResponse;
+  }, [table?.roomId, activeRoomId]);
+
+  const handleSaveSeatPin = useCallback(
+    async (
+      pin: string | null,
+    ): Promise<{ ok: boolean; hasPin?: boolean; error?: string }> => {
+      const roomId = table?.roomId || joinedRoomRef.current?.roomId || activeRoomId;
+      if (!roomId) return { ok: false, error: "当前未加入牌桌" };
+      const res = await fetch(
+        getApiUrl(`/api/rooms/${encodeURIComponent(roomId)}/seat-pin`),
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Player-Id": playerIdRef.current,
+            "X-Seat-Secret": seatSecretRef.current,
+          },
+          body: JSON.stringify({ pin }),
+        },
+      );
+      return (await res.json()) as { ok: boolean; hasPin?: boolean; error?: string };
+    },
+    [table?.roomId, activeRoomId],
+  );
+
+  const handleClaimHandoffCode = useCallback(
+    async (code: string): Promise<{ ok: boolean; error?: string }> => {
+      soundFx.notifyUserInteraction();
+      const res = await fetch(getApiUrl("/api/handoff/claim"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        roomId?: string;
+        playerId?: string;
+        seatSecret?: string;
+        playerName?: string;
+        avatar?: string;
+      };
+      if (
+        !res.ok ||
+        !data.ok ||
+        !data.roomId ||
+        !data.playerId ||
+        !data.seatSecret ||
+        !data.playerName
+      ) {
+        return { ok: false, error: data.error ?? "换机码无效或已过期" };
+      }
+      adoptSeatCredentials({
+        roomId: data.roomId,
+        playerId: data.playerId,
+        seatSecret: data.seatSecret,
+        playerName: data.playerName,
+        avatar: data.avatar ?? "default",
+      });
+      return { ok: true };
+    },
+    [adoptSeatCredentials],
+  );
+
+  const handleTakeoverByPin = useCallback(
+    async (params: {
+      roomId: string;
+      playerName: string;
+      pin: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      soundFx.notifyUserInteraction();
+      const cleanRoom = params.roomId.trim().toUpperCase();
+      const res = await fetch(
+        getApiUrl(`/api/rooms/${encodeURIComponent(cleanRoom)}/takeover-pin`),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            playerName: params.playerName.trim(),
+            pin: params.pin.trim(),
+          }),
+        },
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        roomId?: string;
+        playerId?: string;
+        seatSecret?: string;
+        playerName?: string;
+        avatar?: string;
+      };
+      if (
+        !res.ok ||
+        !data.ok ||
+        !data.roomId ||
+        !data.playerId ||
+        !data.seatSecret ||
+        !data.playerName
+      ) {
+        return { ok: false, error: data.error ?? "口令验证失败" };
+      }
+      adoptSeatCredentials({
+        roomId: data.roomId,
+        playerId: data.playerId,
+        seatSecret: data.seatSecret,
+        playerName: data.playerName,
+        avatar: data.avatar ?? "default",
+      });
+      return { ok: true };
+    },
+    [adoptSeatCredentials],
+  );
+
   const handleEnterTable = useCallback(
-    (name: string, room: string, avatar: string) => {
+    (name: string, room: string, avatar: string, seatPin?: string) => {
       soundFx.notifyUserInteraction();
       const cleanName = name.trim();
       const cleanRoom = room.trim().toUpperCase() || "CLUB01";
@@ -801,8 +1043,9 @@ export default function App() {
       sendWs({
         type: "join_room",
         roomId: cleanRoom,
-        playerId,
-        seatSecret,
+        playerId: playerIdRef.current,
+        seatSecret: seatSecretRef.current,
+        seatPin: seatPin && /^\d{4}$/.test(seatPin) ? seatPin : undefined,
         authToken,
         playerName: cleanName,
         avatar: cleanAvatar,
@@ -814,7 +1057,7 @@ export default function App() {
         equippedAchievement: equippedPref ?? profile?.equippedAchievement,
       });
     },
-    [playerId, seatSecret, sendWs, profile, updatePreferences, equippedPref],
+    [sendWs, profile, updatePreferences, equippedPref],
   );
 
   const handleOpenPersonalCenter = useCallback(
@@ -1507,6 +1750,8 @@ export default function App() {
       errorMessage={errorMsg}
       fadingOut={fadingOut}
       onEnterTable={handleEnterTable}
+      onClaimHandoffCode={handleClaimHandoffCode}
+      onTakeoverByPin={handleTakeoverByPin}
       onDismissInvite={handleDismissInvite}
       onCreateRoom={handleCreateRoom}
       onDeleteRoom={handleDeleteRoom}
@@ -1573,6 +1818,8 @@ export default function App() {
               setVersionModalOpen(true);
               void fetchVersionInfo(true);
             }}
+            onCreateHandoff={handleCreateHandoff}
+            onSaveSeatPin={handleSaveSeatPin}
             isReconnecting={wsStatus === "reconnecting"}
             cameraPreset={cameraPreset}
             onToggleCameraPreset={handleToggleCameraPreset}

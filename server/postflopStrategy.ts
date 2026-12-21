@@ -190,10 +190,13 @@ export function postflopStrategy(spot: PostflopSpot) {
   const texture = analyzeBoardTexture(board);
   const blockers = evaluateBlockers(holeCards, board, texture);
   const draws = evaluatePostflopDraws(holeCards, board);
-  const category = evaluateBestHand([...holeCards, ...board]).category;
-  const strongMade = category >= 3 || (category === 2 && !texture.isPaired);
+  const evalBest = evaluateBestHand([...holeCards, ...board]);
+  const category = evalBest.category;
+  const isPlayingBoard =
+    river && evalBest.score <= evaluateBestHand(board).score;
+  const strongMade = !isPlayingBoard && (category >= 3 || (category === 2 && !texture.isPaired));
   const strongDraw = !strongMade && (draws.hasFlushDraw || draws.hasOesd);
-  const paired = holeCards[0].rank === holeCards[1].rank || holeCards.some(h => board.some(c => c.rank === h.rank));
+  const paired = !isPlayingBoard && (holeCards[0].rank === holeCards[1].rank || holeCards.some(h => board.some(c => c.rank === h.rank)));
   const weakPair = paired && !strongMade && !holeCards.some(h => h.rank === texture.highRank) &&
     !(holeCards[0].rank === holeCards[1].rank && holeCards[0].rank > texture.highRank);
   const iso = canonicalizeSuitIsomorphism(board, holeCards);
@@ -218,8 +221,8 @@ export function postflopStrategy(spot: PostflopSpot) {
 
   const nutBlocker = blockers.hasNutFlushBlocker || (blockers.hasStraightBlocker && !texture.flushSuit);
   const missedSuit = holeCards.some(h => board.filter(b => b.suit === h.suit).length === 2);
-  const bluff = river && !multiway && !strongMade && !texture.isDoublePaired &&
-    (!paired || (weakPair && equity < 0.28)) && equity < 0.48 &&
+  const bluff = river && opponents <= 2 && !strongMade && !isPlayingBoard && !texture.isDoublePaired &&
+    (!paired || (weakPair && equity < 0.28)) && equity < 0.45 &&
     (nutBlocker || blockers.hasSecondNutFlushBlocker);
   const mix: RangeMatrixMix = { raise: 0, check: 0, call: 0, fold: 0 };
   let preferredAction: GtoActionKey | undefined;
@@ -231,6 +234,24 @@ export function postflopStrategy(spot: PostflopSpot) {
     if (facing) mix.call = 100;
     analysis = '所有可能的对手底牌都与当前手牌平分底池。';
     suggestion = facing ? '跟注保留已投入底池的份额，弃牌会丢掉这部分筹码。' : '过牌直接摊牌。';
+  } else if (isPlayingBoard) {
+    // Playing a beatable board (0% chance to win outright; only chop or lose):
+    // Never bluff-raise or snap-call huge overbets/shoves for a chop-or-lose spot.
+    if (!facing) {
+      mix.check = 100;
+    } else {
+      const potBefore = Math.max(1, pot - toCall);
+      const overbetRatio = toCall / potBefore;
+      if (overbetRatio >= 1.15 || equity < potOdds + 0.05) {
+        mix.fold = 100;
+      } else {
+        const safeCall = Math.max(0, Math.min(100, Math.round((equity - potOdds) * 600)));
+        mix.call = safeCall;
+        mix.fold = 100 - safeCall;
+      }
+    }
+    analysis = '当前完全依赖公共牌面，只能平分或输给更强牌型，避免用零胜率诈唬或硬跟超池全下。';
+    suggestion = facing ? '面对重注或超池优先弃牌止损，避免仅为了平分冒大额筹码风险。' : '过牌直接摊牌，避免无意义下注被更强牌反加。';
   } else if (cfr) {
     // When the sampled flop payoffs barely distinguish two sizes, avoid
     // building a large pot on the strength of a noisy terminal estimate.
@@ -279,12 +300,22 @@ export function postflopStrategy(spot: PostflopSpot) {
   } else if (facing) {
     // Realization adjustment only when more bets are possible. Range uncertainty
     // for one-pair hands grows against large sizes, re-raises and multiple players.
+    // Strong draws receive implied-odds credit in multiway pots instead of double-penalties.
     const future = !river && canRaise;
-    const realization = future ? (inPosition ? 0.02 : 0.065) + (multiway ? 0.035 : 0) : 0;
+    const drawImpliedOdds =
+      !river && strongDraw
+        ? (draws.hasComboDraw || draws.hasNutFlushDraw ? 0.085 : 0.055) * (flop ? 1 : 0.65)
+        : 0;
+    const realization = future
+      ? (inPosition ? 0.02 : 0.055) + (multiway && !strongDraw ? 0.02 : 0)
+      : 0;
     const pressure = Math.min(0.21, Math.max(0, size - 0.5) * 0.11 + Math.max(0, raises - 1) * 0.075);
-    const caution = strongMade ? 0 : (weakPair ? 0.055 + 0.035 * barrels : 0) + (multiway ? 0.03 : 0) +
-      pressure * (strongDraw && !paired ? 0.25 : 1);
-    const margin = equity - potOdds - realization - caution;
+    const caution = strongMade
+      ? 0
+      : (weakPair && !strongDraw ? 0.055 + 0.035 * barrels : 0) +
+        (multiway && !strongDraw ? 0.02 : 0) +
+        pressure * (strongDraw ? 0.2 : 1);
+    const margin = equity + drawImpliedOdds - potOdds - realization - caution;
     const semi = strongDraw && (draws.hasComboDraw || draws.hasNutFlushDraw || draws.hasTwoOvercards);
     if (canRaise && value) {
       mix.raise = equity > 0.88 ? 80 : checkedBeforeBet ? 65 : 52;
@@ -292,8 +323,10 @@ export function postflopStrategy(spot: PostflopSpot) {
       if (semi && margin >= -0.06) mix.raise = multiway ? 8 : checkedBeforeBet ? 32 : 20;
       else if (bluff && nutBlocker && !missedSuit) mix.raise = 15;
     }
+    const overbetAllInCaution = !canRaise && river && size >= 1.5 && !strongMade ? 0.05 : 0;
+    const allInMargin = equity - potOdds - overbetAllInCaution;
     const continuePct = !canRaise && !multiway
-      ? (guarantee || equity >= potOdds ? 100 : 0)
+      ? (guarantee || allInMargin >= 0.05 ? 100 : allInMargin <= -0.05 ? 0 : Math.round(50 + allInMargin * 1000))
       : guarantee || margin >= 0.07 ? 100 : margin <= -0.07 ? 0 : Math.round(50 + margin * 700);
     mix.call = Math.max(0, continuePct - mix.raise);
     mix.fold = 100 - mix.raise - mix.call;
@@ -324,18 +357,24 @@ export function postflopStrategy(spot: PostflopSpot) {
       : '优先过牌，用强成牌和高权益听牌保护过牌范围。');
     suggestion = '面对持续下注再按尺度选择跟注、弃牌，或用强成牌和部分强听牌过牌加注。';
   } else if (bluff) {
-    mix.raise = Math.round((nutBlocker ? 66 : 42) * (missedSuit ? 0.55 : 1) * (inPosition || heroIsPfa ? 1 : 0.8));
+    mix.raise = Math.round(
+      (nutBlocker ? 64 : 40) *
+      (multiway ? 0.48 : 1) *
+      (missedSuit ? 0.55 : 1) *
+      (inPosition || heroIsPfa ? 1 : 0.8)
+    );
     betPct = 75;
     analysis = '阻断了对手的' + (texture.flushSuit ? '强同花' : '高顺子') + '组合，摊牌价值有限，可以极化诈唬。' +
       (missedSuit ? '同时挡住了部分错失同花的弃牌，降低下注频率。' : '对手错失听牌的弃牌组合仍有保留。');
     suggestion = '先确认能代表哪些价值牌，以及哪些更好的牌会弃牌。对手跟注过宽时减少诈唬。';
-  } else if (value || (equity >= (multiway ? 0.75 : 0.67) && paired && !weakPair)) {
-    mix.raise = value ? 84 : river ? 55 : 61;
+  } else if (value || (equity >= (multiway ? 0.58 : 0.67) && paired && !weakPair)) {
+    mix.raise = value ? 84 : river ? 52 : multiway ? 54 : 61;
+    betPct = multiway && !value ? 45 : betPct;
     analysis = river ? '河牌价值取决于更弱的牌是否愿意跟注。对手全部范围的胜率不能直接当成被跟注后的胜率。'
       : '目前领先较多，可下注向较弱成牌和听牌收取价值。';
     suggestion = river ? '先列出能跟注的更弱牌。跟注范围太强时可过牌摊牌。' : '根据对手愿意继续的组合选择价值下注尺度。';
   } else if (strongDraw) {
-    mix.raise = multiway ? 28 : draws.hasNutFlushDraw || draws.hasComboDraw ? 64 : 46;
+    mix.raise = multiway ? (draws.hasComboDraw || draws.hasNutFlushDraw ? 38 : 22) : draws.hasNutFlushDraw || draws.hasComboDraw ? 64 : 46;
     analysis = '持有' + draws.drawLabel + '，半诈唬可以赢得弃牌率，也保留后续成牌机会。';
     suggestion = '对手跟注过宽时可过牌实现权益，避免仅凭听牌打光筹码。';
   } else if (flop && heroIsPfa && texture.isDryHighBoard && !multiway) {
@@ -343,7 +382,7 @@ export function postflopStrategy(spot: PostflopSpot) {
     analysis = '翻前加注者在干燥高张翻牌面可以用小尺度持续下注。';
     suggestion = '小注施压并保留部分过牌，转牌再评估。';
   } else {
-    mix.raise = multiway ? 5 : draws.hasGutshot || draws.hasTwoOvercards ? 25 : 12;
+    mix.raise = multiway ? (draws.hasGutshot ? 8 : 0) : draws.hasGutshot || draws.hasTwoOvercards ? 25 : 12;
     analysis = river ? '当前组合缺乏明确的极化下注理由，过牌可以保留摊牌价值。'
       : '当前牌力更适合控制底池，避免在后续街承受过大压力。';
     suggestion = river ? '考虑哪些更弱牌愿意跟注，或哪些更强牌愿意弃牌。' : '先过牌，再结合对手行动和公共牌变化调整。';
@@ -358,7 +397,7 @@ export function postflopStrategy(spot: PostflopSpot) {
     ? facing ? (checkedBeforeBet ? '过牌加注' : '加注') : '下注约 ' + betPct + '% 底池'
     : recommendedAction === 'call' ? '跟注' : recommendedAction === 'fold' ? '弃牌' : '过牌';
   return { mix, equity, guarantee, cfr, pot, bigBlind: spot.bigBlind ?? 1, drawLabel: draws.drawLabel, recommendedAction, recommendedLabel, analysis, suggestion,
-    betPct, bluff, strongMade, strongDraw, weakPair, blockers, texture };
+    betPct, bluff, strongMade, strongDraw, paired, isPlayingBoard, weakPair, blockers, texture };
 }
 
 export function gradePostflop(strategy: ReturnType<typeof postflopStrategy>, action: GtoActionKey, pct?: number | null, amount?: number): DecisionVerdict {

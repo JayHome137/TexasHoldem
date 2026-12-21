@@ -264,3 +264,36 @@ test('SessionOpponentProfiler detects river hero_caller and generates counter-bl
   assert.ok(plan.valueSizeMult > 1.05, 'Expected larger value bet sizing vs hero_caller');
   assert.equal(plan.trapSlowplayBonus, 0, 'Should not slowplay against a hero-caller');
 });
+
+test('SessionOpponentProfiler does not let unplayed 9-max preflop folds pollute foldToBet rate', () => {
+  const profiler = new SessionOpponentProfiler();
+  for (let i = 0; i < 15; i++) {
+    const state = createTableState(`RING9_${i}`, 10, 20, 2000);
+    addPlayerToTable(state, { id: 'hero', name: 'Hero', chips: 2000 });
+    for (let s = 1; s < 9; s++) {
+      addPlayerToTable(state, { id: `bot${s}`, name: `Bot${s}`, chips: 2000, isBot: true });
+    }
+    assert.ok(startNewHand(state, () => 0.37, 1000 + i * 100).ok);
+
+    // Every player simply folds preflop facing the BB or an open without ever investing VPIP chips
+    let safety = 0;
+    while (state.phase === 'preflop' && state.currentTurnPlayerId && safety < 20) {
+      safety++;
+      const actor = state.currentTurnPlayerId;
+      const p = state.players.find((pl) => pl.id === actor)!;
+      const facing = state.currentBet > p.currentBet;
+      const act: PlayerAction = facing ? { type: 'fold' } : { type: 'check' };
+      profiler.observeAction(state, actor, act);
+      applyPlayerAction(state, actor, act, 1100 + i * 100 + safety);
+    }
+    profiler.observeHandEnd(state);
+  }
+
+  const read = profiler.getOpponentRead('hero');
+  // Hero never faced a postflop bet or a preflop 3-bet after entering the pot,
+  // so foldToBetRate must stay near neutral prior (~0.45), NOT inflate to >=0.85!
+  assert.ok(
+    read.foldToBetRate < 0.65,
+    `Expected unplayed preflop folds NOT to pollute foldToBetRate, got ${read.foldToBetRate}`
+  );
+});

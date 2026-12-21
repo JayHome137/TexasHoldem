@@ -656,6 +656,7 @@ export interface ClientTableView {
   analytics: RoomAnalyticsView;
   myAvailableActions: AvailableActions | null;
   myHandEvaluation: HandEvaluation | null;
+  myHasSeatPin?: boolean;
 }
 
 export interface LeaderboardEntry {
@@ -733,6 +734,7 @@ export type ClientWsMessage =
         playerId: string;
         playerName: string;
         seatSecret?: string;
+        seatPin?: string;
         authToken?: string;
         avatar?: string;
         achievements?: AchievementId[];

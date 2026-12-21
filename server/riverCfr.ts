@@ -528,10 +528,17 @@ function createSolver(B: number) {
     });
     const best = Math.max(...actions.map(a => a.evChips));
     // A bucket can include both winners and losers. Drop clearly dominated
-    // actions for this concrete combo; retain mixing inside the error band.
-    const tolerance = 0.025 * spot.pot;
+    // actions for this concrete combo; retain mixing inside a tight EV band
+    // and never keep deeply -EV river bluff-raises in large pots.
+    const tolerance =
+      spot.board.length === 5 && spot.toCall > 0
+        ? Math.min(0.014 * spot.pot, Math.max(spot.bigBlind * 1.2, 0.012 * spot.pot))
+        : 0.025 * spot.pot;
     for (const a of actions) {
       if (best - a.evChips > tolerance) a.frequency = 0;
+      if (spot.board.length === 5 && spot.toCall > 0 && a.key === 'raise' && a.evChips < -0.35 * spot.bigBlind) {
+        a.frequency = 0;
+      }
     }
     const total = actions.reduce((sum, a) => sum + a.frequency, 0);
     let left = 100;

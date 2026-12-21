@@ -399,7 +399,9 @@ export class SessionOpponentProfiler {
       }
 
       if (action.type === 'raise') {
-        if (facingBet && streetRaises >= 1) stats.foldToBetOpps++;
+        if (facingBet && streetRaises >= 1 && scratch.vpipIds.has(playerId)) {
+          stats.foldToBetOpps += 1;
+        }
         scratch.vpipIds.add(playerId);
         scratch.pfrIds.add(playerId);
         scratch.preflopAggressorId = playerId;
@@ -410,15 +412,17 @@ export class SessionOpponentProfiler {
           stats.threeBetCount += 1;
         }
       } else if (action.type === 'call') {
+        const alreadyEntered = scratch.vpipIds.has(playerId);
         scratch.vpipIds.add(playerId);
         if (streetRaises === 0) {
           scratch.limpIds.add(playerId);
         }
-        if (facingBet && streetRaises >= 1) {
+        if (facingBet && streetRaises >= 1 && alreadyEntered) {
           stats.foldToBetOpps += 1;
         }
       } else if (action.type === 'fold') {
-        if (facingBet && streetRaises >= 1) {
+        // Only count preflop folds when the player already entered the pot (e.g., limp-fold / open-fold vs 3-bet)
+        if (facingBet && streetRaises >= 1 && scratch.vpipIds.has(playerId)) {
           stats.foldToBetOpps += 1;
           stats.foldToBetCount += 1;
         }
@@ -543,9 +547,19 @@ export class SessionOpponentProfiler {
     }
     const boardHasPair = Array.from(boardRankFreq.values()).some((cnt) => cnt >= 2);
 
-    const isWeakBluffOrBluffCatcher = (holeCards: typeof stateAfter.players[0]['holeCards'], category: number): boolean => {
-      if (category === 0) return true;
-      if (category !== 1) return false;
+    const boardOnlyEval =
+      stateAfter.communityCards.length >= 5
+        ? evaluateBestHand(stateAfter.communityCards)
+        : null;
+
+    const isWeakBluffOrBluffCatcher = (
+      holeCards: typeof stateAfter.players[0]['holeCards'],
+      ev: ReturnType<typeof evaluateBestHand>
+    ): boolean => {
+      // Playing the board on paired/double-paired/trips/straight/flush rivers is pure air, never a value hand!
+      if (boardOnlyEval && ev.score <= boardOnlyEval.score) return true;
+      if (ev.category === 0) return true;
+      if (ev.category !== 1) return false;
       const r1 = Number(holeCards[0]?.rank ?? 2);
       const r2 = Number(holeCards[1]?.rank ?? 2);
       const isPocket = r1 === r2;
@@ -565,7 +579,7 @@ export class SessionOpponentProfiler {
         if (!p.inHand || p.folded || p.holeCards.length !== 2) continue;
         if (p.isBot && scratch.riverBetIds.has(p.id)) {
           const ev = evaluateBestHand([...p.holeCards, ...stateAfter.communityCards]);
-          if (isWeakBluffOrBluffCatcher(p.holeCards, ev.category)) {
+          if (isWeakBluffOrBluffCatcher(p.holeCards, ev)) {
             botRiverBluffedIds.add(p.id);
           }
         }
@@ -590,9 +604,9 @@ export class SessionOpponentProfiler {
         }
         const ev = evaluateBestHand([...p.holeCards, ...stateAfter.communityCards]);
         if (scratch.riverBetIds.has(p.id)) {
-          if (isWeakBluffOrBluffCatcher(p.holeCards, ev.category)) {
+          if (isWeakBluffOrBluffCatcher(p.holeCards, ev)) {
             stats.showdownBluffsCaught += 1;
-          } else if (ev.category >= 2) {
+          } else if (ev.category >= 2 && (!boardOnlyEval || ev.score > boardOnlyEval.score)) {
             stats.showdownValueBets += 1;
           }
         }
@@ -602,7 +616,7 @@ export class SessionOpponentProfiler {
           const isTopPairOrOverpair =
             r1 === boardTopRank || r2 === boardTopRank || (r1 === r2 && r1 > boardTopRank);
           const isBluffCatcherHand =
-            isWeakBluffOrBluffCatcher(p.holeCards, ev.category) ||
+            isWeakBluffOrBluffCatcher(p.holeCards, ev) ||
             (ev.category === 1 && !isTopPairOrOverpair);
           if (isBluffCatcherHand) {
             stats.showdownHeroCalls += 1;
@@ -750,19 +764,34 @@ export class SessionOpponentProfiler {
         : s.postflopBetsRaises > 0
           ? Math.min(5, s.postflopBetsRaises + 1)
           : 1.5;
+    const showdownAggSamples = s.showdownBluffsCaught + s.showdownValueBets;
     const bluffCaughtRate =
-      s.riverBets >= 1
-        ? s.showdownBluffsCaught / Math.max(1, s.showdownBluffsCaught + s.showdownValueBets)
+      showdownAggSamples >= 1
+        ? s.showdownBluffsCaught / showdownAggSamples
         : 0;
+    const checkRaiseRate =
+      s.sawFlopHands >= 4 ? s.checkRaises / Math.max(1, s.sawFlopHands) : 0;
 
     let archetype: OpponentExploitArchetype = 'balanced';
     let label = '均衡对手';
 
+    // Multi-signal maniac / bluffer detection:
+    // - Never brand a tight value-only Nit (VPIP < 25%, 0 caught bluffs) as maniac
+    // - Never brand a balanced TAG (2 bluffs / 5 value = 28.6%) as maniac
+    // - Never lose detection of a chronic 40%+ VPIP / heavy-overbet bluffer due to a tiny AF dip
+    const verifiedShowdownBluffer =
+      (s.showdownBluffsCaught >= 2 && bluffCaughtRate >= 0.4 && aggressionFactor >= 1.9) ||
+      (s.showdownBluffsCaught >= 1 && vpipRate >= 0.36 && aggressionFactor >= 2.1 && bluffCaughtRate >= 0.4);
+    const heavyOverbetManiac =
+      vpipRate >= 0.3 &&
+      ((s.overbets >= 2 && aggressionFactor >= 2.2) ||
+        (s.overbets >= 4 && aggressionFactor >= 1.75));
+    const looseHyperAggro =
+      vpipRate >= 0.42 && pfrRate >= 0.28 && aggressionFactor >= 1.95;
+
     if (
-      hands >= 5 && s.postflopBetsRaises >= 4 && (
-      (vpipRate >= 0.46 && aggressionFactor >= 2.5 && pfrRate >= 0.3) ||
-      (s.showdownBluffsCaught >= 1 && aggressionFactor >= 2.3) ||
-      (s.overbets >= 2 && aggressionFactor >= 2.8))
+      hands >= 5 && s.postflopBetsRaises >= 4 &&
+      (looseHyperAggro || verifiedShowdownBluffer || heavyOverbetManiac)
     ) {
       archetype = 'maniac_bluffer';
       label = '高频诈唬/疯狂施压';
@@ -774,27 +803,30 @@ export class SessionOpponentProfiler {
       archetype = 'hero_caller';
       label = '河牌抓鸡专家';
     } else if (
-      (vpipRate >= 0.42 && foldToBetRate <= 0.28 && aggressionFactor <= 1.5) ||
-      (s.foldToBetOpps >= 3 && foldToBetRate <= 0.22 && s.postflopCalls >= 3 && s.riverCallCount < s.postflopCalls)
+      (vpipRate >= 0.38 && foldToBetRate <= 0.32 && aggressionFactor <= 1.55) ||
+      (s.foldToBetOpps >= 3 && foldToBetRate <= 0.24 && s.postflopCalls >= 3 && s.riverCallCount < s.postflopCalls)
     ) {
       archetype = 'calling_station';
       label = '粘滞跟注站';
     } else if (
-      (s.riverFaceBetOpps >= 3 && riverFoldToBetRate <= 0.28) ||
-      (s.riverBigBetFaceOpps >= 2 && riverBigBetCallRate >= 0.65) ||
-      ((s.showdownHeroCalls >= 2 || s.botBluffsCaughtByPlayer >= 1) && riverFoldToBetRate <= 0.38)
+      (s.riverFaceBetOpps >= 6 && riverFoldToBetRate <= 0.24 && s.riverCallCount >= 5) ||
+      (s.riverBigBetFaceOpps >= 3 && riverBigBetCallRate >= 0.68 && (s.showdownHeroCalls >= 1 || s.botBluffsCaughtByPlayer >= 1)) ||
+      ((s.showdownHeroCalls >= 2 || s.botBluffsCaughtByPlayer >= 1) && s.riverFaceBetOpps >= 3 && riverFoldToBetRate <= 0.38)
     ) {
       archetype = 'hero_caller';
       label = '河牌抓鸡专家';
     } else if (
       (s.foldToBetOpps >= 3 && foldToBetRate >= 0.62) ||
-      (hands >= 4 && vpipRate <= 0.2 && foldToBetRate >= 0.5)
+      (hands >= 6 && s.foldToBetOpps >= 3 && vpipRate <= 0.22 && foldToBetRate >= 0.54)
     ) {
       archetype = 'overfolder_nit';
       label = '弃牌较多/紧缩';
-    } else if (s.cbetOpps >= 3 && cbetRate >= 0.78) {
+    } else if (
+      (s.cbetOpps >= 3 && cbetRate >= 0.78) ||
+      (s.checkRaises >= 3 && checkRaiseRate >= 0.2)
+    ) {
       archetype = 'cbet_spammer';
-      label = '高频持续下注';
+      label = s.checkRaises >= 3 && checkRaiseRate >= 0.2 ? '高频反加施压' : '高频持续下注';
     } else if (s.foldToCbetOpps >= 2 && foldToCbetRate >= 0.65) {
       archetype = 'fit_or_fold';
       label = '翻牌击中即打/不中即弃';
@@ -928,15 +960,15 @@ export class SessionOpponentProfiler {
         riverBluffFreqMult = 1 + 0.68 * rnrWeight;
         valueThresholdDelta = 0.02 * rnrWeight;
         valueSizeMult = clamp(1 - 0.1 * rnrWeight, 0.85, 1);
-        callRequiredEquityDelta = 0.08 * rnrWeight;
-        riverCallBonus = -0.14 * rnrWeight;
+        callRequiredEquityDelta = 0.11 * rnrWeight;
+        riverCallBonus = -0.22 * rnrWeight;
         villainRangeTilt = {
-          air: Number(clamp(1 - 0.38 * rnrWeight, 0.52, 1).toFixed(3)),
-          draws: Number(clamp(1 - 0.18 * rnrWeight, 0.7, 1).toFixed(3)),
-          sets: Number((1 + 0.22 * rnrWeight).toFixed(3)),
-          strong: Number((1 + 0.26 * rnrWeight).toFixed(3)),
+          air: Number(clamp(1 - 0.48 * rnrWeight, 0.42, 1).toFixed(3)),
+          draws: Number(clamp(1 - 0.22 * rnrWeight, 0.65, 1).toFixed(3)),
+          sets: Number((1 + 0.26 * rnrWeight).toFixed(3)),
+          strong: Number((1 + 0.32 * rnrWeight).toFixed(3)),
         };
-        counterSummary = '紧缩岩石反制：放宽翻前偷盲与 3-Bet 轻诈唬，高频小注施压，尊重其罕见大加注。';
+        counterSummary = '紧缩岩石反制：放宽翻前偷盲与 3-Bet 轻诈唬，高频小注施压，面对其河牌重注果断弃掉单对。';
         break;
 
       case 'maniac_bluffer':
@@ -998,7 +1030,9 @@ export class SessionOpponentProfiler {
       case 'balanced':
       default: {
         // Fine-grained continuous Bayesian adjustments even for balanced opponents
+        const rawStats = this.statsMap.get(primaryOpponentId);
         const riverEv = evidence('riverFoldToBet');
+        const turnEv = evidence('turnBarrel');
         if (read.posterior.limpPosterior >= 0.14) isoLimpBonus = 0.1 * evidence('limp');
         if (read.posterior.foldTo3BetPosterior >= 0.62) threeBetBluffDelta = 0.08 * rnrWeight;
         if (read.posterior.foldToBetPosterior >= 0.5) bluffFreqMult = 1 + 0.22 * evidence('foldToBet');
@@ -1009,9 +1043,20 @@ export class SessionOpponentProfiler {
         } else if (read.posterior.riverFoldToBetPosterior >= 0.55) {
           riverBluffFreqMult = 1 + 0.32 * riverEv;
         }
-        if (read.bluffCaughtRate >= 0.35) {
-          riverCallBonus = 0.12 * rnrWeight;
-          villainRangeTilt = { air: Number((1 + 0.22 * rnrWeight).toFixed(3)) };
+        // Continuous check-raise & turn-barrel & bluff-rate defense
+        const highCheckRaise = Boolean(
+          rawStats && rawStats.checkRaises >= 2 && rawStats.sawFlopHands >= 6 &&
+            rawStats.checkRaises / Math.max(1, rawStats.sawFlopHands) >= 0.16
+        );
+        const highTurnBarrel = read.posterior.turnBarrelPosterior >= 0.68 && turnEv >= 0.25;
+        if (read.bluffCaughtRate >= 0.35 || highCheckRaise || highTurnBarrel) {
+          const boost = Math.min(0.14, (read.bluffCaughtRate >= 0.35 ? 0.1 * rnrWeight : 0) + (highCheckRaise ? 0.05 : 0) + (highTurnBarrel ? 0.04 * turnEv : 0));
+          riverCallBonus = boost;
+          callRequiredEquityDelta = -Math.min(0.06, boost * 0.55);
+          villainRangeTilt = {
+            air: Number((1 + Math.min(0.32, boost * 2.1)).toFixed(3)),
+            draws: highCheckRaise || highTurnBarrel ? 1.15 : undefined,
+          };
         }
         break;
       }

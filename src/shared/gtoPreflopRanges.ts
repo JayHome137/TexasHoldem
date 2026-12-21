@@ -193,7 +193,9 @@ const VS_RFI_3BET_IP = parseRangeSpec(
 const VS_RFI_CALL_IP = parseRangeSpec(
   'JJ:0.2,TT-88:0.35,77-66:0.25,55:0.15,AQs:0.2,AJs:0.25,ATs:0.2,KQs:0.2,KJs:0.18,KTs:0.15,QJs:0.25,QTs:0.18,JTs:0.25,T9s:0.2,98s:0.15,87s:0.12,AQo:0.2,KQo:0.15'
 );
-const COLD_4BET = parseRangeSpec('AA-KK,QQ:0.7,AKs:0.85,AKo:0.45,A5s:0.08');
+const COLD_4BET = parseRangeSpec('AA-KK,QQ:0.9,AKs:0.95,AKo:0.8,JJ:0.3,A5s:0.12');
+const DEEP_VS_4BET_5BET = parseRangeSpec('AA-KK,QQ:0.2,AKs:0.3');
+const DEEP_VS_4BET_CALL = parseRangeSpec('QQ:0.75,AKs:0.65,AKo:0.5,JJ:0.35,AQs:0.25');
 const SPECULATIVE_DEEP_HANDS = parseRangeSpec(
   '66-22,A5s-A2s,T9s,98s,87s,76s,65s,54s,J9s,T8s,97s,86s'
 );
@@ -314,8 +316,8 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
   const isDeepStack = effectiveStackBB >= 140;
 
   if (facingRaises === 2 && params.coldFacingThreeBet && params.canRaise !== false) {
-    const raise = (facingBetBB >= 30 ? VS_4BET_JAM : COLD_4BET).get(key) ?? 0;
-    return { raise, call: 0, fold: 1 - raise };
+    const raise = (facingBetBB >= 30 ? (isDeepStack ? DEEP_VS_4BET_5BET : VS_4BET_JAM) : COLD_4BET).get(key) ?? 0;
+    return { raise, call: 0, fold: Math.max(0, 1 - raise) };
   }
 
   // 1. Short-stack Nash push/fold regime (effective stack <= 15 BB)
@@ -325,9 +327,13 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
       const baseShove = shoveRange.get(key) ?? 0;
       const late = isHeadsUp || position === 'BTN' || position === 'SB';
       const inPositionRange = RFI_RANGES[position].get(key) ?? 0;
-      const fringe = effectiveStackBB <= 9 ? 0.35 : 0.15;
+      const fringe = effectiveStackBB <= 9 ? 0.35 : 0.08;
       let raise = late || SHORT_OPEN_CORE.has(key) ? baseShove
         : baseShove * (fringe + (1 - fringe) * inPositionRange);
+      // Full-ring (7-9 players): tighten early-position short-stack jams smoothly to avoid 15BB->16BB cliff
+      if (!isHeadsUp && tableSize >= 7 && (position === 'UTG' || position === 'HJ') && !isPremium) {
+        raise *= position === 'UTG' ? (tableSize >= 8 ? 0.65 : 0.78) : 0.85;
+      }
       if (anteBoost > 0 && raise > 0 && raise < 1) {
         raise = Math.min(1, raise + anteBoost);
       } else if (anteBoost > 0 && raise === 0 && late && (NASH_PUSH_9BB.get(key) ?? 0) > 0) {
@@ -459,9 +465,14 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
     return { raise, call, fold: Math.max(0, 1 - raise - call) };
   }
 
-  // 5. Facing 4-Bet+ or Preflop All-In Jam
-  const raise = VS_4BET_JAM.get(key) ?? 0;
-  const call = Math.min(1 - raise, VS_4BET_CALL.get(key) ?? 0);
+  // 5. Facing 4-Bet+ or Preflop All-In Jam (stack-depth aware for 140BB+ deep games)
+  if (isDeepStack && facingBetBB < effectiveStackBB * 0.6) {
+    const raise = DEEP_VS_4BET_5BET.get(key) ?? 0;
+    const call = Math.min(1 - raise, DEEP_VS_4BET_CALL.get(key) ?? 0);
+    return { raise, call, fold: Math.max(0, 1 - raise - call) };
+  }
+  const raise = (isDeepStack ? DEEP_VS_4BET_5BET : VS_4BET_JAM).get(key) ?? 0;
+  const call = Math.min(1 - raise, (isDeepStack ? DEEP_VS_4BET_CALL : VS_4BET_CALL).get(key) ?? 0);
   return { raise, call, fold: Math.max(0, 1 - raise - call) };
 }
 

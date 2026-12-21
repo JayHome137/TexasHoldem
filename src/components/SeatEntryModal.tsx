@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, X } from 'lucide-react';
+import { ArrowRight, KeyRound, X } from 'lucide-react';
 import { AVATAR_PRESETS, isCustomAvatarDataUrl, sanitizeAvatar } from '../shared/avatarUtils';
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -11,7 +11,7 @@ interface SeatEntryModalProps {
   initialAvatar: string;
   isAuthenticated?: boolean;
   onClose: () => void;
-  onConfirm: (playerName: string, avatar: string) => void;
+  onConfirm: (playerName: string, avatar: string, seatPin?: string) => void;
 }
 
 export function SeatEntryModal({
@@ -26,6 +26,7 @@ export function SeatEntryModal({
 }: SeatEntryModalProps) {
   const [name, setName] = useState(initialName);
   const [avatar, setAvatar] = useState(() => sanitizeAvatar(initialAvatar));
+  const [seatPin, setSeatPin] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -33,6 +34,7 @@ export function SeatEntryModal({
     if (!open) return;
     setName(initialName);
     setAvatar(sanitizeAvatar(initialAvatar));
+    setSeatPin('');
     setLocalError(null);
     const id = window.setTimeout(() => {
       inputRef.current?.focus();
@@ -62,8 +64,13 @@ export function SeatEntryModal({
       inputRef.current?.focus();
       return;
     }
+    const cleanPin = seatPin.replace(/\D/g, '').slice(0, 4);
+    if (cleanPin.length > 0 && cleanPin.length !== 4) {
+      setLocalError('离机接管口令需为 4 位数字，或留空不设置');
+      return;
+    }
     setLocalError(null);
-    onConfirm(trimmed, sanitizeAvatar(avatar));
+    onConfirm(trimmed, sanitizeAvatar(avatar), cleanPin || undefined);
   };
 
   return (
@@ -185,6 +192,34 @@ export function SeatEntryModal({
               </div>
             </div>
           )}
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label
+                htmlFor="seat-entry-pin-input"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A9B3AE]"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+                <span>4 位换机口令（可选）</span>
+              </label>
+              <span className="text-[10.5px] text-[#78837E]">离机后可用手机接管</span>
+            </div>
+            <input
+              id="seat-entry-pin-input"
+              data-testid="seat-entry-pin-input"
+              type="password"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={4}
+              placeholder="留空则不设，可在桌内随时扫码或补设"
+              value={seatPin}
+              onChange={(e) => {
+                setSeatPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                if (localError) setLocalError(null);
+              }}
+              className="font-mono-num h-9 w-full rounded border border-white/[0.12] bg-[#080A0B] px-3 text-sm tracking-[0.25em] text-[#FCE29F] placeholder:tracking-normal placeholder:text-xs placeholder:text-[#555E5A] focus:border-[#D4A853] focus:outline-none transition-colors"
+            />
+          </div>
 
           {localError && (
             <p role="alert" className="text-xs font-medium text-[#F87171]">

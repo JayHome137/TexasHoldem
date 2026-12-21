@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Plus,
+  Smartphone,
   Trash2,
   Users,
   X,
@@ -25,6 +26,7 @@ import type {
 import { DEFAULT_SQUID_GAME_CONFIG, cloneSquidConfig } from '../shared/squidGame';
 import { useAuth } from '../context/AuthContext';
 import type { PersonalCenterTab } from './PersonalCenterModal';
+import { LobbyHandoffModal } from './LobbyHandoffModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import { SeatEntryModal } from './SeatEntryModal';
 import { SquidConfigEditor } from './SquidConfigEditor';
@@ -41,7 +43,18 @@ interface TitleScreenProps {
   rooms: RoomSummary[];
   leaderboard?: LeaderboardEntry[];
   errorMessage: string | null;
-  onEnterTable: (playerName: string, roomId: string, avatar: string) => void;
+  onEnterTable: (
+    playerName: string,
+    roomId: string,
+    avatar: string,
+    seatPin?: string
+  ) => void;
+  onClaimHandoffCode: (code: string) => Promise<{ ok: boolean; error?: string }>;
+  onTakeoverByPin: (params: {
+    roomId: string;
+    playerName: string;
+    pin: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onDismissInvite?: () => void;
   onCreateRoom: (params: {
     tableName: string;
@@ -108,6 +121,8 @@ export function TitleScreen({
   leaderboard = [],
   errorMessage,
   onEnterTable,
+  onClaimHandoffCode,
+  onTakeoverByPin,
   onDismissInvite,
   onCreateRoom,
   onDeleteRoom,
@@ -121,6 +136,7 @@ export function TitleScreen({
 }: TitleScreenProps) {
   const { profile, authError, clearAuthError } = useAuth();
   const [customCodeOpen, setCustomCodeOpen] = useState(false);
+  const [handoffModalOpen, setHandoffModalOpen] = useState(false);
   const [customRoomCode, setCustomRoomCode] = useState(invitedRoomId || initialRoom || '');
   const [pendingSeatRoom, setPendingSeatRoom] = useState<{
     roomId: string;
@@ -444,7 +460,19 @@ export function TitleScreen({
               <span className="font-mono-num">{rooms.length} 桌在线</span>
             </div>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+              <button
+                type="button"
+                data-testid="open-lobby-handoff-btn"
+                onClick={() => setHandoffModalOpen(true)}
+                className="touch-manipulation inline-flex items-center gap-1 text-xs text-[#E8CF96] hover:text-[#FCE29F] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>换机续玩</span>
+              </button>
+
+              <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
+
               <button
                 type="button"
                 data-testid="toggle-room-code-btn"
@@ -1050,13 +1078,23 @@ export function TitleScreen({
         initialAvatar={profile ? sanitizeAvatar(profile.avatar || avatar) : avatar}
         isAuthenticated={Boolean(profile)}
         onClose={() => setPendingSeatRoom(null)}
-        onConfirm={(chosenName, chosenAvatar) => {
+        onConfirm={(chosenName, chosenAvatar, chosenPin) => {
           if (!pendingSeatRoom) return;
           const targetId = pendingSeatRoom.roomId;
           setPendingSeatRoom(null);
           onDismissInvite?.();
-          onEnterTable(chosenName, targetId, chosenAvatar);
+          onEnterTable(chosenName, targetId, chosenAvatar, chosenPin);
         }}
+      />
+
+      <LobbyHandoffModal
+        open={handoffModalOpen}
+        rooms={rooms}
+        defaultRoomId={invitedRoomId || initialRoom || rooms[0]?.roomId || 'CLUB01'}
+        defaultPlayerName={initialName || profile?.displayName || ''}
+        onClaimCode={onClaimHandoffCode}
+        onTakeoverByPin={onTakeoverByPin}
+        onClose={() => setHandoffModalOpen(false)}
       />
     </main>
   );

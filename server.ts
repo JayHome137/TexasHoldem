@@ -107,6 +107,7 @@ import {
 } from "./src/shared/botPersonalities";
 import { updateSquidGameSettings } from "./src/shared/squidGame";
 import { UpdateManager, loadServerBuildInfo } from "./server/updateManager";
+import { DeviceHandoffManager, isValidSeatPin } from "./server/deviceHandoff";
 import type {
   AnteMode,
   BlindScheduleConfig,
@@ -115,6 +116,7 @@ import type {
   BotPersonalityName,
   BotStrategyMode,
   ChatMessage,
+  ClientTableView,
   ClientWsMessage,
   HandCategory,
   PlayerNudgeEvent,
@@ -280,6 +282,17 @@ const systemUpdateLimiter = new SlidingWindowRateLimiter({
   maxRequests: 5,
   windowMs: 10 * 60 * 1000,
 });
+const handoffLimiter = new SlidingWindowRateLimiter({
+  maxRequests: 20,
+  windowMs: 5 * 60 * 1000,
+});
+const pinTakeoverLimiter = new SlidingWindowRateLimiter({
+  maxRequests: 12,
+  windowMs: 5 * 60 * 1000,
+});
+const deviceHandoff = new DeviceHandoffManager(
+  process.env.HANDOFF_HMAC_SECRET || process.env.SESSION_SECRET,
+);
 
 const serverBuildInfo = loadServerBuildInfo([
   __dirname,
@@ -626,6 +639,7 @@ function deleteRoomById(roomId: string): { ok: boolean; error?: string } {
   }
 
   rooms.delete(id);
+  deviceHandoff.clearRoom(id);
   broadcastRoomsList();
   return { ok: true };
 }
@@ -1275,6 +1289,16 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
   }
 }
 
+function buildPlayerTableView(
+  ctx: RoomContext,
+  playerId: string,
+  options?: { includeHandHistory?: boolean },
+): ClientTableView {
+  const view = sanitizeTableForPlayer(ctx.state, playerId, options);
+  view.myHasSeatPin = deviceHandoff.hasSeatPin(ctx.state.roomId, playerId);
+  return view;
+}
+
 function broadcastRoomState(ctx: RoomContext): void {
   ctx.lastActivityAt = Date.now();
   recordShowdownIfNeeded(ctx);
@@ -1309,7 +1333,7 @@ function broadcastRoomState(ctx: RoomContext): void {
     if (!session.supportsHandHistorySync) {
       sendJson(session.ws, {
         type: "table_state",
-        state: sanitizeTableForPlayer(ctx.state, playerId),
+        state: buildPlayerTableView(ctx, playerId),
       });
       continue;
     }
@@ -1325,12 +1349,12 @@ function broadcastRoomState(ctx: RoomContext): void {
     if (plan.kind === "full") {
       sendJson(session.ws, {
         type: "table_state",
-        state: sanitizeTableForPlayer(ctx.state, playerId),
+        state: buildPlayerTableView(ctx, playerId),
       });
     } else if (plan.kind === "patch") {
       sendJson(session.ws, {
         type: "table_state",
-        state: sanitizeTableForPlayer(ctx.state, playerId, {
+        state: buildPlayerTableView(ctx, playerId, {
           includeHandHistory: false,
         }),
         handHistorySync: {
@@ -1344,7 +1368,7 @@ function broadcastRoomState(ctx: RoomContext): void {
     } else {
       sendJson(session.ws, {
         type: "table_state",
-        state: sanitizeTableForPlayer(ctx.state, playerId, {
+        state: buildPlayerTableView(ctx, playerId, {
           includeHandHistory: false,
         }),
         handHistorySync: { mode: "unchanged" },
@@ -1561,6 +1585,7 @@ function cleanupPlayerFromCurrentRoom(
     ctx.seatSecrets.delete(playerId);
     ctx.playerUids.delete(playerId);
     ctx.consecutiveTimeouts.delete(playerId);
+    deviceHandoff.clearSeat(roomId, playerId);
     forgetRead(ctx.opponentProfiler, playerId);
     ctx.opponentProfiler.resetPlayer(playerId);
     if (ctx.state.players.every((p) => p.isBot)) {
@@ -1593,6 +1618,7 @@ function cleanupPlayerFromCurrentRoom(
         ctx.seatSecrets.delete(playerId);
         ctx.playerUids.delete(playerId);
         ctx.consecutiveTimeouts.delete(playerId);
+        deviceHandoff.clearSeat(roomId, playerId);
         forgetRead(ctx.opponentProfiler, playerId);
         ctx.opponentProfiler.resetPlayer(playerId);
         syncPauseEligibility(ctx);
@@ -2306,6 +2332,302 @@ async function startServer() {
     res.json({ ok: true, status: getBotChatStatus(ctx) });
   });
 
+  const rotateSeatForDeviceTakeover = (
+    ctx: RoomContext,
+    targetPlayerId: string,
+  ): { seatSecret: string } => {
+    const roomId = ctx.state.roomId;
+    const key = `${roomId}:${targetPlayerId}`;
+    const existingTimer = disconnectTimers.get(key);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      disconnectTimers.delete(key);
+    }
+
+    const newSecret = crypto.randomBytes(16).toString("hex");
+    ctx.seatSecrets.set(targetPlayerId, newSecret);
+
+    for (const other of sessions.values()) {
+      if (other.roomId === roomId && other.playerId === targetPlayerId) {
+        other.handHistorySync = null;
+        evictReplacedSession(other, roomId, {
+          openReadyState: WebSocket.OPEN,
+          closedReadyState: WebSocket.CLOSED,
+        });
+      }
+    }
+
+    const seated = ctx.state.players.find(
+      (p) => p.id === targetPlayerId && !p.isBot,
+    );
+    if (seated) {
+      seated.connected = false;
+      disconnectTimers.set(
+        key,
+        setTimeout(() => {
+          disconnectTimers.delete(key);
+          const stillDisconnected = ctx.state.players.find(
+            (p) => p.id === targetPlayerId && !p.connected,
+          );
+          if (stillDisconnected) {
+            recordMidHandDeparture(ctx, targetPlayerId);
+            rememberDepartedPlayerChips(ctx, targetPlayerId);
+            removePlayerFromTable(ctx.state, targetPlayerId);
+            ctx.seatSecrets.delete(targetPlayerId);
+            ctx.playerUids.delete(targetPlayerId);
+            ctx.consecutiveTimeouts.delete(targetPlayerId);
+            deviceHandoff.clearSeat(roomId, targetPlayerId);
+            forgetRead(ctx.opponentProfiler, targetPlayerId);
+            ctx.opponentProfiler.resetPlayer(targetPlayerId);
+            syncPauseEligibility(ctx);
+            broadcastRoomState(ctx);
+            broadcastRoomsList();
+          }
+        }, 60_000),
+      );
+    }
+
+    return { seatSecret: newSecret };
+  };
+
+  // Plan 1: Issue a one-time 6-digit code + QR token for an active seated player
+  app.post("/api/rooms/:roomId/handoff", (req, res) => {
+    const ip = getClientIp(req);
+    const rate = handoffLimiter.consume(ip);
+    if (!rate.allowed) {
+      runtimeMetrics.rateLimitRejections += 1;
+      res.status(429).json({
+        ok: false,
+        error: `生成换机码过于频繁，请 ${rate.retryAfterSec} 秒后再试`,
+      });
+      return;
+    }
+    const id = normalizeRoomId(req.params.roomId);
+    const ctx = rooms.get(id);
+    if (!ctx) {
+      res.status(404).json({ ok: false, error: "牌桌不存在或已关闭" });
+      return;
+    }
+
+    const requesterId =
+      typeof req.headers["x-player-id"] === "string"
+        ? req.headers["x-player-id"].trim().slice(0, 48)
+        : "";
+    const requesterSecret =
+      typeof req.headers["x-seat-secret"] === "string"
+        ? req.headers["x-seat-secret"].trim().slice(0, 64)
+        : "";
+
+    const seatedPlayer = requesterId
+      ? ctx.state.players.find((p) => p.id === requesterId && !p.isBot)
+      : null;
+    if (!seatedPlayer) {
+      res.status(403).json({ ok: false, error: "仅在座玩家可生成换机凭证" });
+      return;
+    }
+    const storedSecret = ctx.seatSecrets.get(requesterId) ?? null;
+    if (!storedSecret || !secretsMatch(storedSecret, requesterSecret)) {
+      res.status(403).json({ ok: false, error: "座位身份校验失败" });
+      return;
+    }
+
+    const ticket = deviceHandoff.createTicket({
+      roomId: ctx.state.roomId,
+      playerId: seatedPlayer.id,
+      playerName: seatedPlayer.name,
+      avatar: seatedPlayer.avatar ?? "default",
+    });
+
+    res.json({
+      ok: true,
+      code: ticket.code,
+      token: ticket.token,
+      expiresAt: ticket.expiresAt,
+      hasPin: deviceHandoff.hasSeatPin(ctx.state.roomId, seatedPlayer.id),
+    });
+  });
+
+  // Plan 2: Set or clear an optional 4-digit per-seat takeover PIN
+  app.post("/api/rooms/:roomId/seat-pin", (req, res) => {
+    const ip = getClientIp(req);
+    const rate = handoffLimiter.consume(ip);
+    if (!rate.allowed) {
+      runtimeMetrics.rateLimitRejections += 1;
+      res.status(429).json({
+        ok: false,
+        error: `操作过于频繁，请 ${rate.retryAfterSec} 秒后再试`,
+      });
+      return;
+    }
+    const id = normalizeRoomId(req.params.roomId);
+    const ctx = rooms.get(id);
+    if (!ctx) {
+      res.status(404).json({ ok: false, error: "牌桌不存在或已关闭" });
+      return;
+    }
+
+    const requesterId =
+      typeof req.headers["x-player-id"] === "string"
+        ? req.headers["x-player-id"].trim().slice(0, 48)
+        : "";
+    const requesterSecret =
+      typeof req.headers["x-seat-secret"] === "string"
+        ? req.headers["x-seat-secret"].trim().slice(0, 64)
+        : "";
+
+    const seatedPlayer = requesterId
+      ? ctx.state.players.find((p) => p.id === requesterId && !p.isBot)
+      : null;
+    if (!seatedPlayer) {
+      res.status(403).json({ ok: false, error: "仅在座玩家可设置接管口令" });
+      return;
+    }
+    const storedSecret = ctx.seatSecrets.get(requesterId) ?? null;
+    if (!storedSecret || !secretsMatch(storedSecret, requesterSecret)) {
+      res.status(403).json({ ok: false, error: "座位身份校验失败" });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { pin?: unknown };
+    const rawPin =
+      body.pin === null || body.pin === undefined
+        ? null
+        : typeof body.pin === "string"
+          ? body.pin
+          : String(body.pin);
+    const result = deviceHandoff.setSeatPin(
+      ctx.state.roomId,
+      seatedPlayer.id,
+      rawPin,
+    );
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error, hasPin: result.hasPin });
+      return;
+    }
+
+    broadcastRoomState(ctx);
+    res.json({ ok: true, hasPin: result.hasPin });
+  });
+
+  // Plan 1: Claim a one-time 6-digit handoff code or QR URL token from the new device
+  app.post("/api/handoff/claim", (req, res) => {
+    const ip = getClientIp(req);
+    const rate = handoffLimiter.consume(ip);
+    if (!rate.allowed) {
+      runtimeMetrics.rateLimitRejections += 1;
+      res.status(429).json({
+        ok: false,
+        error: `尝试次数过多，请 ${rate.retryAfterSec} 秒后再试`,
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as { code?: unknown; token?: unknown };
+    const claimed = deviceHandoff.claimTicket({
+      code: typeof body.code === "string" ? body.code : null,
+      token: typeof body.token === "string" ? body.token : null,
+    });
+    if (!claimed.ok) {
+      res.status(400).json({ ok: false, error: claimed.error });
+      return;
+    }
+
+    const { ticket } = claimed;
+    const ctx = rooms.get(ticket.roomId);
+    if (!ctx) {
+      res.status(404).json({ ok: false, error: "原牌桌已关闭，无法接管座位" });
+      return;
+    }
+    const seatedPlayer = ctx.state.players.find(
+      (p) => p.id === ticket.playerId && !p.isBot,
+    );
+    if (!seatedPlayer) {
+      res.status(404).json({ ok: false, error: "该玩家已离座，无法接管座位" });
+      return;
+    }
+
+    const { seatSecret } = rotateSeatForDeviceTakeover(ctx, seatedPlayer.id);
+    res.json({
+      ok: true,
+      roomId: ctx.state.roomId,
+      playerId: seatedPlayer.id,
+      seatSecret,
+      playerName: seatedPlayer.name,
+      avatar: seatedPlayer.avatar ?? "default",
+    });
+  });
+
+  // Plan 2: Reclaim an active seat remotely via Room ID + Nickname + 4-digit PIN
+  app.post("/api/rooms/:roomId/takeover-pin", (req, res) => {
+    const ip = getClientIp(req);
+    const rate = pinTakeoverLimiter.consume(ip);
+    if (!rate.allowed) {
+      runtimeMetrics.rateLimitRejections += 1;
+      res.status(429).json({
+        ok: false,
+        error: `口令验证过于频繁，请 ${rate.retryAfterSec} 秒后再试`,
+      });
+      return;
+    }
+    const id = normalizeRoomId(req.params.roomId);
+    const ctx = rooms.get(id);
+    if (!ctx) {
+      res.status(404).json({ ok: false, error: "牌桌不存在或已关闭" });
+      return;
+    }
+    const body = (req.body ?? {}) as { playerName?: unknown; pin?: unknown };
+    const cleanName =
+      typeof body.playerName === "string" ? body.playerName.trim() : "";
+    const rawPin = typeof body.pin === "string" ? body.pin.trim() : "";
+
+    if (!cleanName) {
+      res.status(400).json({ ok: false, error: "请输入你在牌桌中的昵称" });
+      return;
+    }
+    if (!isValidSeatPin(rawPin)) {
+      res.status(400).json({ ok: false, error: "请输入 4 位数字接管口令" });
+      return;
+    }
+
+    const targetLower = cleanName.toLowerCase();
+    const candidates = ctx.state.players.filter(
+      (p) => !p.isBot && p.name.trim().toLowerCase() === targetLower,
+    );
+    if (candidates.length === 0) {
+      res.status(404).json({
+        ok: false,
+        error: `牌桌 ${ctx.state.roomId} 中未找到昵称为「${cleanName}」的在座玩家`,
+      });
+      return;
+    }
+
+    // Prefer a candidate that has a seat PIN configured
+    const targetPlayer =
+      candidates.find((p) => deviceHandoff.hasSeatPin(ctx.state.roomId, p.id)) ??
+      candidates[0];
+    const verified = deviceHandoff.verifySeatPin(
+      ctx.state.roomId,
+      targetPlayer.id,
+      rawPin,
+    );
+    if (!verified.ok) {
+      res.status(verified.locked ? 429 : 403).json({
+        ok: false,
+        error: verified.error ?? "接管口令校验失败",
+      });
+      return;
+    }
+
+    const { seatSecret } = rotateSeatForDeviceTakeover(ctx, targetPlayer.id);
+    res.json({
+      ok: true,
+      roomId: ctx.state.roomId,
+      playerId: targetPlayer.id,
+      seatSecret,
+      playerName: targetPlayer.name,
+      avatar: targetPlayer.avatar ?? "default",
+    });
+  });
+
   app.use(
     (
       err: unknown,
@@ -2595,6 +2917,7 @@ async function startServer() {
                   ctx.departedChips.delete(oldId);
                   ctx.departedChips.set(cleanId, prevDeparted);
                 }
+                deviceHandoff.migrateSeatPin(targetRoomId, oldId, cleanId);
                 existingPlayer = sameAccountSeat;
               }
             }
@@ -2775,6 +3098,9 @@ async function startServer() {
 
           if (incomingSecret && !ctx.seatSecrets.has(cleanId)) {
             ctx.seatSecrets.set(cleanId, incomingSecret);
+          }
+          if (typeof msg.seatPin === "string" && isValidSeatPin(msg.seatPin)) {
+            deviceHandoff.setSeatPin(targetRoomId, cleanId, msg.seatPin);
           }
           if (verifiedUid) {
             ctx.playerUids.set(cleanId, verifiedUid);
@@ -3486,6 +3812,7 @@ async function startServer() {
     () => {
       const now = Date.now();
       authStore.pruneExpiredOtps(now);
+      deviceHandoff.pruneExpired(now);
       const toDelete: string[] = [];
       for (const [rid, ctx] of rooms.entries()) {
         if (ctx.isDefault || rid === "CLUB01") continue;

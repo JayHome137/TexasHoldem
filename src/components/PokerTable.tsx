@@ -9,6 +9,7 @@ import {
   Play,
   RefreshCw,
   SlidersHorizontal,
+  Smartphone,
   UserPlus,
   Volume2,
   VolumeX,
@@ -63,6 +64,7 @@ import {
 import { BotRosterModal } from './BotRosterModal';
 import { ChipStackVisual2D } from './ChipStack2D';
 import { CommunityBoardPanel } from './CommunityBoardPanel';
+import { DeviceHandoffModal, type HandoffTicketResponse } from './DeviceHandoffModal';
 import { type SessionReviewFetchResult, HandReviewModal } from './HandReviewModal';
 import { PlayerProfileModal } from './PlayerProfileModal';
 import { PlayingCard } from './PlayingCard';
@@ -142,6 +144,8 @@ interface PokerTableProps {
   versionLabel?: string;
   hasUpdateAvailable?: boolean;
   onOpenVersionModal?: () => void;
+  onCreateHandoff?: () => Promise<HandoffTicketResponse>;
+  onSaveSeatPin?: (pin: string | null) => Promise<{ ok: boolean; hasPin?: boolean; error?: string }>;
 }
 
 const PHASE_LABELS = PHASE_STAGE_LABELS;
@@ -202,6 +206,8 @@ export function PokerTable({
   versionLabel,
   hasUpdateAvailable = false,
   onOpenVersionModal,
+  onCreateHandoff,
+  onSaveSeatPin,
 }: PokerTableProps) {
   const [now, setNow] = useState(() => Date.now());
   const [chatNow, setChatNow] = useState(() => Date.now());
@@ -210,6 +216,7 @@ export function PokerTable({
   const [chatOpen, setChatOpen] = useState(false);
   const [blindModalOpen, setBlindModalOpen] = useState(false);
   const [blindModalTab, setBlindModalTab] = useState<SettingsTab>('blinds');
+  const [handoffModalOpen, setHandoffModalOpen] = useState(false);
   const [squidSettlementOpen, setSquidSettlementOpen] = useState(false);
   const [boardCollapsed, setBoardCollapsed] = useState(false);
   const [showPersonalOuts, setShowPersonalOuts] = useState<boolean>(() => {
@@ -290,6 +297,7 @@ export function PokerTable({
     setHandReviewOpen(false);
     setBlindModalOpen(false);
     setBlindModalTab('blinds');
+    setHandoffModalOpen(false);
     setSquidSettlementOpen(false);
     setCustomRebuyOpen(false);
     setCustomRebuyError(null);
@@ -666,6 +674,7 @@ export function PokerTable({
           modalBlocked:
             externalModalOpen ||
             blindModalOpen ||
+            handoffModalOpen ||
             squidSettlementOpen ||
             botRosterModalOpen ||
             handReviewOpen ||
@@ -696,6 +705,7 @@ export function PokerTable({
   }, [
     externalModalOpen,
     blindModalOpen,
+    handoffModalOpen,
     squidSettlementOpen,
     botRosterModalOpen,
     handReviewOpen,
@@ -1118,6 +1128,20 @@ export function PokerTable({
           >
             数据
           </button>
+
+          {selfPlayer && onCreateHandoff && onSaveSeatPin && (
+            <button
+              type="button"
+              data-testid="open-device-handoff-btn"
+              onClick={() => setHandoffModalOpen(true)}
+              aria-label="换设备无缝续玩"
+              title="扫码或使用口令将本座位无缝转至手机等其他设备"
+              className="touch-manipulation flex h-8 items-center gap-1 px-2 text-xs text-[#E4CB96] hover:text-[#FCE29F] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Smartphone className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+              <span className="hidden sm:inline">换设备</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -2331,6 +2355,18 @@ export function PokerTable({
         onConfirmLeave={onLeaveRoom}
         onClose={() => setHandReviewOpen(false)}
       />
+
+      {selfPlayer && onCreateHandoff && onSaveSeatPin && (
+        <DeviceHandoffModal
+          open={handoffModalOpen}
+          roomId={table.roomId}
+          playerName={selfPlayer.name}
+          hasSeatPin={Boolean(table.myHasSeatPin)}
+          onCreateHandoff={onCreateHandoff}
+          onSaveSeatPin={onSaveSeatPin}
+          onClose={() => setHandoffModalOpen(false)}
+        />
+      )}
 
       {onUpdateBotSettings && (
         <BotRosterModal

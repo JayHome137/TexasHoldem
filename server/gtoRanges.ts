@@ -362,11 +362,12 @@ function preflopWeights(line: OpponentLine): Float64Array {
         coldFacingThreeBet: facingRaises === 2 && i === 0,
       });
       const frequency = action === 'flat' || action === 'call3' || action === 'call4' ? mix.call : mix.raise;
-      // Allow off-chart play. A single surprising action should never rule out a combo.
+      // Allow off-chart play without hallucinating huge trash air ranges in narrow 3-bet / 4-bet pots.
       const early = line.opener === 'UTG' || line.opener === 'HJ';
       const marginal = a !== b && (Math.max(a, b) < 11 || Math.min(a, b) < 8);
       const adjust = early && marginal && facingRaises > 0 ? 0.72 : 1;
-      weights[index] *= (0.12 + 0.88 * frequency) * adjust;
+      const offChartFloor = facingRaises >= 2 ? 0.025 : facingRaises === 1 ? 0.05 : 0.12;
+      weights[index] *= (offChartFloor + (1 - offChartFloor) * frequency) * adjust;
     }
   }
   if (priorCache.size >= 128) priorCache.delete(priorCache.keys().next().value!);
@@ -444,10 +445,10 @@ export function comboWeight(board: Card[], line: OpponentLine | undefined, villa
       prior *= factor ?? 1;
     }
     const t = villainTightness;
-    if (cat >= 2) return prior * (1 + 4 * t * t);
-    if (topPair) return prior * (1 + t);
-    if (cat === 1) return prior * (1 - t * 0.6);
-    return prior * (1 - t * (suited || Math.max(r1, r2) >= 11 ? 0.88 : 1.08));
+    if (cat >= 2) return prior * (1 + 4.4 * t * t);
+    if (topPair) return prior * (1 + t * (t >= 0.65 ? 0.85 : 1));
+    if (cat === 1) return prior * Math.max(0.18, 1 - t * (t >= 0.65 ? 0.72 : 0.6));
+    return prior * Math.max(0.05, 1 - t * (suited || Math.max(r1, r2) >= 11 ? 0.92 : 1.08));
   };
 }
 

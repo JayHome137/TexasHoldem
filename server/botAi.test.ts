@@ -955,3 +955,140 @@ test('heads-up river CFR+ respects explicit bot personality (hero_caller calls m
     `Expected hero_caller (${heroCallerCalls}/20) to bluff-catch more often than nit (${nitCalls}/20) in heads-up CFR+`
   );
 });
+
+test('playing-the-board partial splits check back when checked to and fold huge overbet all-ins', () => {
+  const buildBoardSplitState = (facingBet: number) => {
+    const state = createTableState('BOARD_SPLIT_TEST', 10, 20, 2000);
+    addPlayerToTable(state, { id: 'villain', name: 'Villain', chips: 2000 - facingBet });
+    addPlayerToTable(state, {
+      id: 'bot',
+      name: 'GtoBot',
+      chips: 2000,
+      isBot: true,
+      botPersonality: 'gto_pro',
+    });
+    state.phase = 'river';
+    state.dealerSeatIndex = 0;
+    state.smallBlindSeatIndex = 0;
+    state.bigBlindSeatIndex = 1;
+    state.pot = 200 + facingBet;
+    state.currentBet = facingBet;
+    state.lastFullBet = facingBet;
+    state.minRaise = Math.max(20, facingBet);
+    state.currentTurnPlayerId = 'bot';
+    // Quads 7s with K kicker on board; bot holds 3h 4d (beats 0 hands, loses to any Ace!)
+    state.communityCards = [
+      { suit: 'spades', rank: 7 },
+      { suit: 'hearts', rank: 7 },
+      { suit: 'diamonds', rank: 7 },
+      { suit: 'clubs', rank: 7 },
+      { suit: 'spades', rank: 13 },
+    ];
+    state.players[0].inHand = true;
+    state.players[0].currentBet = facingBet;
+    state.players[0].totalContributed = 100 + facingBet;
+    state.players[0].actedThisRound = true;
+    state.players[1].inHand = true;
+    state.players[1].currentBet = 0;
+    state.players[1].totalContributed = 100;
+    state.players[1].actedThisRound = false;
+    state.players[1].holeCards = [
+      { suit: 'hearts', rank: 3 },
+      { suit: 'diamonds', rank: 4 },
+    ];
+    return state;
+  };
+
+  const checkedTo = buildBoardSplitState(0);
+  for (let i = 0; i < 10; i++) {
+    const act = chooseBotAction(checkedTo, 'bot', () => (i + 0.5) / 10);
+    assert.equal(act.type, 'check', `Expected 100% check when playing beatable board, got ${act.type}`);
+  }
+
+  const facingHugeOverbet = buildBoardSplitState(900);
+  for (let i = 0; i < 10; i++) {
+    const act = chooseBotAction(facingHugeOverbet, 'bot', () => (i + 0.5) / 10);
+    assert.equal(act.type, 'fold', `Expected 100% fold vs 4.5x overbet playing beatable board, got ${act.type}`);
+  }
+});
+
+test('deep-stack 200BB QQ/JJ facing a 4-bet prefer calling over 5-bet jamming', () => {
+  const jjMix = getGtoPreflopMix({
+    position: 'CO',
+    openerPosition: 'BTN',
+    facingRaises: 3,
+    facingBetBB: 24,
+    effectiveStackBB: 200,
+    isHeadsUp: false,
+    canCheck: false,
+    holeCards: [
+      { suit: 'spades', rank: 11 },
+      { suit: 'hearts', rank: 11 },
+    ],
+  });
+  assert.equal(jjMix.raise, 0, `Expected 200BB JJ vs 4-bet not to 5-bet jam, got raise=${jjMix.raise}`);
+  assert.ok(jjMix.call >= 0.3, `Expected 200BB JJ vs 4-bet to defend via call, got call=${jjMix.call}`);
+
+  const qqMix = getGtoPreflopMix({
+    position: 'CO',
+    openerPosition: 'BTN',
+    facingRaises: 3,
+    facingBetBB: 24,
+    effectiveStackBB: 200,
+    isHeadsUp: false,
+    canCheck: false,
+    holeCards: [
+      { suit: 'spades', rank: 12 },
+      { suit: 'hearts', rank: 12 },
+    ],
+  });
+  assert.ok(qqMix.call >= 0.7, `Expected 200BB QQ vs 4-bet to primarily call, got call=${qqMix.call}`);
+  assert.ok(qqMix.raise <= 0.25, `Expected 200BB QQ vs 4-bet to keep 5-bet low, got raise=${qqMix.raise}`);
+});
+
+test('Squid Game pressure does not override pure GTO bots or make trash call 20BB 3-bets preflop', () => {
+  const table = createTableState('SQUID_GUARD_TEST', 10, 20, 2000, 30, true, false, {
+    squidGame: {
+      enabled: true,
+      mode: 'classic_n_minus_1',
+      bountyUnit: 'bb',
+      bountyValue: 10,
+      baseMultiplier: 1,
+    },
+  });
+  addPlayerToTable(table, { id: 'p1', name: 'P1', chips: 2000 });
+  addPlayerToTable(table, { id: 'p2', name: 'P2', chips: 2000, isBot: true, botPersonality: 'tag' });
+  addPlayerToTable(table, { id: 'p3', name: 'P3', chips: 2000, isBot: true, botPersonality: 'lag' });
+  assert.ok(startNewHand(table, () => 0.42, 1000).ok);
+
+  // Force squid desperate state: p1 & p3 have 1 squid, p2 has 0 squids with 1 remaining
+  if (table.squidGame) {
+    table.squidGame.roundActive = true;
+    table.squidGame.participantIds = ['p1', 'p2', 'p3'];
+    table.squidGame.counts = { p1: 1, p2: 0, p3: 1 };
+    table.squidGame.totalSquids = 2;
+    table.squidGame.squidsDealt = 1;
+    table.squidGame.remainingSquids = 1;
+  }
+
+  // Simulate facing a 20BB 3-bet preflop with 32o
+  const p2 = table.players.find((p) => p.id === 'p2')!;
+  p2.holeCards = [
+    { suit: 'clubs', rank: 3 },
+    { suit: 'diamonds', rank: 2 },
+  ];
+  table.currentTurnPlayerId = 'p2';
+  table.currentBet = 400; // 20BB
+  table.lastFullBet = 400;
+  table.minRaise = 200;
+  table.pot = 500;
+  table.currentHandActions = [
+    { street: 'preflop', playerId: 'p1', playerName: 'P1', actionType: 'raise', actionLabel: '加注 60', amountAdded: 60, potAfter: 90, timestamp: 1001 },
+    { street: 'preflop', playerId: 'p3', playerName: 'P3', actionType: 'raise', actionLabel: '加注 400', amountAdded: 400, potAfter: 490, timestamp: 1002 },
+  ];
+
+  for (let i = 0; i < 10; i++) {
+    const act = chooseBotAction(table, 'p2', () => (i + 0.5) / 10);
+    assert.equal(act.type, 'fold', `Expected desperate 0-squid bot with 32o facing 20BB 3-bet to fold, got ${act.type}`);
+  }
+});
