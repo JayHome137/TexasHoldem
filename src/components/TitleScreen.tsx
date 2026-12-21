@@ -353,7 +353,7 @@ export function TitleScreen({
 
         <nav
           aria-label="大厅导航"
-          className="flex items-center gap-3.5 sm:gap-5 text-xs font-medium shrink-0"
+          className="flex items-center gap-2.5 sm:gap-5 text-xs font-medium shrink-0"
         >
           <button
             type="button"
@@ -380,7 +380,7 @@ export function TitleScreen({
                 rankTier={previewProfile.rankTier}
                 showRankAura
               />
-              <span className="max-w-[96px] truncate font-medium">
+              <span className="max-w-[72px] sm:max-w-[96px] truncate font-medium">
                 {initialName.trim() || profile.displayName || '个人中心'}
               </span>
               <span
@@ -453,14 +453,14 @@ export function TitleScreen({
           )}
 
           {/* Directory Toolbar */}
-          <div className="mt-8 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+          <div className="mt-7 sm:mt-8 flex flex-wrap items-center justify-between gap-2.5 border-b border-white/[0.08] pb-3">
             <div className="flex items-center gap-2 text-xs text-[#8D9792]">
               <span className="font-medium text-[#DEDAD2]">牌桌大厅</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono-num">{rooms.length} 桌在线</span>
             </div>
 
-            <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
               <button
                 type="button"
                 data-testid="open-lobby-handoff-btn"

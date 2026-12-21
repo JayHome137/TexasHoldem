@@ -436,15 +436,15 @@ export function BlindSettingsModal({
       aria-modal="true"
       aria-label="牌桌设置"
       data-testid="blind-settings-modal"
-      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/78 p-4 backdrop-blur-[3px]"
+      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/78 p-2.5 sm:p-4 backdrop-blur-[3px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden rounded-xl border border-white/[0.11] bg-[#0C0F11] text-[#F3F1EC] shadow-[0_28px_72px_rgba(0,0,0,0.85)]"
+        className="w-full max-w-lg max-h-[92dvh] flex flex-col overflow-hidden rounded-xl border border-white/[0.11] bg-[#0C0F11] text-[#F3F1EC] shadow-[0_28px_72px_rgba(0,0,0,0.85)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Clean Editorial Header */}
-        <div className="flex items-center justify-between px-6 pt-5 pb-3 shrink-0">
+        <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 shrink-0">
           <div>
             <h2 className="font-display text-lg font-medium tracking-wide text-[#F4EFE4]">
               牌桌设置
@@ -464,7 +464,7 @@ export function BlindSettingsModal({
         <div
           role="tablist"
           aria-label="牌桌设置分类"
-          className="flex items-center gap-6 border-b border-white/[0.08] px-6 text-xs shrink-0"
+          className="flex items-center gap-4 sm:gap-6 overflow-x-auto border-b border-white/[0.08] px-4 sm:px-6 text-xs shrink-0"
         >
           <button
             type="button"
@@ -1281,7 +1281,7 @@ export function BlindSettingsModal({
             }}
             className="flex flex-1 min-h-0 flex-col"
           >
-            <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
               {table.squidGame?.roundActive && (
                 <div className="rounded-md border border-[#F472B6]/35 bg-[#F472B6]/10 px-3.5 py-2.5 text-xs text-[#FCE7F3]">
                   <div className="font-semibold">
@@ -1319,7 +1319,7 @@ export function BlindSettingsModal({
             </div>
 
             {isHost && onUpdateSquidGameSettings && (
-              <div className="flex items-center justify-between gap-3 border-t border-white/[0.08] bg-[#090B0C] px-5 py-3.5 shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] bg-[#090B0C] px-4 py-3 sm:px-5 sm:py-3.5 shrink-0">
                 <span className="text-[11px] text-[#7D8882]">
                   {table.squidGame?.roundActive
                     ? '保存后将在下轮生效'

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
+import { HANDOFF_TTL_MS } from '../src/shared/handoffConstants';
 
-export const HANDOFF_TTL_MS = 3 * 60 * 1000; // 3 minutes
+export { HANDOFF_TTL_MS };
 const PIN_REGEX = /^\d{4}$/;
 const PIN_MAX_FAILURES = 5;
 const PIN_LOCKOUT_MS = 10 * 60 * 1000;

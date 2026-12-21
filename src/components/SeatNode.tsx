@@ -222,7 +222,7 @@ export function SeatNode({
         <div
           data-seat-anchor={player.id}
           data-folded={isFolded ? 'true' : undefined}
-          className={`relative overflow-visible min-w-[196px] sm:min-w-[238px] rounded-md px-3 py-2.5 backdrop-blur-md transition-all ${
+          className={`relative overflow-visible min-w-0 max-w-[238px] sm:min-w-[238px] rounded-md px-2.5 sm:px-3 py-2 sm:py-2.5 backdrop-blur-md transition-all ${
             impactFx ? 'z-30' : ''
           } ${
             isWinner
@@ -574,6 +574,8 @@ export function SeatNode({
       data-testid={`seat-${player.id}`}
       data-dock-side={dockSide}
       className={`relative flex flex-col ${alignClass} gap-1 transition-opacity duration-200 ${
+        !isSideDocked ? 'shrink-0' : ''
+      } ${
         impactFx ? 'z-30' : ''
       } ${!player.connected && !player.isBot ? 'opacity-60' : ''} ${
         isNewlyJoined ? 'animate-seat-enter' : ''
@@ -589,8 +591,8 @@ export function SeatNode({
             isSideDocked
               ? 'w-[184px] xl:w-[198px] px-2 py-1.5'
               : compact
-                ? 'min-w-[144px] sm:min-w-[172px] px-2 py-1.5'
-                : 'min-w-[150px] sm:min-w-[182px] px-2.5 py-1.5'
+                ? 'w-[144px] sm:w-auto sm:min-w-[172px] px-2 py-1.5'
+                : 'min-w-[152px] sm:min-w-[182px] px-2.5 py-1.5'
           } rounded-md backdrop-blur-md transition-all ${
             isWinner
               ? 'border border-[#D4A853]/85 bg-[#121613]/92 animate-chip-impact'
@@ -743,7 +745,7 @@ export function SeatNode({
                     className="shrink-0"
                   />
                 )}
-                {!isSideDocked && player.isBot && (
+                {!isSideDocked && !compact && player.isBot && (
                   <span
                     title={player.botPersonalityLabel ?? 'AI 陪练'}
                     data-testid={`bot-style-tag-${player.id}`}
@@ -758,7 +760,7 @@ export function SeatNode({
                       : '陪练'}
                   </span>
                 )}
-                {showSquidBadge && !isSideDocked && (
+                {showSquidBadge && !isSideDocked && !compact && (
                   <span
                     data-testid={`seat-squid-badge-${player.id}`}
                     title={
@@ -785,6 +787,49 @@ export function SeatNode({
                 )}
               </div>
             </div>
+
+            {!isSideDocked && compact && (player.isBot || showSquidBadge) && (
+              <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                {player.isBot && (
+                  <span
+                    title={player.botPersonalityLabel ?? 'AI 陪练'}
+                    data-testid={`bot-style-tag-${player.id}`}
+                    className={`inline-block rounded px-1 py-[0.5px] text-[9px] leading-tight font-medium ${
+                      player.botPersonality
+                        ? 'border border-[#D4A853]/30 bg-[#D4A853]/10 text-[#DFC487]'
+                        : 'text-[#7B8580]'
+                    }`}
+                  >
+                    {player.botPersonality
+                      ? getBotPersonalityProfile(player.botPersonality).shortLabel
+                      : '陪练'}
+                  </span>
+                )}
+                {showSquidBadge && (
+                  <span
+                    data-testid={`seat-squid-badge-${player.id}`}
+                    title={
+                      squidCount === 0
+                        ? '当前 0 条鱿鱼（赔付风险）'
+                        : `已获 ${squidCount} 条鱿鱼${squidMult > 1 ? `（全量 ${squidMult}x 翻倍）` : ''}`
+                    }
+                    className={`shrink-0 inline-flex items-center gap-0.5 rounded-full border px-1.5 py-[0.5px] font-mono-num text-[9px] font-bold leading-tight ${
+                      squidCount === 0
+                        ? squidDesperate
+                          ? 'border-[#F87171]/70 bg-[#2C1014]/95 text-[#FCA5A5] animate-pulse'
+                          : 'border-white/[0.16] bg-[#14181C]/90 text-[#9CA6A1]'
+                        : squidMult > 1
+                          ? 'border-[#D4A853]/85 bg-gradient-to-r from-[#2A1E0A] to-[#26111B] text-[#FCE29F]'
+                          : 'border-[#34D399]/55 bg-[#0E221B]/95 text-[#9EE8C8]'
+                    }`}
+                  >
+                    <span aria-hidden="true">🦑</span>
+                    <span>×{squidCount}</span>
+                    {squidMult > 1 && <span className="text-[#FBCFE8]">{squidMult}x</span>}
+                  </span>
+                )}
+              </div>
+            )}
 
             {isSideDocked && player.isBot && (
               <div className="mt-0.5 flex items-center gap-1">
@@ -816,7 +861,7 @@ export function SeatNode({
               {isFolded ? null : isTurn && secondsRemaining !== null ? (
                 <span className="inline-flex items-center gap-1 font-mono-num text-[11px] font-semibold">
                   {player.currentBet > 0 && (
-                    <span className="font-normal text-[#9AA5A0]">注 {player.currentBet}</span>
+                    <span className="font-normal text-[#9AA5A0] whitespace-nowrap">注 {player.currentBet}</span>
                   )}
                   <span
                     className={
@@ -829,7 +874,7 @@ export function SeatNode({
               ) : isTurn ? (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#E8CF96]">
                   {player.currentBet > 0 && (
-                    <span className="font-mono-num font-normal text-[#9AA5A0]">注 {player.currentBet}</span>
+                    <span className="font-mono-num font-normal text-[#9AA5A0] whitespace-nowrap">注 {player.currentBet}</span>
                   )}
                   <span>行动中</span>
                 </span>
@@ -838,11 +883,13 @@ export function SeatNode({
                   +{winAmount}
                 </span>
               ) : player.currentBet > 0 ? (
-                <span className="inline-flex items-center gap-1 font-mono-num text-[11px] text-[#9AA5A0]">
-                  <span className="md:hidden">
-                    <ChipStackVisual2D amount={player.currentBet} maxLayers={4} />
-                  </span>
-                  <span>注 {player.currentBet}</span>
+                <span className="inline-flex items-center gap-1 font-mono-num text-[11px] text-[#9AA5A0] whitespace-nowrap shrink-0">
+                  {!compact && (
+                    <span className="md:hidden">
+                      <ChipStackVisual2D amount={player.currentBet} maxLayers={4} />
+                    </span>
+                  )}
+                  <span className="whitespace-nowrap">注 {player.currentBet}</span>
                 </span>
               ) : player.lastActionLabel ? (
                 <span className="text-[11px] text-[#9AA5A0] whitespace-nowrap">

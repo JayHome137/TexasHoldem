@@ -74,12 +74,38 @@ function getPlayStyleLabel(vpipPct: number, winPct: number, hands: number): stri
   return '均衡实战型';
 }
 
-function D3RoomPotHistoryChart({ hands }: { hands: HandReplayRecord[] }) {
+function useIsCompactViewport(): boolean {
+  const [compact, setCompact] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(max-width: 639px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const update = () => setCompact(mq.matches);
+    update();
+    mq.addEventListener?.('change', update);
+    return () => mq.removeEventListener?.('change', update);
+  }, []);
+
+  return compact;
+}
+
+function D3RoomPotHistoryChart({
+  hands,
+  compact = false,
+}: {
+  hands: HandReplayRecord[];
+  compact?: boolean;
+}) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const width = 920;
-  const height = 280;
-  const margin = { top: 20, right: 24, bottom: 34, left: 68 };
+  const width = compact ? 380 : 920;
+  const height = compact ? 220 : 280;
+  const margin = compact
+    ? { top: 18, right: 16, bottom: 32, left: 48 }
+    : { top: 20, right: 24, bottom: 34, left: 68 };
   const innerW = width - margin.left - margin.right;
   const innerH = height - margin.top - margin.bottom;
 
@@ -153,38 +179,38 @@ function D3RoomPotHistoryChart({ hands }: { hands: HandReplayRecord[] }) {
   const maxPotVal = Math.max(...points.map((p) => p.pot));
   const lastPotVal = points[points.length - 1].pot;
 
-  const labelStep = Math.max(1, Math.ceil(points.length / 10));
+  const labelStep = Math.max(1, Math.ceil(points.length / (compact ? 5 : 10)));
 
   return (
-    <div className="space-y-5" data-testid="d3-pot-history-chart">
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3">
-          <div className="text-xs text-[#8A948F]">统计局数</div>
-          <div className="font-mono-num mt-1 text-xl font-bold text-[#F3F1EC]">
+    <div className="space-y-4 sm:space-y-5" data-testid="d3-pot-history-chart">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+        <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2.5 sm:px-4 sm:py-3">
+          <div className="text-[11px] sm:text-xs text-[#8A948F]">统计局数</div>
+          <div className="font-mono-num mt-0.5 sm:mt-1 text-lg sm:text-xl font-bold text-[#F3F1EC]">
             {points.length} <span className="text-xs font-normal text-[#8A948F]">局</span>
           </div>
         </div>
-        <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3">
-          <div className="text-xs text-[#8A948F]">平均底池</div>
-          <div className="font-mono-num mt-1 text-xl font-bold text-[#E8CF96]">
+        <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2.5 sm:px-4 sm:py-3">
+          <div className="text-[11px] sm:text-xs text-[#8A948F]">平均底池</div>
+          <div className="font-mono-num mt-0.5 sm:mt-1 text-lg sm:text-xl font-bold text-[#E8CF96]">
             {avgPot.toLocaleString()}
           </div>
         </div>
-        <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3">
-          <div className="text-xs text-[#8A948F]">历史最大底池</div>
-          <div className="font-mono-num mt-1 text-xl font-bold text-[#8CC9AA]">
+        <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2.5 sm:px-4 sm:py-3">
+          <div className="text-[11px] sm:text-xs text-[#8A948F]">历史最大底池</div>
+          <div className="font-mono-num mt-0.5 sm:mt-1 text-lg sm:text-xl font-bold text-[#8CC9AA]">
             {maxPotVal.toLocaleString()}
           </div>
         </div>
-        <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3">
-          <div className="text-xs text-[#8A948F]">最近一手底池</div>
-          <div className="font-mono-num mt-1 text-xl font-bold text-[#F3F1EC]">
+        <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2.5 sm:px-4 sm:py-3">
+          <div className="text-[11px] sm:text-xs text-[#8A948F]">最近一手底池</div>
+          <div className="font-mono-num mt-0.5 sm:mt-1 text-lg sm:text-xl font-bold text-[#F3F1EC]">
             {lastPotVal.toLocaleString()}
           </div>
         </div>
       </div>
 
-      <div className="rounded-xl border border-white/[0.08] bg-[#090C0E] p-4 sm:p-5">
+      <div className="rounded-xl border border-white/[0.08] bg-[#090C0E] p-3.5 sm:p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
           <span className="text-[#B8C1BC]">
             当前高亮：<strong className="font-mono-num text-[#F5E4B8]">第 {activePoint.handNumber} 局</strong> · {activePoint.timeLabel} · 赢家 {activePoint.winnerLabel}
@@ -336,7 +362,15 @@ function StreetPotTooltip({ active, payload }: StreetPotTooltipProps) {
   );
 }
 
-function StreetPotLineChart({ table, tall = false }: { table: ClientTableView; tall?: boolean }) {
+function StreetPotLineChart({
+  table,
+  tall = false,
+  compact = false,
+}: {
+  table: ClientTableView;
+  tall?: boolean;
+  compact?: boolean;
+}) {
   const summary = useMemo(
     () =>
       buildStreetPotTrend({
@@ -413,23 +447,27 @@ function StreetPotLineChart({ table, tall = false }: { table: ClientTableView; t
           开局发牌后，将实时绘制翻牌前、翻牌、转牌、河牌底池折线
         </div>
       ) : (
-        <div className={tall ? 'h-64 w-full' : 'h-56 w-full'}>
+        <div className={tall ? 'h-52 sm:h-64 w-full' : 'h-48 sm:h-56 w-full'}>
           <ResponsiveContainer width="100%" height="100%">
             <LineChart
               data={summary.points}
-              margin={{ top: 12, right: 20, left: 6, bottom: 4 }}
+              margin={
+                compact
+                  ? { top: 10, right: 12, left: 0, bottom: 2 }
+                  : { top: 12, right: 20, left: 6, bottom: 4 }
+              }
             >
               <CartesianGrid stroke="rgba(255,255,255,0.06)" strokeDasharray="3 4" />
               <XAxis
                 dataKey="label"
-                tick={{ fill: '#B4BEB9', fontSize: 12 }}
+                tick={{ fill: '#B4BEB9', fontSize: compact ? 11 : 12 }}
                 axisLine={{ stroke: 'rgba(255,255,255,0.12)' }}
                 tickLine={false}
               />
               <YAxis
-                width={62}
+                width={compact ? 46 : 62}
                 tickFormatter={formatCompactChipAxis}
-                tick={{ fill: '#8A948F', fontSize: 11 }}
+                tick={{ fill: '#8A948F', fontSize: compact ? 10 : 11 }}
                 axisLine={{ stroke: 'rgba(255,255,255,0.1)' }}
                 tickLine={false}
                 allowDecimals={false}
@@ -476,6 +514,7 @@ export function TableAnalyticsDrawer({
   canPause = false,
   onClose,
 }: TableAnalyticsDrawerProps) {
+  const isCompact = useIsCompactViewport();
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('standings');
   const [selectedStatPlayerId, setSelectedStatPlayerId] = useState<string>(myPlayerId);
   const [selectedReplayHandNumber, setSelectedReplayHandNumber] = useState<number | null>(null);
@@ -696,30 +735,42 @@ export function TableAnalyticsDrawer({
         data-testid="analytics-drawer"
         className="flex h-full w-full sm:h-[min(88vh,860px)] sm:max-w-[1160px] flex-col overflow-hidden sm:rounded-2xl border-0 sm:border sm:border-white/[0.12] bg-[#0C1013] text-[#F3F1EC] shadow-[0_28px_90px_rgba(0,0,0,0.75)]"
       >
-        {/* Spacious Header */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#090C0E] px-5 sm:px-7 py-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <h2 className="font-display text-xl font-bold tracking-tight text-[#F7F4EE]">
+        {/* Spacious Header (compact stacked metadata row on mobile) */}
+        <header className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-3 border-b border-white/[0.08] bg-[#090C0E] px-4 py-3 sm:px-7 sm:py-4 shrink-0">
+          <div className="flex items-center justify-between gap-3 w-full sm:w-auto">
+            <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#F7F4EE]">
               牌局数据与复盘
             </h2>
-            <span className="font-mono-num rounded-md border border-white/[0.09] bg-white/[0.04] px-2.5 py-0.5 text-xs text-[#AEB7B2]">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="收起牌局数据"
+              className="touch-manipulation sm:hidden inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-[#E5E2D9] cursor-pointer shrink-0"
+            >
+              <span>{autoPausedByAnalytics && table.isPaused ? '关闭继续' : '关闭'}</span>
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <span className="font-mono-num rounded-md border border-white/[0.09] bg-white/[0.04] px-2 py-0.5 text-[11px] sm:text-xs text-[#AEB7B2]">
               第 {table.handNumber} 局 · 盲注 {table.smallBlind}/{table.bigBlind}
             </span>
             {table.isPaused && autoPausedByAnalytics ? (
               <span
                 data-testid="analytics-autopause-badge"
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#D4A853]/40 bg-[#D4A853]/12 px-2.5 py-0.5 text-xs font-medium text-[#F5DC9C]"
+                className="inline-flex items-center gap-1 rounded-full border border-[#D4A853]/40 bg-[#D4A853]/12 px-2 py-0.5 text-[11px] sm:text-xs font-medium text-[#F5DC9C]"
               >
-                <PauseCircle className="h-3.5 w-3.5 shrink-0" />
-                已自动暂停 · 关闭窗口自动继续
+                <PauseCircle className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0" />
+                已自动暂停 · 关闭继续
               </span>
             ) : table.isPaused ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-400/10 px-2.5 py-0.5 text-xs font-medium text-amber-200">
-                <PauseCircle className="h-3.5 w-3.5 shrink-0" />
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/10 px-2 py-0.5 text-[11px] sm:text-xs font-medium text-amber-200">
+                <PauseCircle className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0" />
                 牌局已手动暂停
               </span>
             ) : !canPause ? (
-              <span className="inline-flex items-center rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-0.5 text-xs text-[#8D9792]">
+              <span className="inline-flex items-center rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[11px] sm:text-xs text-[#8D9792]">
                 多人实时局进行中
               </span>
             ) : null}
@@ -729,18 +780,18 @@ export function TableAnalyticsDrawer({
             type="button"
             onClick={onClose}
             aria-label="收起牌局数据"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-1.5 text-xs sm:text-sm font-medium text-[#E5E2D9] hover:border-[#D4A853]/50 hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-1.5 text-sm font-medium text-[#E5E2D9] hover:border-[#D4A853]/50 hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer shrink-0"
           >
             <span>{autoPausedByAnalytics && table.isPaused ? '关闭并继续' : '关闭'}</span>
             <X className="h-4 w-4" />
           </button>
         </header>
 
-        {/* Clean Spacious Navigation Tabs */}
+        {/* Clean Spacious Navigation Tabs (all 5 fit cleanly across mobile viewport) */}
         <nav
           role="tablist"
           aria-label="牌局数据分页"
-          className="flex overflow-x-auto border-b border-white/[0.08] bg-[#0A0D10] px-4 sm:px-7 gap-1 sm:gap-2"
+          className="grid grid-cols-5 sm:flex sm:overflow-x-auto border-b border-white/[0.08] bg-[#0A0D10] px-1 sm:px-7 gap-0 sm:gap-2 shrink-0"
         >
           {[
             { id: 'standings' as const, label: '总览排行', icon: Trophy },
@@ -759,13 +810,13 @@ export function TableAnalyticsDrawer({
                 aria-selected={active}
                 data-testid={`analytics-tab-${tab.id}`}
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-2 border-b-2 px-3.5 sm:px-4 py-3 text-xs sm:text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`touch-manipulation flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-2 border-b-2 px-1 sm:px-4 py-2 sm:py-3 text-[10.5px] sm:text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'border-[#D4A853] font-semibold text-[#F5DC9C] bg-[#D4A853]/[0.05]'
                     : 'border-transparent text-[#949E99] hover:text-white hover:bg-white/[0.025]'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" aria-hidden="true" />
                 <span>{tab.label}</span>
               </button>
             );
@@ -773,33 +824,33 @@ export function TableAnalyticsDrawer({
         </nav>
 
         {/* Spacious Content Viewport */}
-        <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-6">
+        <div className="flex-1 overflow-y-auto px-3.5 py-4 sm:px-7 sm:py-6">
           {activeTab === 'standings' && (
-            <div className="space-y-6" data-testid="in-table-standings-panel">
+            <div className="space-y-4 sm:space-y-6" data-testid="in-table-standings-panel">
               {/* 4-Column Desktop KPI Strip */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3.5">
-                  <div className="text-xs text-[#8A948F]">在座人数</div>
-                  <div className="font-mono-num mt-1 text-2xl font-bold text-[#F3F1EC]">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2.5 sm:px-4 sm:py-3.5">
+                  <div className="text-[11px] sm:text-xs text-[#8A948F]">在座人数</div>
+                  <div className="font-mono-num mt-0.5 sm:mt-1 text-lg sm:text-2xl font-bold text-[#F3F1EC]">
                     {table.players.length} <span className="text-xs font-normal text-[#8A948F]">人</span>
                   </div>
                 </div>
-                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3.5">
-                  <div className="text-xs text-[#8A948F]">桌内总筹码</div>
-                  <div className="font-mono-num mt-1 text-2xl font-bold text-[#E8CF96]">
+                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2.5 sm:px-4 sm:py-3.5">
+                  <div className="text-[11px] sm:text-xs text-[#8A948F]">桌内总筹码</div>
+                  <div className="font-mono-num mt-0.5 sm:mt-1 text-lg sm:text-2xl font-bold text-[#E8CF96]">
                     {totalTableChips.toLocaleString()}
                   </div>
                 </div>
-                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3.5">
-                  <div className="text-xs text-[#8A948F]">已完成局数</div>
-                  <div className="font-mono-num mt-1 text-2xl font-bold text-[#F3F1EC]">
+                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2.5 sm:px-4 sm:py-3.5">
+                  <div className="text-[11px] sm:text-xs text-[#8A948F]">已完成局数</div>
+                  <div className="font-mono-num mt-0.5 sm:mt-1 text-lg sm:text-2xl font-bold text-[#F3F1EC]">
                     {handHistory.length} <span className="text-xs font-normal text-[#8A948F]">手</span>
                   </div>
                 </div>
-                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3.5">
-                  <div className="text-xs text-[#8A948F]">我的顺位 / 盈亏</div>
-                  <div className="mt-1 flex items-baseline gap-2.5">
-                    <span className="font-mono-num text-2xl font-bold text-[#8CC9AA]">
+                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2.5 sm:px-4 sm:py-3.5">
+                  <div className="text-[11px] sm:text-xs text-[#8A948F]">我的顺位 / 盈亏</div>
+                  <div className="mt-0.5 sm:mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <span className="font-mono-num text-lg sm:text-2xl font-bold text-[#8CC9AA]">
                       {myStandingRank ? `#${myStandingRank}` : '—'}
                     </span>
                     {myStandingRow && (
@@ -823,9 +874,9 @@ export function TableAnalyticsDrawer({
 
               {/* Full-Width Uncrowded Standings Table */}
               <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#090C0E]">
-                <div className="flex items-baseline justify-between border-b border-white/[0.08] px-5 py-3.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-white/[0.08] px-4 py-3 sm:px-5 sm:py-3.5">
                   <h3 className="text-sm font-semibold text-[#F3F1EC]">本桌实时筹码与战绩明细</h3>
-                  <span className="text-xs text-[#8A948F]">按当前筹码、局内盈亏排序</span>
+                  <span className="text-[11px] sm:text-xs text-[#8A948F]">按当前筹码、局内盈亏排序</span>
                 </div>
 
                 {inTableStandings.length === 0 ? (
@@ -833,7 +884,104 @@ export function TableAnalyticsDrawer({
                     当前牌桌暂无在座玩家
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <>
+                    {/* Mobile Stacked Card List (zero horizontal scroll friction) */}
+                    <div className="md:hidden divide-y divide-white/[0.07]">
+                      {inTableStandings.map((row, idx) => {
+                        const rank = idx + 1;
+                        const isSelf = row.player.id === myPlayerId;
+                        const isFirst = rank === 1;
+                        return (
+                          <div
+                            key={row.player.id}
+                            data-testid={`in-table-rank-mobile-${row.player.id}`}
+                            className={`px-3.5 py-3 space-y-2 ${isSelf ? 'bg-[#D4A853]/[0.07]' : ''}`}
+                          >
+                            <div className="flex items-center justify-between gap-2.5">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`font-mono-num w-6 shrink-0 text-xs font-bold ${
+                                    isFirst
+                                      ? 'text-[#F5DC9C]'
+                                      : rank <= 3
+                                        ? 'text-[#E5DFD3]'
+                                        : 'text-[#7A847F]'
+                                  }`}
+                                >
+                                  #{rank}
+                                </span>
+                                <PlayerAvatar
+                                  avatar={row.player.avatar}
+                                  name={row.player.name}
+                                  size="sm"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate text-sm font-semibold text-[#F5F2EB] max-w-[120px]">
+                                      {row.player.name}
+                                    </span>
+                                    {isSelf && (
+                                      <span className="rounded bg-[#D4A853]/18 px-1 py-0.5 text-[10px] font-semibold text-[#F5DC9C]">
+                                        你
+                                      </span>
+                                    )}
+                                    {row.player.isBot && (
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-white/[0.06] px-1 py-0.5 text-[10px] text-[#A2ACA7]">
+                                        <Bot className="h-2.5 w-2.5" />
+                                        陪练
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="text-right shrink-0">
+                                <div className="font-mono-num text-sm font-bold text-[#E8CF96]">
+                                  {row.player.chips.toLocaleString()}
+                                </div>
+                                <div
+                                  className={`font-mono-num text-[11px] font-semibold ${
+                                    row.netChips > 0
+                                      ? 'text-[#8CC9AA]'
+                                      : row.netChips < 0
+                                        ? 'text-[#E07A7A]'
+                                        : 'text-[#8A948F]'
+                                  }`}
+                                >
+                                  {row.netChips > 0
+                                    ? `+${row.netChips.toLocaleString()}`
+                                    : row.netChips.toLocaleString()}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2 rounded-lg bg-white/[0.025] px-2.5 py-1.5 text-[11px]">
+                              <div>
+                                <span className="block text-[10px] text-[#7E8883]">胜/总</span>
+                                <span className="font-mono-num text-[#D6D3C9]">
+                                  {row.handsWon}/{row.handsPlayed} ({row.winRate}%)
+                                </span>
+                              </div>
+                              <div className="text-center">
+                                <span className="block text-[10px] text-[#7E8883]">VPIP</span>
+                                <span className="font-mono-num text-[#B4C4D2]">
+                                  {row.handsPlayed > 0 ? `${row.vpip}%` : '—'}
+                                </span>
+                              </div>
+                              <div className="text-right">
+                                <span className="block text-[10px] text-[#7E8883]">摊牌胜率</span>
+                                <span className="font-mono-num text-[#8CC9AA]">
+                                  {row.showdownReached > 0 ? `${row.sdWin}%` : '—'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop Full-Width Table */}
+                    <div className="hidden md:block overflow-x-auto">
                     <table className="w-full min-w-[680px] text-left text-sm">
                       <thead className="border-b border-white/[0.06] bg-white/[0.02] text-xs text-[#8A948F]">
                         <tr>
@@ -935,38 +1083,43 @@ export function TableAnalyticsDrawer({
                         })}
                       </tbody>
                     </table>
-                  </div>
+                    </div>
+                  </>
                 )}
               </div>
             </div>
           )}
 
           {activeTab === 'trends' && (
-            <div className="space-y-6" data-testid="recharts-trends-panel">
-              <section className="rounded-xl border border-white/[0.08] bg-[#090C0E] p-4 sm:p-5 space-y-4">
+            <div className="space-y-4 sm:space-y-6" data-testid="recharts-trends-panel">
+              <section className="rounded-xl border border-white/[0.08] bg-[#090C0E] p-3.5 sm:p-5 space-y-3 sm:space-y-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h3 className="text-sm font-semibold text-[#F3F1EC]">全桌玩家筹码走势</h3>
-                  <span className="text-xs text-[#8A948F]">
-                    按已结束手数记录 · 鼠标悬停查看每手筹码明细
+                  <span className="text-[11px] sm:text-xs text-[#8A948F]">
+                    {isCompact ? '点击折线查看每手筹码明细' : '按已结束手数记录 · 鼠标悬停查看每手筹码明细'}
                   </span>
                 </div>
-                <div className="h-[320px] sm:h-[360px] w-full">
+                <div className="h-[250px] sm:h-[360px] w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart
                       data={chipTrendData}
-                      margin={{ top: 12, right: 24, left: 8, bottom: 8 }}
+                      margin={
+                        isCompact
+                          ? { top: 8, right: 10, left: 0, bottom: 4 }
+                          : { top: 12, right: 24, left: 8, bottom: 8 }
+                      }
                     >
                       <CartesianGrid stroke="rgba(255,255,255,0.06)" strokeDasharray="3 4" />
                       <XAxis
                         dataKey="label"
-                        tick={{ fill: '#9DA7A2', fontSize: 11 }}
+                        tick={{ fill: '#9DA7A2', fontSize: isCompact ? 10 : 11 }}
                         axisLine={{ stroke: 'rgba(255,255,255,0.12)' }}
                         tickLine={false}
                       />
                       <YAxis
-                        width={68}
+                        width={isCompact ? 46 : 68}
                         tickFormatter={formatCompactChipAxis}
-                        tick={{ fill: '#9DA7A2', fontSize: 11 }}
+                        tick={{ fill: '#9DA7A2', fontSize: isCompact ? 10 : 11 }}
                         axisLine={{ stroke: 'rgba(255,255,255,0.12)' }}
                         tickLine={false}
                       />
@@ -982,7 +1135,7 @@ export function TableAnalyticsDrawer({
                           color: '#F3F1EC',
                         }}
                       />
-                      <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '12px' }} />
+                      <Legend wrapperStyle={{ fontSize: isCompact ? '10.5px' : '12px', paddingTop: '10px' }} />
                       {trackedPlayers.map((tp) => (
                         <Line
                           key={tp.id}
@@ -1002,24 +1155,53 @@ export function TableAnalyticsDrawer({
                 </div>
               </section>
 
-              <StreetPotLineChart table={table} />
+              <StreetPotLineChart table={table} compact={isCompact} />
             </div>
           )}
 
           {activeTab === 'pot_d3' && (
-            <div className="space-y-6">
-              <D3RoomPotHistoryChart hands={handHistory} />
-              <StreetPotLineChart table={table} tall />
+            <div className="space-y-4 sm:space-y-6">
+              <D3RoomPotHistoryChart hands={handHistory} compact={isCompact} />
+              <StreetPotLineChart table={table} tall compact={isCompact} />
             </div>
           )}
 
           {activeTab === 'insights' && (
             <div
-              className="grid grid-cols-1 lg:grid-cols-12 gap-5"
+              className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5"
               data-testid="recharts-insights-panel"
             >
-              {/* Left Player Picker List */}
-              <div className="lg:col-span-4 rounded-xl border border-white/[0.08] bg-[#090C0E] overflow-hidden flex flex-col">
+              {/* Mobile Horizontal Player Pill Picker */}
+              <div className="lg:hidden flex items-center gap-2 overflow-x-auto pb-1">
+                {inTableStandings.map((row) => {
+                  const active = row.player.id === effectiveStatId;
+                  return (
+                    <button
+                      key={row.player.id}
+                      type="button"
+                      onClick={() => setSelectedStatPlayerId(row.player.id)}
+                      className={`touch-manipulation shrink-0 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[#D4A853] bg-[#D4A853]/18 font-semibold text-[#FCE29F]'
+                          : 'border-white/[0.1] bg-[#090C0E] text-[#AEB7B2]'
+                      }`}
+                    >
+                      <PlayerAvatar
+                        avatar={row.player.avatar}
+                        name={row.player.name}
+                        size="xs"
+                      />
+                      <span className="max-w-[84px] truncate">{row.player.name}</span>
+                      {row.player.id === myPlayerId && (
+                        <span className="text-[10px] text-[#D4A853]">你</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Left Player Picker List */}
+              <div className="hidden lg:flex lg:col-span-4 rounded-xl border border-white/[0.08] bg-[#090C0E] overflow-hidden flex-col">
                 <div className="border-b border-white/[0.08] px-4 py-3 text-xs font-semibold text-[#C8D0CC]">
                   选择分析玩家（{table.players.length} 人）
                 </div>
@@ -1067,32 +1249,32 @@ export function TableAnalyticsDrawer({
               </div>
 
               {/* Right Detailed Metrics & Big Donut Rings */}
-              <div className="lg:col-span-8 space-y-5">
-                <div className="rounded-xl border border-white/[0.08] bg-[#090C0E] p-5 sm:p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
+              <div className="lg:col-span-8 space-y-4 sm:space-y-5">
+                <div className="rounded-xl border border-white/[0.08] bg-[#090C0E] p-4 sm:p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5 sm:pb-4">
                     <div>
-                      <div className="text-xs text-[#8A948F]">当前分析对象</div>
-                      <div className="mt-1 flex items-center gap-2.5">
-                        <span className="text-2xl font-bold text-[#F7F4EE]">
+                      <div className="text-[11px] sm:text-xs text-[#8A948F]">当前分析对象</div>
+                      <div className="mt-0.5 sm:mt-1 flex items-center gap-2">
+                        <span className="text-xl sm:text-2xl font-bold text-[#F7F4EE]">
                           {selectedStat.playerName}
                         </span>
                         {selectedPlayerObj?.isBot && (
-                          <span className="rounded bg-white/[0.06] px-2 py-0.5 text-xs text-[#A2ACA7]">
+                          <span className="rounded bg-white/[0.06] px-2 py-0.5 text-[11px] sm:text-xs text-[#A2ACA7]">
                             AI 陪练
                           </span>
                         )}
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-xs text-[#8A948F]">牌风画像</div>
-                      <div className="mt-1 rounded-full border border-[#D4A853]/35 bg-[#D4A853]/12 px-3.5 py-1 text-sm font-semibold text-[#F5DC9C]">
+                      <div className="text-[11px] sm:text-xs text-[#8A948F]">牌风画像</div>
+                      <div className="mt-0.5 sm:mt-1 rounded-full border border-[#D4A853]/35 bg-[#D4A853]/12 px-2.5 sm:px-3.5 py-0.5 sm:py-1 text-xs sm:text-sm font-semibold text-[#F5DC9C]">
                         {getPlayStyleLabel(vpipPct, winRatePct, selectedStat.handsPlayed)}
                       </div>
                     </div>
                   </div>
 
-                  {/* Three Spacious Donut Rings */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 py-7">
+                  {/* Three Responsive Donut Rings (side-by-side on both mobile & desktop) */}
+                  <div className="grid grid-cols-3 gap-2 sm:gap-6 py-5 sm:py-7">
                     {donutMetrics.map((m) => {
                       const pieData = [
                         { name: m.label, value: Math.max(0.01, m.pct) },
@@ -1100,14 +1282,14 @@ export function TableAnalyticsDrawer({
                       ];
                       return (
                         <div key={m.label} className="flex flex-col items-center">
-                          <div className="relative h-32 w-32">
+                          <div className="relative h-24 w-24 sm:h-32 sm:w-32">
                             <ResponsiveContainer width="100%" height="100%">
                               <PieChart>
                                 <Pie
                                   data={pieData}
                                   dataKey="value"
-                                  innerRadius={42}
-                                  outerRadius={54}
+                                  innerRadius={isCompact ? 31 : 42}
+                                  outerRadius={isCompact ? 40 : 54}
                                   startAngle={90}
                                   endAngle={-270}
                                   stroke="none"
@@ -1118,12 +1300,16 @@ export function TableAnalyticsDrawer({
                                 </Pie>
                               </PieChart>
                             </ResponsiveContainer>
-                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center font-mono-num text-xl font-bold text-[#F5F2EB]">
+                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center font-mono-num text-base sm:text-xl font-bold text-[#F5F2EB]">
                               {m.pct}%
                             </div>
                           </div>
-                          <div className="mt-2 text-sm font-semibold text-[#EAE6DC]">{m.label}</div>
-                          <div className="font-mono-num text-xs text-[#8A948F]">{m.sub} 局</div>
+                          <div className="mt-1.5 sm:mt-2 text-xs sm:text-sm font-semibold text-[#EAE6DC] text-center leading-tight">
+                            {m.label}
+                          </div>
+                          <div className="font-mono-num text-[10.5px] sm:text-xs text-[#8A948F]">
+                            {m.sub} 局
+                          </div>
                         </div>
                       );
                     })}
@@ -1190,9 +1376,31 @@ export function TableAnalyticsDrawer({
                   当前尚无已结束手牌，完成第 1 局后即可在此完整回放每手行动
                 </div>
               ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                  {/* Master List */}
-                  <div className="lg:col-span-4 rounded-xl border border-white/[0.08] bg-[#090C0E] overflow-hidden flex flex-col max-h-[600px]">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+                  {/* Mobile Horizontal Hand Selector Strip */}
+                  <div className="lg:hidden flex items-center gap-2 overflow-x-auto pb-1">
+                    {replayHandsDesc.map((h) => {
+                      const selected = activeReplayHand?.handNumber === h.handNumber;
+                      return (
+                        <button
+                          key={h.handNumber}
+                          type="button"
+                          onClick={() => setSelectedReplayHandNumber(h.handNumber)}
+                          className={`touch-manipulation shrink-0 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono-num text-xs transition-colors cursor-pointer ${
+                            selected
+                              ? 'border-[#D4A853] bg-[#D4A853]/18 font-semibold text-[#FCE29F]'
+                              : 'border-white/[0.1] bg-[#090C0E] text-[#AEB7B2]'
+                          }`}
+                        >
+                          <span>#{h.handNumber}</span>
+                          <span className="text-[10.5px] opacity-80">池{h.pot.toLocaleString()}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop Master List */}
+                  <div className="hidden lg:flex lg:col-span-4 rounded-xl border border-white/[0.08] bg-[#090C0E] overflow-hidden flex-col max-h-[600px]">
                     <div className="border-b border-white/[0.08] px-4 py-3 flex items-center justify-between">
                       <span className="text-xs font-semibold text-[#C8D0CC]">
                         最近手牌（{replayHandsDesc.length} 手）
@@ -1239,7 +1447,7 @@ export function TableAnalyticsDrawer({
 
                   {/* Detail View */}
                   {activeReplayHand && (
-                    <div className="lg:col-span-8 space-y-5 rounded-xl border border-white/[0.08] bg-[#090C0E] p-5 sm:p-6">
+                    <div className="lg:col-span-8 space-y-4 sm:space-y-5 rounded-xl border border-white/[0.08] bg-[#090C0E] p-4 sm:p-6">
                       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
                         <div>
                           <div className="flex items-baseline gap-2.5">

@@ -236,7 +236,7 @@ export function SquidConfigEditor({
         <div className="space-y-3 border-t border-white/[0.07] pt-3">
           {/* Mode Selector */}
           <div>
-            <div className="mb-1.5 flex items-center justify-between">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1">
               <span className="text-[11px] font-medium text-[#A1ABA6]">玩法模式</span>
               <span className="text-[10px] text-[#838D88]">
                 {value.mode === 'classic_n_minus_1'
@@ -283,7 +283,7 @@ export function SquidConfigEditor({
           {/* N+k Selector */}
           {value.mode === 'multi_n_plus_k' && (
             <div>
-              <div className="mb-1.5 flex items-center justify-between">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1">
                 <span className="text-[11px] font-medium text-[#A1ABA6]">
                   总鱿鱼数公式（N = 参与人数）
                 </span>
@@ -321,7 +321,7 @@ export function SquidConfigEditor({
 
           {/* Bounty & Base Multiplier */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-medium text-[#A1ABA6]">单条鱿鱼价值</span>
               <span
                 data-testid="squid-unit-preview"
@@ -397,7 +397,7 @@ export function SquidConfigEditor({
                 integer={value.bountyUnit === 'chips'}
                 value={value.bountyValue}
                 onCommit={(nextVal) => patch({ bountyValue: nextVal })}
-                className="font-mono-num h-7 w-full rounded border border-white/[0.12] bg-[#0B0E10] px-1.5 text-center text-[11px] text-[#E8CF96] focus:border-[#D4A853] focus:outline-none disabled:opacity-50"
+                className="font-mono-num h-7 w-full rounded border border-white/[0.12] bg-[#0B0E10] px-1 text-center text-[11px] text-[#E8CF96] focus:border-[#D4A853] focus:outline-none disabled:opacity-50"
               />
             </div>
 
@@ -449,11 +449,11 @@ export function SquidConfigEditor({
           {/* Multi-Squid Tier Doubling Rules */}
           {value.mode === 'multi_n_plus_k' && (
             <div className="space-y-2 rounded border border-white/[0.07] bg-[#0B0E10]/80 p-2.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="text-[11px] font-medium text-[#CBD3CF]">
                   阶梯全量翻倍节点（可手动填写）
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {!disabled && (
                     <>
                       <button
@@ -497,7 +497,7 @@ export function SquidConfigEditor({
                   {tierDrafts.map((row, idx) => (
                     <div
                       key={idx}
-                      className="flex items-center gap-2 text-[11px] text-[#CBD3CF]"
+                      className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 text-[11px] text-[#CBD3CF]"
                     >
                       <span className="text-[#85908B]">满</span>
                       <input

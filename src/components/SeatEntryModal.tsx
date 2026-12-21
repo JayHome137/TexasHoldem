@@ -79,15 +79,15 @@ export function SeatEntryModal({
       aria-modal="true"
       aria-labelledby="seat-entry-title"
       data-testid="seat-entry-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-sm p-3 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[388px] overflow-hidden rounded-lg border border-white/[0.09] bg-[#0C0F11] text-[#F3F1EC] shadow-[0_28px_72px_rgba(0,0,0,0.78)]"
+        className="flex w-full max-w-[396px] max-h-[92dvh] flex-col overflow-hidden rounded-xl border border-white/[0.1] bg-[#0C0F11] text-[#F3F1EC] shadow-[0_28px_72px_rgba(0,0,0,0.78)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-white/[0.07] px-6 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-white/[0.07] px-4 py-3.5 sm:px-6 sm:py-4 shrink-0">
           <div className="min-w-0">
             <h2
               id="seat-entry-title"
@@ -113,8 +113,8 @@ export function SeatEntryModal({
           </button>
         </div>
 
-        {/* Minimal Form: Nickname + Avatar only */}
-        <form onSubmit={handleSubmit} className="px-6 py-5 space-y-5">
+        {/* Minimal Form: Nickname + Avatar + optional PIN */}
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 space-y-4 sm:space-y-5">
           <div>
             <label
               htmlFor="seat-entry-name-input"
@@ -161,7 +161,7 @@ export function SeatEntryModal({
                 )}
               </div>
 
-              <div className="grid grid-cols-7 gap-1.5">
+              <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
                 {AVATAR_PRESETS.map((preset) => {
                   const selected = avatar === preset.id;
                   return (
@@ -194,7 +194,7 @@ export function SeatEntryModal({
           )}
 
           <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
               <label
                 htmlFor="seat-entry-pin-input"
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A9B3AE]"

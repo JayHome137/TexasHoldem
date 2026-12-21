@@ -961,14 +961,14 @@ export function PokerTable({
   return (
     <div className="pointer-events-none relative z-10 flex min-h-dvh flex-col justify-between text-[#F3F1EC]">
       {/* Slim Perimeter Top Bar (clean unboxed luxury nav, zero duplicate chat/emoji buttons) */}
-      <header className="pointer-events-auto relative z-30 flex items-center justify-between gap-1.5 border-b border-white/[0.06] bg-[#0A0C0E]/82 backdrop-blur-md px-2.5 py-2 sm:gap-4 sm:px-6">
-        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+      <header className="pointer-events-auto relative z-30 flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0A0C0E]/82 backdrop-blur-md px-2 py-1.5 sm:gap-4 sm:px-6 sm:py-2 overflow-x-auto">
+        <div className="flex items-center gap-1 sm:gap-3 shrink-0">
           <button
             type="button"
             data-testid="leave-table-btn"
             onClick={handleRequestLeave}
             aria-label="退出房间"
-            className="touch-manipulation flex h-8 items-center gap-1.5 px-1 sm:px-1.5 text-xs text-[#9BA6A1] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="touch-manipulation flex h-8 items-center gap-1 px-0.5 sm:px-1.5 text-xs text-[#9BA6A1] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">离桌</span>
@@ -976,7 +976,7 @@ export function PokerTable({
 
           <span aria-hidden="true" className="h-3.5 w-px bg-white/[0.09] hidden sm:inline-block" />
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs min-w-0">
+          <div className="flex items-center gap-1 sm:gap-2.5 text-[11px] sm:text-xs shrink-0">
             <span className="font-mono-num font-semibold tracking-wider text-[#E5C989] whitespace-nowrap shrink-0">
               {table.roomId}
             </span>
@@ -1078,7 +1078,7 @@ export function PokerTable({
             type="button"
             onClick={handleCopyInvite}
             aria-label="复制邀请链接"
-            className="touch-manipulation flex h-7 items-center gap-1 px-1.5 text-xs text-[#939E99] hover:text-white transition-colors whitespace-nowrap shrink-0"
+            className="touch-manipulation flex h-7 items-center gap-1 px-1 sm:px-1.5 text-xs text-[#939E99] hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             {copied ? (
               <>
@@ -1099,7 +1099,7 @@ export function PokerTable({
         </div>
 
         {/* Clean Unboxed Right Controls */}
-        <nav aria-label="牌桌工具" className="flex items-center gap-1 sm:gap-3 shrink-0">
+        <nav aria-label="牌桌工具" className="flex items-center gap-0.5 sm:gap-3 shrink-0">
           {isDesktop && (
             <button
               type="button"
@@ -1122,10 +1122,10 @@ export function PokerTable({
                 setHandReviewOpen(true);
               }}
               aria-label="打开本场复盘"
-              className="touch-manipulation h-8 px-2 text-xs text-[#E4CB96] hover:text-[#F5E4B8] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              className="touch-manipulation h-8 px-1 sm:px-2 text-[11px] sm:text-xs text-[#E4CB96] hover:text-[#F5E4B8] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               复盘
-              <span className="ml-1 font-mono-num text-[11px] text-[#9A9388]">
+              <span className="ml-0.5 sm:ml-1 font-mono-num text-[10.5px] sm:text-[11px] text-[#9A9388]">
                 {completedHeroHands}
               </span>
             </button>
@@ -1143,7 +1143,7 @@ export function PokerTable({
             aria-label={analyticsOpen ? '收起牌局数据' : '打开牌局数据与局内排行'}
             aria-expanded={analyticsOpen}
             data-testid="toggle-analytics-btn"
-            className={`touch-manipulation h-8 px-2 text-xs transition-colors whitespace-nowrap ${
+            className={`touch-manipulation h-8 px-1 sm:px-2 text-[11px] sm:text-xs transition-colors whitespace-nowrap ${
               analyticsOpen
                 ? 'text-[#F0DFB3] font-medium'
                 : 'text-[#B5C0BA] hover:text-white'
@@ -1159,7 +1159,7 @@ export function PokerTable({
               onClick={() => setHandoffModalOpen(true)}
               aria-label="换设备无缝续玩"
               title="扫码或使用口令将本座位无缝转至手机等其他设备"
-              className="touch-manipulation flex h-8 items-center gap-1 px-2 text-xs text-[#E4CB96] hover:text-[#FCE29F] transition-colors whitespace-nowrap cursor-pointer"
+              className="touch-manipulation flex h-8 items-center gap-1 px-1.5 sm:px-2 text-xs text-[#E4CB96] hover:text-[#FCE29F] transition-colors whitespace-nowrap cursor-pointer"
             >
               <Smartphone className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
               <span className="hidden sm:inline">换设备</span>
@@ -1174,7 +1174,7 @@ export function PokerTable({
               setBlindModalOpen(true);
             }}
             aria-label="打开牌桌设置"
-            className="touch-manipulation flex h-8 items-center gap-1 px-2 text-xs text-[#B5C0BA] hover:text-[#F0DFB3] transition-colors whitespace-nowrap"
+            className="touch-manipulation flex h-8 items-center gap-1 px-1.5 sm:px-2 text-xs text-[#B5C0BA] hover:text-[#F0DFB3] transition-colors whitespace-nowrap"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 text-[#C8A153]" aria-hidden="true" />
             <span className="hidden sm:inline">设置</span>
@@ -1213,7 +1213,7 @@ export function PokerTable({
             aria-pressed={bgmEnabled && !muted}
             aria-label={bgmEnabled && !muted ? '关闭爵士背景乐' : '开启爵士背景乐'}
             title={bgmEnabled && !muted ? '关闭爵士背景乐' : '开启爵士背景乐'}
-            className={`touch-manipulation relative flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+            className={`touch-manipulation relative hidden sm:flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
               bgmEnabled && !muted
                 ? 'text-[#E8CF96] hover:bg-white/[0.06] hover:text-[#F6E2B3]'
                 : 'text-[#6F7A75] hover:bg-white/[0.06] hover:text-[#B5C0BA]'
@@ -1235,7 +1235,7 @@ export function PokerTable({
             aria-pressed={!muted}
             aria-label={muted ? '开启声音' : '静音'}
             title={muted ? '开启声音' : '静音'}
-            className="touch-manipulation flex h-8 w-8 items-center justify-center rounded-full text-[#A7B2AC] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
+            className="touch-manipulation flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full text-[#A7B2AC] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
           >
             {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
@@ -1243,16 +1243,16 @@ export function PokerTable({
       </header>
 
       {/* Main Spatial Overlay */}
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-3 py-2 sm:px-6 sm:py-3">
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-2.5 py-1.5 sm:px-6 sm:py-3">
         {/* Top Perimeter: Whisper-Quiet Table Strip + Opponents (spaced clearly so bubbles never overlap pot bar) */}
-        <div className="flex flex-col items-center gap-4 sm:gap-5">
+        <div className="flex flex-col items-start sm:items-center gap-2 sm:gap-5 w-full">
           {(() => {
             const overview = getHandOverviewStats(table);
             return (
               <section
                 data-testid="hand-overview-panel"
                 aria-label="本局状态"
-                className="pointer-events-auto relative z-30 inline-flex max-w-full flex-wrap items-center justify-center gap-x-2.5 gap-y-1 sm:gap-4 rounded-2xl sm:rounded-full border border-white/[0.08] bg-[#0A0C0E]/82 backdrop-blur-md px-3 sm:px-4 py-1 text-xs shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
+                className="pointer-events-auto relative z-30 inline-flex max-w-[calc(100%-48px)] sm:max-w-full flex-wrap items-center justify-start sm:justify-center gap-x-1.5 gap-y-0.5 sm:gap-4 rounded-2xl sm:rounded-full border border-white/[0.08] bg-[#0A0C0E]/82 backdrop-blur-md px-2 sm:px-4 py-1 text-[10.5px] sm:text-xs shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
               >
                 {overview.isActiveHand && overview.currentStreetBets > 0 ? (
                   <div className="flex items-baseline gap-2 sm:gap-2.5">
@@ -1619,7 +1619,7 @@ export function PokerTable({
           ) : (
             <section
               aria-label="对手座位"
-              className="pointer-events-auto relative z-40 mt-0.5 flex flex-wrap items-start justify-center gap-1.5"
+              className="pointer-events-auto relative z-40 mt-0.5 flex w-full flex-nowrap sm:flex-wrap items-start justify-start sm:justify-center gap-1.5 overflow-x-auto pb-1 pt-2.5"
             >
               {opponents.length === 0 ? (
                 <div className="rounded border border-white/[0.08] bg-[#0B0D0E]/88 px-4 py-2 text-center text-xs text-[#9BA5A0]">
@@ -1667,14 +1667,14 @@ export function PokerTable({
         </div>
 
         {/* Center: Clean 2D Felt Board on Mobile (<768px) or Open 3D Arena on Desktop */}
-        <div className="flex flex-1 flex-col items-center justify-end gap-2 pb-2">
+        <div className="flex flex-1 flex-col items-center justify-end gap-1.5 sm:gap-2 pb-1.5 sm:pb-2">
           {!isDesktop && (
             <section
               data-testid="mobile-2d-board"
               aria-label="移动端 2D 牌桌"
-              className="pointer-events-auto my-auto w-full rounded-2xl border border-[#D4A853]/35 bg-gradient-to-b from-[#134230] to-[#0A251B] px-3 py-3 shadow-[inset_0_0_24px_rgba(0,0,0,0.45)]"
+              className="pointer-events-auto my-auto w-full rounded-2xl border border-[#D4A853]/35 bg-gradient-to-b from-[#134230] to-[#0A251B] px-2.5 py-2 sm:px-3 sm:py-3 shadow-[inset_0_0_24px_rgba(0,0,0,0.45)]"
             >
-              <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5 mb-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-2 mb-2">
                 <div className="flex items-center gap-2.5">
                   <ChipStackVisual2D amount={Math.max(5, table.pot)} maxLayers={7} />
                   <div>
@@ -2209,6 +2209,7 @@ export function PokerTable({
               inspectedPlayerId !== null ||
               chatOpen ||
               blindModalOpen ||
+              handoffModalOpen ||
               squidSettlementOpen ||
               botRosterModalOpen ||
               handReviewOpen ||
@@ -2393,6 +2394,11 @@ export function PokerTable({
           open={handoffModalOpen}
           roomId={table.roomId}
           playerName={selfPlayer.name}
+          playerAvatar={
+            resolvePlayerAvatarProfile(selfPlayer, leaderboard, selfProfileFallback).avatar
+          }
+          playerChips={selfPlayer.chips}
+          isHost={isHost}
           hasSeatPin={Boolean(table.myHasSeatPin)}
           onCreateHandoff={onCreateHandoff}
           onSaveSeatPin={onSaveSeatPin}

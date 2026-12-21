@@ -278,7 +278,7 @@ export function BotRosterModal({
                   }
                 }}
                 placeholder="自定义昵称（可选，留空自动命名）"
-                className="h-9 flex-1 min-w-[160px] rounded-md border border-white/[0.1] bg-[#07090A] px-3 text-xs text-[#F3F1EC] placeholder:text-[#5E6863] focus:border-[#D4A853]/70 focus:outline-none disabled:opacity-50"
+                className="h-9 flex-1 min-w-[120px] sm:min-w-[160px] rounded-md border border-white/[0.1] bg-[#07090A] px-3 text-xs text-[#F3F1EC] placeholder:text-[#5E6863] focus:border-[#D4A853]/70 focus:outline-none disabled:opacity-50"
               />
               <button
                 type="button"
@@ -341,7 +341,7 @@ export function BotRosterModal({
                   disabled={!isHost || isReconnecting}
                   value={fillSpecificPersonality}
                   onChange={(e) => setFillSpecificPersonality(e.target.value as BotPersonalityName)}
-                  className="h-8 flex-1 min-w-[180px] rounded-md border border-white/[0.12] bg-[#07090A] px-2.5 text-xs text-[#F3F1EC] focus:border-[#D4A853] focus:outline-none disabled:opacity-50"
+                  className="h-8 flex-1 min-w-[140px] sm:min-w-[180px] rounded-md border border-white/[0.12] bg-[#07090A] px-2.5 text-xs text-[#F3F1EC] focus:border-[#D4A853] focus:outline-none disabled:opacity-50"
                 >
                   {BOT_PERSONALITY_PROFILES.map((p) => (
                     <option key={p.name} value={p.name}>

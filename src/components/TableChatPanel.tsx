@@ -160,7 +160,7 @@ export function TableChatPanel({
         <div
           data-testid="chat-compact-dock"
           aria-label="牌桌闲聊与快捷表情"
-          className="pointer-events-auto inline-flex h-9 items-center gap-0.5 rounded-full border border-white/[0.09] bg-[#0B0E10]/82 px-1.5 backdrop-blur-xl shadow-[0_10px_28px_rgba(0,0,0,0.48)]"
+          className="pointer-events-auto inline-flex h-8 sm:h-9 items-center gap-0.5 rounded-full border border-white/[0.09] bg-[#0B0E10]/86 px-1 sm:px-1.5 backdrop-blur-xl shadow-[0_10px_28px_rgba(0,0,0,0.48)]"
         >
           <button
             type="button"
@@ -171,7 +171,7 @@ export function TableChatPanel({
             className="touch-manipulation flex h-7 items-center gap-1.5 rounded-full px-2 text-xs font-medium text-[#DCE2DF] hover:bg-white/[0.07] hover:text-white transition-colors whitespace-nowrap"
           >
             <MessageCircle className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
-            <span>闲聊</span>
+            <span className="hidden sm:inline">闲聊</span>
             {unreadCount > 0 && (
               <span className="font-mono-num flex h-4 min-w-4 items-center justify-center rounded-full bg-[#D4A853] px-1 text-[10px] font-bold text-[#0F1210]">
                 {unreadCount > 99 ? '99+' : unreadCount}

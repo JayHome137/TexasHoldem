@@ -48,7 +48,7 @@ export function SquidSettlementModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] bg-gradient-to-r from-[#171115] via-[#0E1113] to-[#0B0D0F] px-5 py-3.5">
+        <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] bg-gradient-to-r from-[#171115] via-[#0E1113] to-[#0B0D0F] px-4 py-3 sm:px-5 sm:py-3.5 shrink-0">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-display text-base sm:text-lg font-bold tracking-tight text-[#F6E9C8]">
@@ -75,7 +75,7 @@ export function SquidSettlementModal({
         </div>
 
         {/* Summary Banner */}
-        <div className="border-b border-white/[0.07] bg-[#0D1013] px-5 py-3">
+        <div className="border-b border-white/[0.07] bg-[#0D1013] px-4 py-2.5 sm:px-5 sm:py-3 shrink-0">
           {report.allSafe ? (
             <div className="flex items-center gap-2.5 text-xs text-[#A7F3D0]">
               <ShieldCheck className="h-4 w-4 shrink-0 text-[#34D399]" aria-hidden="true" />
@@ -109,7 +109,7 @@ export function SquidSettlementModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        <div className="flex-1 overflow-y-auto px-4 py-3.5 sm:px-5 sm:py-4 space-y-4">
           {/* Player Standings */}
           <div>
             <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#85908B]">
@@ -224,8 +224,8 @@ export function SquidSettlementModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] bg-[#090B0C] px-5 py-3">
-          <span className="text-[11px] text-[#7D8782]">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-t border-white/[0.08] bg-[#090B0C] px-4 py-3 sm:px-5 shrink-0">
+          <span className="text-[11px] leading-snug text-[#7D8782]">
             {nextRoundEnabled
               ? '下局将自动开启新一轮鱿鱼游戏（可随时在顶部栏回看战报）'
               : '鱿鱼游戏已关闭，下局恢复常规德州扑克（可随时在顶部栏回看战报）'}
@@ -234,7 +234,7 @@ export function SquidSettlementModal({
             type="button"
             data-testid="confirm-squid-settlement-btn"
             onClick={onClose}
-            className="touch-manipulation h-8 rounded bg-[#D4A853] px-4 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors shrink-0 cursor-pointer"
+            className="touch-manipulation h-9 sm:h-8 w-full sm:w-auto rounded bg-[#D4A853] px-4 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors shrink-0 cursor-pointer"
           >
             知道了
           </button>

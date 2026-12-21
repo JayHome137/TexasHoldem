@@ -77,11 +77,36 @@ export function VersionUpdateModal({
   const handleCopyCommand = async () => {
     const cmd = capability?.manualCommand;
     if (!cmd) return;
-    try {
-      await navigator.clipboard.writeText(cmd);
+    let ok = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(cmd);
+        ok = true;
+      } catch {
+        // Fall through to execCommand fallback on HTTP LAN origins
+      }
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = cmd;
+        ta.setAttribute('readonly', 'true');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, cmd.length);
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
       setCopiedCmd(true);
       window.setTimeout(() => setCopiedCmd(false), 1800);
-    } catch {
+    } else {
       window.prompt('复制更新命令：', cmd);
     }
   };
@@ -96,11 +121,11 @@ export function VersionUpdateModal({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[85dvh] w-full max-w-[400px] flex-col overflow-hidden rounded-xl border border-white/[0.12] bg-[#0B0E10] text-[#F3F1EC] shadow-[0_24px_64px_rgba(0,0,0,0.85)]"
+        className="flex max-h-[90dvh] w-full max-w-[400px] flex-col overflow-hidden rounded-xl border border-white/[0.12] bg-[#0B0E10] text-[#F3F1EC] shadow-[0_24px_64px_rgba(0,0,0,0.85)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3.5">
+        <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-3 sm:px-5 sm:py-3.5 shrink-0">
           <div className="flex items-center gap-2.5">
             <h2 className="font-display text-base font-bold tracking-tight text-[#F6E9C8]">
               版本与更新
@@ -124,7 +149,7 @@ export function VersionUpdateModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        <div className="flex-1 overflow-y-auto px-4 py-3.5 sm:px-5 sm:py-4 space-y-4">
           {/* Status Banner */}
           {clientNeedsReload ? (
             <div
@@ -303,7 +328,7 @@ export function VersionUpdateModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] bg-[#090B0C] px-5 py-3">
+        <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] bg-[#090B0C] px-4 py-3 sm:px-5 shrink-0">
           <button
             type="button"
             data-testid="check-update-now-btn"
