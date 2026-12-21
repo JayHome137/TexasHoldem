@@ -6,11 +6,13 @@ import {
   resolvePlayerAvatarProfile,
   type ResolvedPlayerAvatarProfile,
 } from '../shared/playerProfile';
+import type { HandOutsSummary } from '../shared/outsCalculator';
 import type { Card, ChatMessage, ClientPlayerView } from '../shared/types';
 import type { AvatarImpactEvent } from '../utils/avatarImpactFx';
 import { AvatarAchievementShowcase } from './AchievementBadge';
 import { AvatarImpactBubbleCanvas } from './AvatarImpactBubbleCanvas';
 import { ChipStackVisual2D } from './ChipStack2D';
+import { HeroOutsPanel } from './HeroOutsPanel';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayingCard } from './PlayingCard';
 
@@ -41,6 +43,9 @@ interface SeatNodeProps {
   canRemoveBot?: boolean;
   squidRemaining?: number | null;
   syncedProfile?: ResolvedPlayerAvatarProfile | null;
+  personalOutsSummary?: HandOutsSummary | null;
+  showPersonalOuts?: boolean;
+  onTogglePersonalOuts?: () => void;
   onRemoveBot?: (botId: string) => void;
   onNudgePlayer?: (playerId: string) => void;
   onInspectPlayer?: (playerId: string) => void;
@@ -73,6 +78,9 @@ export function SeatNode({
   canRemoveBot = false,
   squidRemaining = null,
   syncedProfile = null,
+  personalOutsSummary = null,
+  showPersonalOuts = true,
+  onTogglePersonalOuts,
   onRemoveBot,
   onNudgePlayer,
   onInspectPlayer,
@@ -172,35 +180,45 @@ export function SeatNode({
     return (
       <div
         data-testid={`seat-${player.id}`}
-        className={`relative flex items-end justify-center gap-3 sm:gap-4 ${
+        className={`relative flex flex-col sm:flex-row items-center sm:items-end justify-center gap-2 sm:gap-3.5 ${
           impactFx ? 'z-30' : ''
         } ${isNewlyJoined ? 'animate-seat-enter' : ''}`}
       >
-        {/* Crisp 2D Hero Hole Cards (refined proportion complementing the 3D table) */}
-        <div
-          data-seat-cards={player.id}
-          className="flex items-center gap-1.5"
-        >
-          {player.holeCards && player.holeCards.length > 0 ? (
-            player.holeCards.map((card, idx) => (
-              <PlayingCard
-                key={`${card.suit}-${card.rank}-${idx}`}
-                card={card}
-                size="md"
-                dimmed={player.folded && !player.revealed}
-                highlighted={
-                  highlightedCards.length > 0 && isCardInSet(card, highlightedCards)
-                }
-              />
-            ))
-          ) : (
-            <div className="flex h-[68px] sm:h-[90px] items-center rounded border border-dashed border-white/[0.1] bg-[#0B0E10]/74 px-4 text-xs text-[#7D8782]">
-              等待发牌
-            </div>
-          )}
-        </div>
+        {/* Strictly Private Fair Outs Panel (self-only, Flop/Turn) */}
+        {personalOutsSummary && onTogglePersonalOuts && (
+          <HeroOutsPanel
+            summary={personalOutsSummary}
+            enabled={showPersonalOuts}
+            onToggleEnabled={onTogglePersonalOuts}
+          />
+        )}
 
-        {/* Sleek Self Nameplate */}
+        <div className="flex items-end justify-center gap-3 sm:gap-4">
+          {/* Crisp 2D Hero Hole Cards (refined proportion complementing the 3D table) */}
+          <div
+            data-seat-cards={player.id}
+            className="flex items-center gap-1.5"
+          >
+            {player.holeCards && player.holeCards.length > 0 ? (
+              player.holeCards.map((card, idx) => (
+                <PlayingCard
+                  key={`${card.suit}-${card.rank}-${idx}`}
+                  card={card}
+                  size="md"
+                  dimmed={player.folded && !player.revealed}
+                  highlighted={
+                    highlightedCards.length > 0 && isCardInSet(card, highlightedCards)
+                  }
+                />
+              ))
+            ) : (
+              <div className="flex h-[68px] sm:h-[90px] items-center rounded border border-dashed border-white/[0.1] bg-[#0B0E10]/74 px-4 text-xs text-[#7D8782]">
+                等待发牌
+              </div>
+            )}
+          </div>
+
+          {/* Sleek Self Nameplate */}
         <div
           data-seat-anchor={player.id}
           data-folded={isFolded ? 'true' : undefined}
@@ -462,6 +480,7 @@ export function SeatNode({
               />
             </div>
           )}
+          </div>
         </div>
       </div>
     );

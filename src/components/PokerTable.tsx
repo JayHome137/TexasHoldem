@@ -28,6 +28,7 @@ import {
   resolvePlayerAvatarProfile,
   type ResolvedPlayerAvatarProfile,
 } from '../shared/playerProfile';
+import { calculateHandOuts } from '../shared/outsCalculator';
 import { canPauseSoloBotTable, getMaxRebuyChips, resolveNextHandStarter } from '../shared/pokerEngine';
 import { resolveTableHotkeyAction } from '../shared/tableHotkeys';
 import {
@@ -211,6 +212,25 @@ export function PokerTable({
   const [blindModalTab, setBlindModalTab] = useState<SettingsTab>('blinds');
   const [squidSettlementOpen, setSquidSettlementOpen] = useState(false);
   const [boardCollapsed, setBoardCollapsed] = useState(false);
+  const [showPersonalOuts, setShowPersonalOuts] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('velvet_holdem_show_outs');
+      return saved === null ? true : saved !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const handleTogglePersonalOuts = () => {
+    setShowPersonalOuts((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('velvet_holdem_show_outs', next ? '1' : '0');
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
   const [customRebuyOpen, setCustomRebuyOpen] = useState(false);
   const [customRebuyInput, setCustomRebuyInput] = useState<string>(() =>
     String(table.startingChips)
@@ -579,6 +599,12 @@ export function PokerTable({
     }
     return { selfPlayer: ordered[0], opponents: ordered.slice(1) };
   }, [table.players, myPlayerId]);
+
+  const selfPersonalOuts = useMemo(() => {
+    if (!selfPlayer || !selfPlayer.inHand || selfPlayer.folded) return null;
+    if (table.phase !== 'flop' && table.phase !== 'turn') return null;
+    return calculateHandOuts(selfPlayer.holeCards, table.communityCards);
+  }, [selfPlayer, table.phase, table.communityCards]);
 
   const winnerMap = useMemo(() => {
     return new Map(table.winners.map((w) => [w.playerId, w]));
@@ -2102,6 +2128,9 @@ export function PokerTable({
               squidRemaining={
                 table.squidGame?.roundActive ? table.squidGame.remainingSquids : null
               }
+              personalOutsSummary={selfPersonalOuts}
+              showPersonalOuts={showPersonalOuts}
+              onTogglePersonalOuts={handleTogglePersonalOuts}
               onInspectPlayer={setInspectedPlayerId}
               onOpenAchievements={onOpenAchievements}
             />
