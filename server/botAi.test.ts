@@ -1092,3 +1092,56 @@ test('Squid Game pressure does not override pure GTO bots or make trash call 20B
     assert.equal(act.type, 'fold', `Expected desperate 0-squid bot with 32o facing 20BB 3-bet to fold, got ${act.type}`);
   }
 });
+
+test('deep-stacked non-GTO bots see cheap flops with playable high+low hands instead of pure-folding', () => {
+  const buildSpot = (botChips: number, openBet: number, squid: boolean) => {
+    const table = createTableState('DEEP_HL', 10, 20, botChips, 30, true, false, squid ? {
+      squidGame: {
+        enabled: true,
+        mode: 'multi_n_plus_k',
+        extraSquidsK: 3,
+        bountyUnit: 'bb',
+        bountyValue: 5,
+        baseMultiplier: 1,
+      },
+    } : undefined);
+    addPlayerToTable(table, { id: 'opener', name: 'Opener', chips: botChips });
+    addPlayerToTable(table, { id: 'bot', name: 'Bot', chips: botChips, isBot: true, botPersonality: 'lag' });
+    addPlayerToTable(table, { id: 'p3', name: 'P3', chips: botChips, isBot: true, botPersonality: 'tag' });
+    addPlayerToTable(table, { id: 'p4', name: 'P4', chips: botChips, isBot: true, botPersonality: 'balanced' });
+    assert.ok(startNewHand(table, () => 0.42, 1000).ok);
+
+    const bot = table.players.find((p) => p.id === 'bot')!;
+    const opener = table.players.find((p) => p.id === 'opener')!;
+    bot.holeCards = [
+      { suit: 'spades', rank: 13 },
+      { suit: 'hearts', rank: 8 },
+    ]; // K8o (high+low)
+    bot.currentBet = 0;
+    bot.chips = botChips;
+    opener.currentBet = openBet;
+    opener.chips = Math.max(0, botChips - openBet);
+    table.currentTurnPlayerId = 'bot';
+    table.currentBet = openBet;
+    table.lastFullBet = openBet;
+    table.minRaise = openBet;
+    table.pot = openBet + 30;
+    table.currentHandActions = [
+      { street: 'preflop', playerId: 'opener', playerName: 'Opener', actionType: 'raise', actionLabel: `加注 ${openBet}`, amountAdded: openBet, potAfter: openBet + 30, timestamp: 1001 },
+    ];
+    return table;
+  };
+
+  // Deep stack (20,000 chips vs 50 chip 2.5BB open = 0.25% of stack): LAG should call/defend K8o at a real frequency
+  const cheapNormal = buildSpot(20000, 50, false);
+  const cheapSquid = buildSpot(20000, 50, true);
+  let normalDefends = 0;
+  let squidDefends = 0;
+  for (let i = 0; i < 20; i++) {
+    const r = (i + 0.5) / 20;
+    if (chooseBotAction(cheapNormal, 'bot', () => r).type !== 'fold') normalDefends++;
+    if (chooseBotAction(cheapSquid, 'bot', () => r).type !== 'fold') squidDefends++;
+  }
+  assert.ok(normalDefends >= 4, `Expected deep-stack LAG to see cheap flop with K8o at least 20% of the time, got ${normalDefends}/20`);
+  assert.ok(squidDefends > normalDefends, `Expected Squid bounty to further increase K8o defense (${squidDefends}/20 > ${normalDefends}/20)`);
+});

@@ -972,13 +972,52 @@ export function chooseBotAction(
     const key = toCanonicalHandKey(bot.holeCards);
     const limpersCount = facingRaises === 0 ? deadLimpersCount : 0;
 
+    // Stack-relative entry cost & structural hand playability (avoids Chen gap-penalty killing playable high+low hands)
+    const r1 = Number(bot.holeCards[0]?.rank ?? 2);
+    const r2 = Number(bot.holeCards[1]?.rank ?? 2);
+    const holeHigh = Math.max(r1, r2);
+    const holeLow = Math.min(r1, r2);
+    const holeSuited = bot.holeCards.length >= 2 && bot.holeCards[0].suit === bot.holeCards[1].suit;
+    const holePair = holeHigh === holeLow;
+    const holeGap = holeHigh - holeLow;
+    const isSuitedHighLow =
+      (holeSuited && holeHigh >= 11) || (holeSuited && holeHigh >= 9 && holeLow >= 5);
+    const isSuitedConnector = holeSuited && holeGap <= 2 && holeHigh >= 5;
+    const isOffsuitHighLow =
+      !holeSuited &&
+      ((holeHigh === 14 && holeLow >= 2) ||
+        (holeHigh === 13 && holeLow >= 5) ||
+        (holeHigh === 12 && holeLow >= 6) ||
+        (holeHigh === 11 && holeLow >= 7));
+    const isPlayableSpec = holePair || isSuitedHighLow || isSuitedConnector || isOffsuitHighLow;
+    const stackCallPct = callAmt / Math.max(1, bot.chips);
+
     if (raiseFreq > 0 && raiseFreq < 1) {
       raiseFreq = Math.max(0, Math.min(1, raiseFreq + personality.aggression * (0.35 + dev)));
     }
 
-    // Personality preflop range differentiation beyond strict 0/1 GTO boundaries (non-GTO modes only)
+    // Personality & stack-aware preflop flop-viewing differentiation (non-GTO live table modes only)
     if (!isPureGto && effectiveStackBB > 15) {
       const isPremium = key === 'AA' || key === 'KK' || key === 'QQ' || key === 'AKs' || key === 'AKo';
+      const personalityFlatScale =
+        personality.name === 'calling_station'
+          ? 1.35
+          : personality.name === 'maniac'
+            ? 1.15
+            : personality.name === 'hero_caller'
+              ? 1.1
+              : personality.name === 'lag'
+                ? 1.0
+                : personality.name === 'trapper'
+                  ? 0.95
+                  : personality.name === 'balanced'
+                    ? 0.78
+                    : personality.name === 'tag'
+                      ? 0.62
+                      : personality.name === 'gto_pro'
+                        ? 0.38
+                        : 0.16; // nit stays genuinely tight
+
       if (facingRaises === 0) {
         // Nit tightens marginal 100% opens (e.g. weak offsuit/low suited opens in 9-max)
         if (personality.looseness <= -0.08 && raiseFreq >= 0.5 && !isPremium && preStrength < 0.48) {
@@ -987,8 +1026,8 @@ export function chooseBotAction(
         // LAG / Maniac widen unopened steals & opens beyond strict 0% GTO boundary
         if (personality.looseness >= 0.07 && raiseFreq === 0) {
           const minOpen = personality.looseness >= 0.13 ? 0.25 : 0.34;
-          if (preStrength >= minOpen) {
-            const posBoost = position === 'BTN' || position === 'CO' || position === 'SB' ? 1.25 : 0.72;
+          if (preStrength >= minOpen || (isPlayableSpec && (position === 'BTN' || position === 'CO' || position === 'SB'))) {
+            const posBoost = position === 'BTN' || position === 'CO' || position === 'SB' ? 1.25 : 0.75;
             raiseFreq = Math.min(0.65, (personality.looseness * 2.4 + Math.max(0, personality.aggression) * 1.1) * posBoost);
           }
         }
@@ -998,44 +1037,103 @@ export function chooseBotAction(
           personality.aggression <= -0.05 &&
           !available.canCheck &&
           raiseFreq < 0.65 &&
-          preStrength >= 0.26 &&
+          (preStrength >= 0.26 || isPlayableSpec) &&
           preStrength < 0.58
         ) {
-          const limpAdd = preStrength >= 0.36 ? 0.36 : 0.22;
+          const limpAdd = preStrength >= 0.36 || isSuitedHighLow || holePair ? 0.42 : 0.28;
           callFreq = Math.min(Math.max(0, 1 - raiseFreq), Math.max(callFreq, limpAdd));
           if (raiseFreq > 0 && preStrength < 0.46) {
             raiseFreq *= 0.45;
           }
+        } else if (
+          !available.canCheck &&
+          stackCallPct <= 0.025 &&
+          isPlayableSpec &&
+          raiseFreq < 0.45 &&
+          personalityFlatScale >= 0.6
+        ) {
+          // Cheap-relative-to-stack speculative limp/open with playable high+low / suited / pair hands
+          const cheapBonus = Math.max(0.35, Math.min(1.15, 1.15 - stackCallPct * 25));
+          const posFactor = position === 'BTN' || position === 'CO' || position === 'SB' ? 1.18 : 0.8;
+          const baseSpec = holePair || isSuitedHighLow || isSuitedConnector ? 0.28 : 0.18;
+          const specEntry = baseSpec * cheapBonus * posFactor * Math.min(1.1, personalityFlatScale);
+          if (personality.aggression >= 0.05 && (position === 'BTN' || position === 'CO' || position === 'SB')) {
+            raiseFreq = Math.min(0.65, Math.max(raiseFreq, specEntry * 0.75));
+          } else {
+            callFreq = Math.min(Math.max(0, 1 - raiseFreq), Math.max(callFreq, specEntry));
+          }
         }
-      } else if (facingRaises === 1 && facingBetBB <= 4.5) {
-        // Calling station & Maniac cold-call opens wider to create realistic 9-max multiway pots
-        if (personality.looseness >= 0.1 && !available.canCheck && callFreq < 0.5 && raiseFreq < 0.4) {
-          const minFlat = personality.aggression <= -0.05 ? 0.32 : 0.35;
-          if (preStrength >= minFlat) {
-            const flatAdd = personality.aggression <= -0.05 ? 0.34 : 0.22;
+      } else if (facingRaises === 1 && (facingBetBB <= 4.5 || stackCallPct <= 0.045)) {
+        // Stack-relative cheap flop-viewing vs reasonable open raises (includes suited & offsuit high+low hands)
+        if (!available.canCheck && isPlayableSpec && raiseFreq < 0.75) {
+          const cheapScale = Math.max(0.28, Math.min(1.25, 1.15 - stackCallPct * 14));
+          const posScale =
+            position === 'BB'
+              ? 1.28
+              : position === 'BTN' || position === 'CO'
+                ? 1.18
+                : position === 'SB'
+                  ? 0.9
+                  : 0.78;
+          const multiwayBonus = callersCount >= 1 ? 1 + 0.16 * Math.min(2, callersCount) : 1;
+          const baseFlat =
+            holePair || isSuitedHighLow || isSuitedConnector
+              ? 0.42
+              : isOffsuitHighLow && stackCallPct <= 0.045
+                ? 0.3
+                : 0;
+          if (baseFlat > 0) {
+            const flatAdd = baseFlat * cheapScale * posScale * personalityFlatScale * multiwayBonus;
             callFreq = Math.min(Math.max(0, 1 - raiseFreq), callFreq + flatAdd);
           }
         }
         // LAG / Maniac add light 3-bets with playable high-card / suited hands
-        if (personality.aggression >= 0.11 && raiseFreq === 0 && preStrength >= 0.46) {
-          raiseFreq = Math.min(0.32, (personality.aggression + personality.bluffRate) * 0.65);
+        if (personality.aggression >= 0.11 && raiseFreq === 0 && (preStrength >= 0.46 || isSuitedHighLow)) {
+          raiseFreq = Math.min(0.28, (personality.aggression + personality.bluffRate) * 0.58);
           callFreq = Math.min(callFreq, Math.max(0, 1 - raiseFreq));
         }
         // Nit trims marginal flat calls facing an open
         if (personality.looseness <= -0.08 && !isPremium && preStrength < 0.52) {
           callFreq *= 0.55;
         }
+      } else if (facingRaises === 2 && !coldFacingThreeBet && facingBetBB <= 13 && stackCallPct <= 0.14) {
+        // Original opener / already-invested caller defends realistically vs reasonable 3-bets (never cold-calls)
+        if (!available.canCheck && personalityFlatScale >= 0.35 && raiseFreq < 0.75) {
+          const cheap3bScale = Math.max(0.3, Math.min(1.1, 1.15 - stackCallPct * 6.5));
+          const posBoost = position === 'BTN' || position === 'CO' || position === 'BB' ? 1.16 : 0.95;
+          const handBase =
+            holePair || preStrength >= 0.5
+              ? 0.48
+              : isSuitedHighLow || isSuitedConnector
+                ? 0.42
+                : isOffsuitHighLow && stackCallPct <= 0.08
+                  ? 0.28
+                  : 0;
+          if (handBase > 0) {
+            const defendAdd = handBase * cheap3bScale * posBoost * Math.min(1.2, personalityFlatScale);
+            callFreq = Math.min(Math.max(0, 1 - raiseFreq), callFreq + defendAdd);
+          }
+        }
       }
     }
 
-    // Squid Game preflop pressure overlay (strictly gated by raise depth & bet size so bots never call 20BB 4-bets w/ 32o or 5-bet jam 100BB w/ AJs!)
+    // Squid Game preflop pressure overlay (bounty-aware flop-viewing & pot-fighting, while still folding 32o vs huge 15-20BB 3-bets/4-bets)
     if (squidPressure.active) {
+      const isUrgentSquid = squidPressure.regime === 'desperate_zero' || squidPressure.regime === 'sprint_tier';
+      const isMultiSquidSafe =
+        squidPressure.regime === 'safe_trap' &&
+        state.squidGame?.config.mode === 'multi_n_plus_k';
+      const squidIntensity = isUrgentSquid ? 1.0 : isMultiSquidSafe ? 0.65 : 0.35;
+
       if (squidPressure.preflopRaiseDelta > 0) {
         const allowSquidRaise =
-          (facingRaises === 0 && preStrength >= 0.34) ||
-          (facingRaises === 1 && facingBetBB <= 5.5 && preStrength >= 0.48);
+          (facingRaises === 0 && (preStrength >= 0.26 || isPlayableSpec)) ||
+          (facingRaises === 1 && (facingBetBB <= 5.5 || stackCallPct <= 0.06) && (preStrength >= 0.48 || holePair));
         if (allowSquidRaise) {
-          const strengthScale = preStrength >= 0.5 ? 1 : 0.68;
+          const strengthScale =
+            facingRaises === 0
+              ? (preStrength >= 0.48 ? 1.05 : isPlayableSpec ? 0.8 : 0.62)
+              : (preStrength >= 0.56 ? 0.75 : 0.45);
           raiseFreq = Math.min(
             0.94,
             Math.max(0, raiseFreq + squidPressure.preflopRaiseDelta * strengthScale)
@@ -1045,17 +1143,34 @@ export function chooseBotAction(
         raiseFreq = Math.max(0, raiseFreq + squidPressure.preflopRaiseDelta);
       }
 
-      if (
-        squidPressure.preflopCallDelta > 0 &&
-        !available.canCheck &&
-        facingRaises <= 1 &&
-        facingBetBB <= 6.5 &&
-        preStrength >= 0.42
-      ) {
-        callFreq = Math.min(
-          Math.max(0, 1 - raiseFreq),
-          callFreq + squidPressure.preflopCallDelta * (preStrength >= 0.5 ? 0.9 : 0.55)
-        );
+      if (!available.canCheck) {
+        if (facingRaises === 0 && (preStrength >= 0.24 || isPlayableSpec) && stackCallPct <= 0.035) {
+          // Desperate / sprinting players in Squid Game actively see cheap flops instead of open-folding high+low hands
+          const limpOrSteal = (0.22 + squidPressure.preflopCallDelta * 0.95) * squidIntensity;
+          callFreq = Math.min(Math.max(0, 1 - raiseFreq), callFreq + limpOrSteal);
+        } else if (
+          facingRaises === 1 &&
+          (facingBetBB <= 6.5 || stackCallPct <= 0.075) &&
+          (preStrength >= 0.25 || isPlayableSpec)
+        ) {
+          // Facing an open in Squid Game: massive pot bounty justifies seeing flops with Ax/Kx/Qx/suited/pairs!
+          const cheapFactor = Math.max(0.45, Math.min(1.25, 1.15 - stackCallPct * 9));
+          const handFactor = holePair || isSuitedHighLow || isSuitedConnector || preStrength >= 0.45 ? 1.2 : 0.92;
+          const squidCallBoost =
+            (0.24 + squidPressure.preflopCallDelta * 1.2) * squidIntensity * cheapFactor * handFactor;
+          callFreq = Math.min(Math.max(0, 1 - raiseFreq), callFreq + squidCallBoost);
+        } else if (
+          facingRaises === 2 &&
+          !coldFacingThreeBet &&
+          facingBetBB <= 13 &&
+          stackCallPct <= 0.15 &&
+          (preStrength >= 0.32 || isPlayableSpec) &&
+          (isUrgentSquid || isMultiSquidSafe)
+        ) {
+          // Already-invested player facing a reasonable 3-bet in Squid Game defends to contest the squid postflop
+          const squid3bBoost = (0.26 + squidPressure.preflopCallDelta * 0.9) * squidIntensity;
+          callFreq = Math.min(Math.max(0, 1 - raiseFreq), callFreq + squid3bBoost);
+        }
       }
     }
 
@@ -1132,7 +1247,7 @@ export function chooseBotAction(
           if (wouldCommitShove && effectiveStackBB > 20) {
             raiseFreq = 0;
           }
-          callFreq *= position === 'BB' ? 0.85 : 0.55;
+          callFreq *= position === 'BB' ? 1.05 : isPureGto ? 0.65 : 0.95;
         }
       } else {
         if (preStrength >= 0.45 && preStrength < 0.72) {
