@@ -531,6 +531,44 @@ export function SeatNode({
     </span>
   ) : null;
 
+  const sideRevealedCards =
+    isSideDocked && player.holeCards && player.holeCards.length > 0 ? (
+      <div
+        data-testid={`side-revealed-cards-${player.id}`}
+        className="flex flex-col items-center gap-0.5 shrink-0 animate-deal"
+      >
+        <div className="flex items-center gap-1">
+          {player.holeCards.map((card, idx) => (
+            <PlayingCard
+              key={`${card.suit}-${card.rank}-${idx}`}
+              card={card}
+              size="sm"
+              dimmed={player.folded}
+              highlighted={
+                !player.folded &&
+                highlightedCards.length > 0 &&
+                isCardInSet(card, highlightedCards)
+              }
+            />
+          ))}
+        </div>
+        {player.folded ? (
+          <span className="rounded bg-[#0A0D0F]/85 px-1.5 py-[1px] text-[9.5px] font-medium tracking-wide text-[#8C9691] whitespace-nowrap">
+            弃牌亮牌
+          </span>
+        ) : player.handEvaluation?.categoryName ? (
+          <span
+            data-testid={`opponent-hand-cat-${player.id}`}
+            className={`rounded bg-[#0A0D0F]/90 px-1.5 py-[1px] text-[9.5px] font-semibold tracking-wide whitespace-nowrap ${
+              isWinner ? 'text-[#F3DFAC]' : 'text-[#A5B0AA]'
+            }`}
+          >
+            {player.handEvaluation.categoryName}
+          </span>
+        ) : null}
+      </div>
+    ) : null;
+
   return (
     <div
       data-testid={`seat-${player.id}`}
@@ -542,6 +580,7 @@ export function SeatNode({
       }`}
     >
       <div className="flex items-center gap-1.5">
+        {dockSide === 'right' && sideRevealedCards}
         {dockSide === 'right' && sideSquidBadge}
         <div
           data-seat-anchor={player.id}
@@ -828,6 +867,7 @@ export function SeatNode({
         )}
         </div>
         {dockSide === 'left' && sideSquidBadge}
+        {dockSide === 'left' && sideRevealedCards}
       </div>
 
       {/* Opponent Floating Chat Bubble / Emote Pop emerging above avatar with bounce-in & random X jitter */}
@@ -873,8 +913,8 @@ export function SeatNode({
         </div>
       )}
 
-      {/* Showdown / All-in / Manually Revealed Opponent Cards + Hand Category */}
-      {player.holeCards && player.holeCards.length > 0 ? (
+      {/* Showdown / All-in / Manually Revealed Opponent Cards + Hand Category (top/mobile layout; side-docked cards render horizontally beside nameplate) */}
+      {!isSideDocked && player.holeCards && player.holeCards.length > 0 ? (
         <div
           className={`flex ${
             isSideDocked ? 'flex-row items-center gap-1.5' : 'flex-col items-center gap-1'

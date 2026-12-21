@@ -203,12 +203,21 @@ export function postflopStrategy(spot: PostflopSpot) {
   const seed = [...iso.canonicalBoard, ...iso.canonicalHoleCards]
     .reduce((n, c) => Math.imul(n, 53) + encodeCardInt(c), 1);
   const guarantee = showdownGuarantee(holeCards, board);
+  // Scale re-raise tightness & tilt continuously by actual raise size so tiny 20% Min-Clicks
+  // never falsely trigger massive range contraction and cause 6:1 pot-odds folds with pairs.
+  const raiseSizeScale = raises > 1 ? Math.min(1, Math.max(0.18, size / 0.65)) : 1;
   const tightness = facing
-    ? Math.min(0.85, 0.29 + size * 0.29 + Math.max(0, raises - 1) * 0.16 + barrels * 0.14) : 0.24;
-  // After a re-raise, downweight unpaired hands on the current street.
-  // Historical actions alone do not distinguish a call from a 3-bet here.
+    ? Math.min(0.85, 0.29 + size * 0.29 + Math.max(0, raises - 1) * 0.16 * raiseSizeScale + barrels * 0.14) : 0.24;
+  // After a substantial re-raise, downweight unpaired hands on the current street.
   const tilt = spot.tilt ?? (facing && !multiway && raises > 1
-    ? { air: 0.28, pair: 0.45, topPair: 0.85, strong: 1.5, draws: river ? 0.35 : 1 } : undefined);
+    ? {
+        air: Number((1 - 0.72 * raiseSizeScale).toFixed(2)),
+        pair: Number((1 - 0.55 * raiseSizeScale).toFixed(2)),
+        topPair: Number((1 - 0.15 * raiseSizeScale).toFixed(2)),
+        strong: Number((1 + 0.5 * raiseSizeScale).toFixed(2)),
+        draws: river ? Number((1 - 0.65 * raiseSizeScale).toFixed(2)) : 1,
+      }
+    : undefined);
   const checkToRaiser = flop && spot.isDonkSpot && !facing;
   const cfr = !checkToRaiser && !multiway && canRaise && raises <= 1 && guarantee !== 'split'
     ? (river ? solveRiver : flop ? solveFlop : solveTurn)({ ...spot, board: iso.canonicalBoard, holeCards: iso.canonicalHoleCards,
@@ -309,12 +318,19 @@ export function postflopStrategy(spot: PostflopSpot) {
     const realization = future
       ? (inPosition ? 0.02 : 0.055) + (multiway && !strongDraw ? 0.02 : 0)
       : 0;
-    const pressure = Math.min(0.21, Math.max(0, size - 0.5) * 0.11 + Math.max(0, raises - 1) * 0.075);
-    const caution = strongMade
+    const pressure = Math.min(
+      0.21,
+      Math.max(0, size - 0.5) * 0.11 + Math.max(0, raises - 1) * 0.075 * raiseSizeScale
+    );
+    const isTinyMinRaise = raises > 1 && size <= 0.42 && potOdds <= 0.22;
+    let caution = strongMade
       ? 0
-      : (weakPair && !strongDraw ? 0.055 + 0.035 * barrels : 0) +
+      : (weakPair && !strongDraw ? (isTinyMinRaise ? 0.02 : 0.055 + 0.035 * barrels) : 0) +
         (multiway && !strongDraw ? 0.02 : 0) +
         pressure * (strongDraw ? 0.2 : 1);
+    if (isTinyMinRaise && (paired || strongDraw)) {
+      caution = Math.min(caution, 0.035);
+    }
     const margin = equity + drawImpliedOdds - potOdds - realization - caution;
     const semi = strongDraw && (draws.hasComboDraw || draws.hasNutFlushDraw || draws.hasTwoOvercards);
     if (canRaise && value) {
@@ -350,10 +366,12 @@ export function postflopStrategy(spot: PostflopSpot) {
         : '优先跟注，保留对手的诈唬组合。';
     }
   } else if (flop && spot.isDonkSpot) {
-    const lowConnected = texture.highRank <= 9 && texture.connectedness >= 0.55;
-    mix.raise = lowConnected && !multiway ? (strongMade || strongDraw ? 28 : paired ? 12 : 4) : 0;
+    const lowConnected = texture.highRank <= 10 && (texture.connectedness >= 0.45 || texture.isPaired);
+    mix.raise = lowConnected
+      ? (strongMade || strongDraw ? (multiway ? 22 : 30) : paired ? (multiway ? 10 : 14) : 4)
+      : 0;
     betPct = 33;
-    analysis = '翻前加注者还在后面行动。' + (mix.raise ? '低张连牌面允许少量领打。'
+    analysis = '翻前加注者还在后面行动。' + (mix.raise ? '低张连牌或公对面允许少量领打。'
       : '优先过牌，用强成牌和高权益听牌保护过牌范围。');
     suggestion = '面对持续下注再按尺度选择跟注、弃牌，或用强成牌和部分强听牌过牌加注。';
   } else if (bluff) {
@@ -367,9 +385,9 @@ export function postflopStrategy(spot: PostflopSpot) {
     analysis = '阻断了对手的' + (texture.flushSuit ? '强同花' : '高顺子') + '组合，摊牌价值有限，可以极化诈唬。' +
       (missedSuit ? '同时挡住了部分错失同花的弃牌，降低下注频率。' : '对手错失听牌的弃牌组合仍有保留。');
     suggestion = '先确认能代表哪些价值牌，以及哪些更好的牌会弃牌。对手跟注过宽时减少诈唬。';
-  } else if (value || (equity >= (multiway ? 0.58 : 0.67) && paired && !weakPair)) {
-    mix.raise = value ? 84 : river ? 52 : multiway ? 54 : 61;
-    betPct = multiway && !value ? 45 : betPct;
+  } else if (value || (equity >= (multiway ? 0.51 : river ? 0.6 : 0.63) && paired && !weakPair)) {
+    mix.raise = value ? 84 : river ? 58 : multiway ? 58 : 64;
+    betPct = multiway && !value ? 50 : river && !value ? 50 : betPct;
     analysis = river ? '河牌价值取决于更弱的牌是否愿意跟注。对手全部范围的胜率不能直接当成被跟注后的胜率。'
       : '目前领先较多，可下注向较弱成牌和听牌收取价值。';
     suggestion = river ? '先列出能跟注的更弱牌。跟注范围太强时可过牌摊牌。' : '根据对手愿意继续的组合选择价值下注尺度。';

@@ -1145,3 +1145,132 @@ test('deep-stacked non-GTO bots see cheap flops with playable high+low hands ins
   assert.ok(normalDefends >= 4, `Expected deep-stack LAG to see cheap flop with K8o at least 20% of the time, got ${normalDefends}/20`);
   assert.ok(squidDefends > normalDefends, `Expected Squid bounty to further increase K8o defense (${squidDefends}/20 > ${normalDefends}/20)`);
 });
+
+test('B1 guardrail fallback never resurrects a zeroed-out illegal/banned river bluff-raise and SPR commitment snaps to all-in', () => {
+  // 1. River spot facing a big bet with Top Pair (J9 on A-J-8-4-2) or pure air as nit:
+  //    banned river check-raise bluffs must return check/fold/call, NEVER resurrect as raise!
+  const state = createTableState('B1_GUARD', 10, 20, 2000);
+  addPlayerToTable(state, { id: 'v', name: 'Villain', chips: 1600 });
+  addPlayerToTable(state, { id: 'b', name: 'NitBot', chips: 1600, isBot: true, botPersonality: 'nit' });
+  state.phase = 'river';
+  state.dealerSeatIndex = 0;
+  state.smallBlindSeatIndex = 0;
+  state.bigBlindSeatIndex = 1;
+  state.pot = 560;
+  state.currentBet = 280;
+  state.lastFullBet = 280;
+  state.minRaise = 280;
+  state.currentTurnPlayerId = 'b';
+  state.communityCards = [
+    { suit: 'spades', rank: 14 },
+    { suit: 'hearts', rank: 11 },
+    { suit: 'clubs', rank: 8 },
+    { suit: 'diamonds', rank: 4 },
+    { suit: 'spades', rank: 2 },
+  ];
+  state.players[0].inHand = true;
+  state.players[0].currentBet = 280;
+  state.players[0].totalContributed = 420;
+  state.players[0].actedThisRound = true;
+  state.players[1].inHand = true;
+  state.players[1].currentBet = 0;
+  state.players[1].totalContributed = 140;
+  state.players[1].actedThisRound = false;
+  // Pure non-blocker air facing 100% pot river bet as nit
+  state.players[1].holeCards = [{ suit: 'clubs', rank: 6 }, { suit: 'diamonds', rank: 3 }];
+
+  for (let i = 0; i < 20; i++) {
+    const act = chooseBotAction(state, 'b', () => (i + 0.5) / 20);
+    assert.notEqual(act.type, 'raise', 'Nit with pure non-blocker air facing river bet must never bluff-raise');
+  }
+
+  // 2. Low-SPR river value bet commits cleanly to all-in instead of leaving an awkward small stub
+  const sprState = createTableState('SPR_SNAP', 10, 20, 2000);
+  addPlayerToTable(sprState, { id: 'v', name: 'Villain', chips: 460 });
+  addPlayerToTable(sprState, { id: 'b', name: 'ProBot', chips: 460, isBot: true, botPersonality: 'tag' });
+  sprState.phase = 'river';
+  sprState.dealerSeatIndex = 0;
+  sprState.smallBlindSeatIndex = 0;
+  sprState.bigBlindSeatIndex = 1;
+  sprState.pot = 1000; // SPR = 0.46 -> even 33% pot (330) commits 72% of stack -> snaps cleanly to All-in 460!
+  sprState.currentBet = 0;
+  sprState.lastFullBet = 0;
+  sprState.minRaise = 20;
+  sprState.currentTurnPlayerId = 'b';
+  sprState.communityCards = [
+    { suit: 'spades', rank: 14 },
+    { suit: 'spades', rank: 13 },
+    { suit: 'spades', rank: 10 },
+    { suit: 'hearts', rank: 4 },
+    { suit: 'clubs', rank: 2 },
+  ];
+  sprState.players[0].inHand = true;
+  sprState.players[0].totalContributed = 500;
+  sprState.players[1].inHand = true;
+  sprState.players[1].totalContributed = 500;
+  // Nut flush on river
+  sprState.players[1].holeCards = [{ suit: 'spades', rank: 12 }, { suit: 'spades', rank: 9 }];
+  const sprAct = chooseBotAction(sprState, 'b', () => 0.5);
+  assert.equal(sprAct.type, 'raise');
+  assert.equal(sprAct.amount, 460, `Expected low-SPR nut flush bet to snap cleanly to All-in 460, got ${sprAct.amount}`);
+});
+
+test('global strategy modes (gto / balanced / exploit) genuinely differentiate bot behavior against an exploitable profiler read', () => {
+  const makeModeSpot = (mode: 'gto' | 'balanced' | 'exploit') => {
+    const state = createTableState(`MODE_${mode}`, 10, 20, 2000);
+    for (let i = 0; i < 6; i++) {
+      addPlayerToTable(state, {
+        id: `p${i}`,
+        name: `P${i}`,
+        chips: 2000,
+        isBot: i === 3,
+        botPersonality: i === 3 ? 'tag' : undefined,
+        botStrategyMode: i === 3 ? mode : undefined,
+      });
+    }
+    assert.ok(startNewHand(state, () => 0.4, 1000).ok);
+    assert.equal(state.currentTurnPlayerId, 'p3');
+    const utg = state.players.find((p) => p.id === 'p3')!;
+    // Mixed UTG hand (87s: GTO mix=0.55, preStrength=0.54 >= 0.34)
+    utg.holeCards = [{ suit: 'spades', rank: 8 }, { suit: 'spades', rank: 7 }];
+    return state;
+  };
+
+  const fakeNitProfiler = {
+    buildExploitPlan: () => ({
+      targetPlayerId: 'p2',
+      targetArchetype: 'overfolder_nit' as const,
+      confidence: 0.85,
+      rnrWeight: 0.72,
+      preflopOpenDelta: 0.16,
+      isoLimpBonus: 0.1,
+      threeBetBluffDelta: 0.12,
+      bluffFreqMult: 1.45,
+      riverBluffFreqMult: 1.5,
+      valueThresholdDelta: 0.04,
+      valueSizeMult: 0.92,
+      callRequiredEquityDelta: 0.05,
+      riverCallBonus: -0.08,
+      trapSlowplayBonus: 0,
+      floatCheckRaiseBonus: 0,
+      counterSummary: 'overfolder_nit',
+    }),
+  };
+
+  let gtoRaises = 0;
+  let balRaises = 0;
+  let expRaises = 0;
+  const sGto = makeModeSpot('gto');
+  const sBal = makeModeSpot('balanced');
+  const sExp = makeModeSpot('exploit');
+  for (let i = 0; i < 40; i++) {
+    const roll = (i + 0.5) / 40;
+    if (chooseBotAction(sGto, 'p3', () => roll, fakeNitProfiler).type === 'raise') gtoRaises++;
+    if (chooseBotAction(sBal, 'p3', () => roll, fakeNitProfiler).type === 'raise') balRaises++;
+    if (chooseBotAction(sExp, 'p3', () => roll, fakeNitProfiler).type === 'raise') expRaises++;
+  }
+  assert.ok(
+    expRaises > balRaises && balRaises > gtoRaises,
+    `Expected exploit (${expRaises}) > balanced (${balRaises}) > gto (${gtoRaises}) steal frequency vs overfolder_nit`
+  );
+});

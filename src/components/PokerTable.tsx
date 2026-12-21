@@ -936,7 +936,7 @@ export function PokerTable({
   return (
     <div className="pointer-events-none relative z-10 flex min-h-dvh flex-col justify-between text-[#F3F1EC]">
       {/* Slim Perimeter Top Bar (clean unboxed luxury nav, zero duplicate chat/emoji buttons) */}
-      <header className="pointer-events-auto flex items-center justify-between gap-1.5 border-b border-white/[0.06] bg-[#0A0C0E]/82 backdrop-blur-md px-2.5 py-2 sm:gap-4 sm:px-6">
+      <header className="pointer-events-auto relative z-30 flex items-center justify-between gap-1.5 border-b border-white/[0.06] bg-[#0A0C0E]/82 backdrop-blur-md px-2.5 py-2 sm:gap-4 sm:px-6">
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
           <button
             type="button"
@@ -1568,22 +1568,26 @@ export function PokerTable({
                   <aside
                     data-testid="opponent-rail-left"
                     aria-label="左侧对手座位"
-                    className={`pointer-events-auto fixed left-2.5 xl:left-4 top-16 bottom-44 z-30 flex flex-col-reverse justify-center gap-2.5 py-2 ${
+                    className={`pointer-events-auto fixed left-2.5 xl:left-4 top-[76px] bottom-16 z-20 flex flex-col ${
                       leftOpponents.length > 5 ? 'overflow-y-auto pr-1' : 'overflow-visible'
                     }`}
                   >
-                    {leftOpponents.map((opp) => renderEdgeOpponent(opp, 'left'))}
+                    <div className="my-auto flex flex-col-reverse gap-2 py-2">
+                      {leftOpponents.map((opp) => renderEdgeOpponent(opp, 'left'))}
+                    </div>
                   </aside>
 
                   {rightOpponents.length > 0 && (
                     <aside
                       data-testid="opponent-rail-right"
                       aria-label="右侧对手座位"
-                      className={`pointer-events-auto fixed right-2.5 xl:right-4 top-16 bottom-44 z-30 flex flex-col justify-center gap-2.5 py-2 ${
+                      className={`pointer-events-auto fixed right-2.5 xl:right-4 top-[76px] bottom-16 z-20 flex flex-col ${
                         rightOpponents.length > 5 ? 'overflow-y-auto pl-1' : 'overflow-visible'
                       }`}
                     >
-                      {rightOpponents.map((opp) => renderEdgeOpponent(opp, 'right'))}
+                      <div className="my-auto flex flex-col gap-2 py-2">
+                        {rightOpponents.map((opp) => renderEdgeOpponent(opp, 'right'))}
+                      </div>
                     </aside>
                   )}
                 </>

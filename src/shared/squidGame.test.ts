@@ -72,7 +72,7 @@ test('Squid Game defaults to OFF and leaves normal Holdem untouched', () => {
   assert.equal(view.players[0].squidParticipant, undefined);
 });
 
-test('sanitizeSquidGameConfig clamps extraSquidsK (1..6), bountyValue, baseMultiplier, and sorts tiers', () => {
+test('sanitizeSquidGameConfig clamps extraSquidsK (3..6), bountyValue, baseMultiplier, and sorts tiers', () => {
   const cfg = sanitizeSquidGameConfig({
     enabled: true,
     mode: 'multi_n_plus_k',
@@ -101,7 +101,7 @@ test('sanitizeSquidGameConfig clamps extraSquidsK (1..6), bountyValue, baseMulti
   );
 
   const lowK = sanitizeSquidGameConfig({ enabled: true, extraSquidsK: -3 });
-  assert.equal(lowK.extraSquidsK, 1);
+  assert.equal(lowK.extraSquidsK, 3);
 });
 
 test('Classic N-1 single squid: max 1 per player, already-safe win deals 0, last 0-squid pays all winners with chip conservation', () => {
@@ -261,10 +261,11 @@ test('Multi-Squid N+k all-safe round (0 losers after all N+k dealt) settles clea
     squidGame: {
       enabled: true,
       mode: 'multi_n_plus_k',
-      extraSquidsK: 1, // N+1 = 4 squids
+      extraSquidsK: 3, // N+3 = 6 squids
       bountyUnit: 'chips',
       bountyValue: 50,
       baseMultiplier: 1,
+      endOnAllSafe: false,
     },
   });
   const totalBefore = totalTableChips(state);
@@ -272,11 +273,13 @@ test('Multi-Squid N+k all-safe round (0 losers after all N+k dealt) settles clea
   playHandToSoleWinner(state, 'p1', 1000);
   playHandToSoleWinner(state, 'p2', 2000);
   playHandToSoleWinner(state, 'p3', 3000);
-  // All 3 players already have 1 squid, yet remainingSquids = 1 -> MUST NOT settle early!
+  // All 3 players already have 1 squid, yet endOnAllSafe=false & remainingSquids = 3 -> MUST NOT settle early!
   assert.equal(state.squidGame?.roundActive, true);
-  assert.equal(state.squidGame?.remainingSquids, 1);
+  assert.equal(state.squidGame?.remainingSquids, 3);
 
   playHandToSoleWinner(state, 'p1', 4000);
+  playHandToSoleWinner(state, 'p2', 5000);
+  playHandToSoleWinner(state, 'p3', 6000);
   assert.equal(state.squidGame?.roundActive, false);
   const report = state.squidGame?.lastSettlement;
   assert.ok(report);
@@ -593,4 +596,77 @@ test('Submitting unchanged Squid config mid-round does not log spurious cancel m
   assert.equal(res.queued, false);
   assert.equal(state.actionLog.length, logCountBefore);
   assert.equal(state.actionLog[0], topLogBefore);
+});
+
+test('Multi-Squid N+k with default endOnAllSafe=true settles immediately once all players have >=1 squid', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'multi_n_plus_k',
+      extraSquidsK: 3, // N+3 = 6 squids
+      bountyUnit: 'chips',
+      bountyValue: 50,
+      baseMultiplier: 1,
+    },
+  });
+  playHandToSoleWinner(state, 'p1', 1000);
+  playHandToSoleWinner(state, 'p2', 2000);
+  assert.equal(state.squidGame?.roundActive, true);
+  // Hand 3: p3 gets 1st squid -> all 3 participants are now safe -> early wash!
+  playHandToSoleWinner(state, 'p3', 3000);
+  assert.equal(state.squidGame?.roundActive, false);
+  assert.equal(state.squidGame?.lastSettlement?.allSafe, true);
+  assert.equal(state.squidGame?.lastSettlement?.totalTransferred, 0);
+});
+
+test('Side-pot multi-winner awards squid to the sole Main-Pot strongest-hand winner instead of treating as split pot', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'multi_n_plus_k',
+      extraSquidsK: 3,
+      bountyUnit: 'bb',
+      bountyValue: 2,
+      baseMultiplier: 1,
+    },
+  });
+  startNewHand(state, () => 0.3, 1000);
+  state.phase = 'showdown';
+  // p1 (short stack) won Main Pot with Flush; p2 (deep stack) won Side Pot with Two Pair
+  state.winners = [
+    {
+      playerId: 'p1',
+      playerName: 'Player1',
+      amount: 600,
+      handName: '同花',
+      bestCards: [
+        { suit: 'clubs', rank: 14 },
+        { suit: 'clubs', rank: 11 },
+        { suit: 'clubs', rank: 9 },
+        { suit: 'clubs', rank: 6 },
+        { suit: 'clubs', rank: 3 },
+      ],
+      netChange: 400,
+    },
+    {
+      playerId: 'p2',
+      playerName: 'Player2',
+      amount: 500,
+      handName: '两对',
+      bestCards: [
+        { suit: 'clubs', rank: 14 },
+        { suit: 'hearts', rank: 14 },
+        { suit: 'clubs', rank: 6 },
+        { suit: 'diamonds', rank: 6 },
+        { suit: 'spades', rank: 13 },
+      ],
+      netChange: 100,
+    },
+  ];
+  processSquidGameOnHandEnd(state, 1500);
+  assert.equal(state.squidGame?.counts.p1, 1);
+  assert.equal(state.squidGame?.counts.p2, 0);
+  assert.equal(state.squidGame?.carryoverSquids, 0);
+  assert.equal(state.squidGame?.lastAward?.awarded, true);
+  assert.equal(state.squidGame?.lastAward?.awardedPlayerId, 'p1');
 });

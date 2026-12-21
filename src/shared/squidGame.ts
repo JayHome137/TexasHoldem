@@ -1,3 +1,4 @@
+import { evaluateBestHand } from './handEvaluator';
 import type {
   SquidBountyUnit,
   SquidGameConfig,
@@ -9,11 +10,12 @@ import type {
   SquidTierRule,
   TablePlayer,
   TableState,
+  WinnerInfo,
 } from './types';
 
-export const SQUID_EXTRA_K_MIN = 1;
+export const SQUID_EXTRA_K_MIN = 3;
 export const SQUID_EXTRA_K_MAX = 6;
-export const SQUID_EXTRA_K_OPTIONS = [1, 2, 3, 4, 5, 6] as const;
+export const SQUID_EXTRA_K_OPTIONS = [3, 4, 5, 6] as const;
 
 export const DEFAULT_SQUID_TIERS: readonly SquidTierRule[] = [
   { minSquids: 3, multiplier: 2 },
@@ -29,6 +31,7 @@ export const DEFAULT_SQUID_GAME_CONFIG: SquidGameConfig = {
   bountyValue: 2,
   baseMultiplier: 1,
   tiers: DEFAULT_SQUID_TIERS.map((t) => ({ ...t })),
+  endOnAllSafe: true,
 };
 
 export function cloneSquidConfig(config: SquidGameConfig): SquidGameConfig {
@@ -64,6 +67,10 @@ export function sanitizeSquidTiers(
     if (mult <= prevMult) continue;
     out.push({ minSquids, multiplier: mult });
     prevMult = mult;
+  }
+  // If user added/kept tier rows but left them blank/incomplete, fall back to default 3/5/7 presets
+  if (out.length === 0 && rawTiers.length > 0) {
+    return fallback.map((t) => ({ ...t }));
   }
   return out;
 }
@@ -114,6 +121,11 @@ export function sanitizeSquidGameConfig(
       ? sanitizeSquidTiers(raw.tiers, fallback.tiers)
       : fallback.tiers.map((t) => ({ ...t }));
 
+  const endOnAllSafe =
+    typeof raw.endOnAllSafe === 'boolean'
+      ? raw.endOnAllSafe
+      : fallback.endOnAllSafe !== false;
+
   return {
     enabled,
     mode,
@@ -122,6 +134,7 @@ export function sanitizeSquidGameConfig(
     bountyValue,
     baseMultiplier,
     tiers,
+    endOnAllSafe,
   };
 }
 
@@ -136,6 +149,7 @@ export function areSquidConfigsEqual(
     a.bountyUnit !== b.bountyUnit ||
     a.bountyValue !== b.bountyValue ||
     a.baseMultiplier !== b.baseMultiplier ||
+    (a.endOnAllSafe !== false) !== (b.endOnAllSafe !== false) ||
     a.tiers.length !== b.tiers.length
   ) {
     return false;
@@ -675,9 +689,30 @@ export function processSquidGameOnHandEnd(
     return null;
   }
 
-  if (state.winners.length > 1) {
-    // Locked Rule 3 + Default Rollover: Multi-way split pot / side-pot multi-winner awards NO squid.
-    // In multi_n_plus_k mode, the un-dealt squid rolls over to stack onto the next hand (capped by remainingSquids).
+  // Distinguish a true Main-Pot split (multiple players tied for the strongest hand)
+  // from a side-pot showdown where one short-stack uniquely won the Main Pot with the strongest hand.
+  let soleMainPotWinner: WinnerInfo | null = null;
+  if (state.winners.length === 1) {
+    soleMainPotWinner = state.winners[0];
+  } else if (state.winners.every((w) => Array.isArray(w.bestCards) && w.bestCards.length >= 5)) {
+    let topScore = -1;
+    let topWinners: WinnerInfo[] = [];
+    for (const w of state.winners) {
+      const sc = evaluateBestHand(w.bestCards).score;
+      if (sc > topScore) {
+        topScore = sc;
+        topWinners = [w];
+      } else if (sc === topScore) {
+        topWinners.push(w);
+      }
+    }
+    if (topWinners.length === 1) {
+      soleMainPotWinner = topWinners[0];
+    }
+  }
+
+  if (!soleMainPotWinner) {
+    // True multi-way split pot on the Main Pot: awards NO squid (rolls over in multi_n_plus_k).
     const prevCarryover = Math.max(0, Math.floor(sg.carryoverSquids ?? 0));
     if (sg.config.mode === 'multi_n_plus_k' && sg.remainingSquids > 1) {
       const maxCarryover = Math.max(0, sg.remainingSquids - 1);
@@ -695,7 +730,7 @@ export function processSquidGameOnHandEnd(
       };
       pushSquidLog(
         state,
-        `🦑 平分/分池，本手不发鱿鱼，顺延滚存！下局可赢 ${nextHandStake} 条（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+        `🦑 主池平分，本手不发鱿鱼，顺延滚存！下局可赢 ${nextHandStake} 条（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
       );
     } else {
       sg.carryoverSquids = 0;
@@ -710,11 +745,11 @@ export function processSquidGameOnHandEnd(
       };
       pushSquidLog(
         state,
-        `🦑 平分/分池，本手不发鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+        `🦑 主池平分，本手不发鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
       );
     }
   } else {
-    const soleWinner = state.winners[0];
+    const soleWinner = soleMainPotWinner;
     const isParticipant =
       sg.participantIds.includes(soleWinner.playerId) &&
       state.players.some((p) => p.id === soleWinner.playerId);
@@ -828,6 +863,18 @@ export function processSquidGameOnHandEnd(
   }
 
   if (sg.remainingSquids <= 0) {
+    return settleSquidRound(state, now);
+  }
+
+  // Multi-squid N+k optional all-safe early wash (default ON): avoid dead zero-payout zombie hands
+  if (
+    sg.config.mode === 'multi_n_plus_k' &&
+    sg.config.endOnAllSafe !== false &&
+    seatedParticipants.every((p) => (sg.counts[p.id] ?? 0) >= 1)
+  ) {
+    sg.remainingSquids = 0;
+    sg.carryoverSquids = 0;
+    pushSquidLog(state, '🦑 全员均已获得鱿鱼（本轮确定 0 赔付），提前结束本轮！');
     return settleSquidRound(state, now);
   }
 

@@ -220,3 +220,48 @@ test('Rollover hand (2 squids at stake) triggers sprint_tier for a 1-squid bot a
   assert.ok(rollover.preflopRaiseDelta > 0.15);
   assert.ok(rollover.bluffFreqMult > 1.3);
 });
+
+test('Zero-loser Squid table (all players safe) returns completely neutral pressure', () => {
+  const state = makeSquidTable({
+    mode: 'multi_n_plus_k',
+    counts: { b1: 1, b2: 2, b3: 1, b4: 1 },
+    totalSquids: 7,
+    remainingSquids: 2,
+  });
+  const pressure = computeSquidBotPressure(state, 'b1', 'b2');
+  assert.equal(pressure.active, false);
+  assert.equal(pressure.regime, 'neutral');
+  assert.equal(pressure.bluffFreqMult, 1);
+});
+
+test('Last-hand 0-squid player facing massive guaranteed penalty defends cheap open instead of open-folding to die', () => {
+  const state = makeSquidTable({
+    mode: 'multi_n_plus_k',
+    counts: { b1: 0, b2: 3, b3: 3, b4: 1 },
+    totalSquids: 8,
+    remainingSquids: 1,
+    unitChipValue: 200, // 10BB unit -> 0-squid faces ~140BB+ guaranteed penalty!
+  });
+  const b1 = state.players.find((p) => p.id === 'b1')!;
+  const b2 = state.players.find((p) => p.id === 'b2')!;
+  b1.holeCards = [{ suit: 'clubs', rank: 9 }, { suit: 'diamonds', rank: 5 }];
+  b2.currentBet = 50; // 2.5BB open
+  b2.totalContributed = 50;
+  b2.chips = 1950;
+  b1.currentBet = 20;
+  b1.totalContributed = 20;
+  b1.chips = 1980;
+  state.currentBet = 50;
+  state.pot = 70;
+  state.currentTurnPlayerId = 'b1';
+
+  let continues = 0;
+  for (let i = 1; i <= 20; i++) {
+    const act = chooseBotAction(state, 'b1', () => i / 21);
+    if (act.type === 'call' || act.type === 'raise') continues++;
+  }
+  assert.ok(
+    continues >= 18,
+    `Expected last-hand 0-squid player to defend >=90% facing 2.5BB open vs massive penalty, got ${continues}/20`
+  );
+});

@@ -563,6 +563,122 @@ export function estimatePostflopEquity(params: {
     return equitySum / totalWeight;
   }
 
+  // Multiway weighted importance sampling: draw each opponent's hole cards directly from
+  // their range CDF on the current board instead of uniform draws multiplied by tiny weights
+  // (prevents effective-sample-size collapse in 3-way 3-Bet/4-Bet pots).
+  if (opponents >= 2 && (villainTightness > 0 || histories?.some(Boolean))) {
+    const pairCount = (remLen * (remLen - 1)) / 2;
+    const pairA = new Int32Array(pairCount);
+    const pairB = new Int32Array(pairCount);
+    const pairCat = new Int32Array(pairCount);
+    const curHand = new Int32Array(2 + board.length);
+    for (let b = 0; b < board.length; b++) curHand[2 + b] = heroHand[2 + b];
+
+    let idx = 0;
+    for (let i = 0; i < remLen - 1; i++) {
+      curHand[0] = remainingDeck[i];
+      for (let j = i + 1; j < remLen; j++) {
+        curHand[1] = remainingDeck[j];
+        pairA[idx] = remainingDeck[i];
+        pairB[idx] = remainingDeck[j];
+        pairCat[idx] = evaluateCardsFast(curHand, 2 + board.length) >> 20;
+        idx++;
+      }
+    }
+
+    const cdfs: Float64Array[] = [];
+    const cdfTotals: number[] = [];
+    for (let o = 0; o < opponents; o++) {
+      const cdf = new Float64Array(pairCount);
+      let acc = 0;
+      const wFn = weights[o];
+      for (let p = 0; p < pairCount; p++) {
+        acc += Math.max(1e-6, wFn(pairA[p], pairB[p], pairCat[p]));
+        cdf[p] = acc;
+      }
+      cdfs.push(cdf);
+      cdfTotals.push(acc);
+    }
+
+    const pickPairIdx = (o: number): number => {
+      const target = rng() * cdfTotals[o];
+      const cdf = cdfs[o];
+      let lo = 0;
+      let hi = pairCount - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (cdf[mid] < target) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+
+    const usedMask = new Uint8Array(52);
+    const oppCardsA = new Int32Array(opponents);
+    const oppCardsB = new Int32Array(opponents);
+    const availableRunout = new Int32Array(remLen);
+
+    for (let iter = 0; iter < iterations; iter++) {
+      usedMask.fill(0);
+      let valid = true;
+      for (let o = 0; o < opponents; o++) {
+        let picked = false;
+        for (let attempt = 0; attempt < 12; attempt++) {
+          const pIdx = pickPairIdx(o);
+          const a = pairA[pIdx];
+          const b = pairB[pIdx];
+          if (!usedMask[a] && !usedMask[b]) {
+            usedMask[a] = 1;
+            usedMask[b] = 1;
+            oppCardsA[o] = a;
+            oppCardsB[o] = b;
+            picked = true;
+            break;
+          }
+        }
+        if (!picked) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) continue;
+
+      if (runoutNeeded > 0) {
+        let availLen = 0;
+        for (let k = 0; k < remLen; k++) {
+          const cardInt = remainingDeck[k];
+          if (!usedMask[cardInt]) availableRunout[availLen++] = cardInt;
+        }
+        for (let r = 0; r < runoutNeeded; r++) {
+          const j = r + Math.floor(rng() * (availLen - r));
+          const tmp = availableRunout[r];
+          availableRunout[r] = availableRunout[j];
+          availableRunout[j] = tmp;
+          heroHand[2 + board.length + r] = availableRunout[r];
+        }
+      }
+
+      const heroScore = evaluateCardsFast(heroHand, 7);
+      for (let b = 0; b < 5; b++) oppHand[2 + b] = heroHand[2 + b];
+
+      let bestOppScore = -1;
+      let ties = 1;
+      for (let o = 0; o < opponents; o++) {
+        oppHand[0] = oppCardsA[o];
+        oppHand[1] = oppCardsB[o];
+        const oScore = evaluateCardsFast(oppHand, 7);
+        if (oScore === heroScore) ties++;
+        if (oScore > bestOppScore) bestOppScore = oScore;
+      }
+
+      totalWeight += 1;
+      if (heroScore > bestOppScore) equitySum += 1;
+      else if (heroScore === bestOppScore) equitySum += 1 / ties;
+    }
+
+    return totalWeight > 0 ? equitySum / totalWeight : 0.5;
+  }
+
   for (let iter = 0; iter < iterations; iter++) {
     // Partial Fisher-Yates shuffle for only the cards needed in this rollout
     for (let k = 0; k < neededCards; k++) {

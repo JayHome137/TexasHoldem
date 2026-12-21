@@ -5,6 +5,7 @@ import { resolveGtoPosition } from './botAi';
 import { showdownGuarantee } from './postflopStrategy';
 import { toCanonicalHandKey, type RangeTilt } from './gtoRanges';
 import type { SessionOpponentProfiler } from './opponentProfiler';
+import type { SessionBotPsychology } from './botPsychology';
 import { modelConfig, requestBotJson, type BotModelSettings } from './botModel';
 import { cachedRead, checkedTilt, combineReads, compactRead, fields, playMode, type PlayMode } from './botReads';
 import { localTask, runLocal, type LocalResult } from './localDecision';
@@ -28,6 +29,7 @@ export interface AdvisorRequest extends BotModelSettings {
   state: TableState;
   botId: string;
   profiler?: SessionOpponentProfiler;
+  psychology?: SessionBotPsychology;
   rng?: () => number;
   enableLlm?: boolean;
   timeoutMs?: number;
@@ -65,11 +67,31 @@ const isSame = (a: PlayerAction, b: PlayerAction) => a.type === b.type && a.amou
 export async function chooseBotActionWithAiEnhancement(params: AdvisorRequest): Promise<BotAdvisorDecision> {
   const started = performance.now();
   const deadline = Math.min(started + 4350, params.deadline ?? Infinity);
-  const { botId, profiler, signal } = params;
+  const { botId, profiler, psychology, signal } = params;
   const rawBot = params.state.players.find(p => p.id === botId);
   const mode = params.mode ?? rawBot?.botStrategyMode ?? playMode();
   const roll = (params.rng ?? Math.random)();
-  const task = localTask(params.state, botId, roll, mode === 'gto' ? undefined : profiler);
+  const primaryOppId = (() => {
+    for (let i = params.state.currentHandActions.length - 1; i >= 0; i--) {
+      const a = params.state.currentHandActions[i];
+      if (a.playerId !== botId && (a.actionType === 'raise' || a.actionType === 'allin' || a.actionType === 'call')) {
+        const opp = params.state.players.find(p => p.id === a.playerId && p.inHand && !p.folded);
+        if (opp) return opp.id;
+      }
+    }
+    return params.state.players.find(p => p.id !== botId && p.inHand && !p.folded)?.id ?? null;
+  })();
+  const psychSnapshot =
+    mode === 'gto'
+      ? undefined
+      : psychology?.getSnapshot(botId, rawBot?.botPersonality, primaryOppId, profiler);
+  const task = localTask(
+    params.state,
+    botId,
+    roll,
+    mode === 'gto' ? undefined : profiler,
+    psychSnapshot
+  );
   task.training = mode === 'gto';
   const taskBot = task.state.players.find(p => p.id === botId);
   if (taskBot) taskBot.botStrategyMode = mode;
@@ -179,8 +201,13 @@ export async function chooseBotActionWithAiEnhancement(params: AdvisorRequest): 
     const opt = options.filter(a => a.key === suggested).sort((a,b) => distance(a.amount) - distance(b.amount))[0];
     if (!opt) return reject();
     if (suggested === 'raise') candidate.amount = toLegalRaise(opt.amount);
-    const price = (action: PlayerAction, set: typeof options) =>
-      set.find(x => x.key === action.type && (x.key !== 'raise' || toLegalRaise(x.amount) === action.amount));
+    const price = (action: PlayerAction, set: typeof options) => {
+      const exact = set.find(x => x.key === action.type && (x.key !== 'raise' || toLegalRaise(x.amount) === action.amount));
+      if (exact || action.type !== 'raise' || typeof action.amount !== 'number') return exact;
+      const raises = set.filter(x => x.key === 'raise');
+      if (raises.length === 0) return undefined;
+      return raises.sort((a, b) => Math.abs(toLegalRaise(a.amount) - action.amount!) - Math.abs(toLegalRaise(b.amount) - action.amount!))[0];
+    };
     const orig = localStrategy.cfr.actions;
     const viable = (action: PlayerAction) => {
       const a = price(action, orig), b = price(action, options);

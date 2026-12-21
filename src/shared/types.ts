@@ -121,11 +121,13 @@ export interface SquidTierRule {
 export interface SquidGameConfig {
   enabled: boolean;
   mode: SquidGameMode;
-  extraSquidsK: number; // 1..6 for multi_n_plus_k
+  extraSquidsK: number; // 3..6 for multi_n_plus_k
   bountyUnit: SquidBountyUnit;
   bountyValue: number;
   baseMultiplier: number;
   tiers: SquidTierRule[];
+  /** Multi-squid N+k: settle early with 0 transfers once every active participant has >=1 squid (default true). */
+  endOnAllSafe?: boolean;
 }
 
 export interface SquidLastAward {

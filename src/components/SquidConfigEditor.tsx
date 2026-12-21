@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { AlertCircle, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import {
   DEFAULT_SQUID_TIERS,
   SQUID_EXTRA_K_OPTIONS,
@@ -93,6 +93,18 @@ const BB_BOUNTY_PRESETS = [1, 2, 3, 5] as const;
 const CHIP_BOUNTY_PRESETS = [20, 50, 100, 200] as const;
 const BASE_MULT_PRESETS = [1, 2, 3, 5] as const;
 
+interface TierDraftRow {
+  minText: string;
+  multText: string;
+}
+
+function tiersToDrafts(tiers: readonly SquidTierRule[]): TierDraftRow[] {
+  return tiers.map((t) => ({
+    minText: Number.isFinite(t.minSquids) && t.minSquids >= 2 ? String(t.minSquids) : '',
+    multText: Number.isFinite(t.multiplier) && t.multiplier >= 1.5 ? String(t.multiplier) : '',
+  }));
+}
+
 export function SquidConfigEditor({
   value,
   bigBlind,
@@ -102,47 +114,87 @@ export function SquidConfigEditor({
 }: SquidConfigEditorProps) {
   const safeBb = Math.max(2, Math.floor(bigBlind || 20));
   const unitChips = computeSquidUnitChipValue(value, safeBb);
+  const [tierDrafts, setTierDrafts] = useState<TierDraftRow[]>(() =>
+    tiersToDrafts(value.tiers)
+  );
+  const [editingTiers, setEditingTiers] = useState(false);
+
+  useEffect(() => {
+    if (!editingTiers) {
+      setTierDrafts(tiersToDrafts(value.tiers));
+    }
+  }, [value.tiers, editingTiers]);
 
   const patch = (partial: Partial<SquidGameConfig>) => {
     if (disabled) return;
     onChange({ ...value, ...partial });
   };
 
-  const handleTierChange = (idx: number, field: keyof SquidTierRule, raw: number) => {
-    if (disabled) return;
-    const nextTiers = value.tiers.map((t, i) =>
-      i === idx
-        ? {
-            ...t,
-            [field]: Number.isFinite(raw) ? raw : t[field],
-          }
-        : t
-    );
-    patch({ tiers: nextTiers });
+  const commitDraftRows = (rows: TierDraftRow[]) => {
+    const validTiers: SquidTierRule[] = [];
+    for (const row of rows) {
+      const m = Number(row.minText.trim());
+      const x = Number(row.multText.trim());
+      if (row.minText.trim() !== '' && row.multText.trim() !== '' && Number.isFinite(m) && Number.isFinite(x)) {
+        validTiers.push({
+          minSquids: Math.max(2, Math.min(20, Math.floor(m))),
+          multiplier: Math.max(1.5, Math.min(32, Math.round(x * 2) / 2)),
+        });
+      }
+    }
+    // If rows exist but all are left empty, fall back to default 3/5/7 presets on config value
+    if (rows.length > 0 && validTiers.length === 0) {
+      patch({ tiers: DEFAULT_SQUID_TIERS.map((t) => ({ ...t })) });
+    } else {
+      patch({ tiers: validTiers });
+    }
   };
 
-  const canAddTier =
-    !disabled &&
-    value.tiers.length < 5 &&
-    (value.tiers[value.tiers.length - 1]?.minSquids ?? 0) < 20;
+  const handleTierDraftChange = (idx: number, field: keyof TierDraftRow, text: string) => {
+    if (disabled) return;
+    setEditingTiers(true);
+    const nextRows = tierDrafts.map((row, i) =>
+      i === idx ? { ...row, [field]: text } : row
+    );
+    setTierDrafts(nextRows);
+    commitDraftRows(nextRows);
+  };
+
+  const canAddTier = !disabled && tierDrafts.length < 5;
 
   const handleAddTier = () => {
     if (!canAddTier) return;
-    const last = value.tiers[value.tiers.length - 1];
-    const nextMin = last ? Math.min(20, last.minSquids + 2) : 3;
-    const nextMult = last ? Math.min(32, last.multiplier * 2) : 2;
-    patch({ tiers: [...value.tiers, { minSquids: nextMin, multiplier: nextMult }] });
+    setEditingTiers(true);
+    const nextRows = [...tierDrafts, { minText: '', multText: '' }];
+    setTierDrafts(nextRows);
+  };
+
+  const handleClearForManual = () => {
+    if (disabled) return;
+    setEditingTiers(true);
+    setTierDrafts([{ minText: '', multText: '' }]);
+    patch({ tiers: DEFAULT_SQUID_TIERS.map((t) => ({ ...t })) });
   };
 
   const handleRemoveTier = (idx: number) => {
     if (disabled) return;
-    patch({ tiers: value.tiers.filter((_, i) => i !== idx) });
+    setEditingTiers(true);
+    const nextRows = tierDrafts.filter((_, i) => i !== idx);
+    setTierDrafts(nextRows);
+    commitDraftRows(nextRows);
   };
 
   const handleResetTiers = () => {
     if (disabled) return;
-    patch({ tiers: DEFAULT_SQUID_TIERS.map((t) => ({ ...t })) });
+    setEditingTiers(false);
+    const defaults = DEFAULT_SQUID_TIERS.map((t) => ({ ...t }));
+    setTierDrafts(tiersToDrafts(defaults));
+    patch({ tiers: defaults });
   };
+
+  const hasIncompleteTier = tierDrafts.some(
+    (row) => row.minText.trim() === '' || row.multText.trim() === ''
+  );
 
   return (
     <div
@@ -240,7 +292,7 @@ export function SquidConfigEditor({
                   {value.extraSquidsK === 3 || value.extraSquidsK === 4 ? '（实战常用）' : ''}
                 </span>
               </div>
-              <div className="grid grid-cols-6 gap-1">
+              <div className="grid grid-cols-4 gap-1.5">
                 {SQUID_EXTRA_K_OPTIONS.map((k) => {
                   const active = value.extraSquidsK === k;
                   const isHot = k === 3 || k === 4;
@@ -372,16 +424,46 @@ export function SquidConfigEditor({
             </div>
           </div>
 
+          {/* Multi-Squid All-Safe Early End Toggle */}
+          {value.mode === 'multi_n_plus_k' && (
+            <label className="flex items-start justify-between gap-3 rounded border border-white/[0.07] bg-[#0B0E10]/80 px-2.5 py-2 cursor-pointer select-none">
+              <span className="min-w-0 flex-1">
+                <span className="block text-[11px] font-medium text-[#DEDAD2]">
+                  全员脱险提前结束本轮
+                </span>
+                <span className="mt-0.5 block text-[10px] leading-relaxed text-[#7E8984]">
+                  当所有参与玩家均已拿到 ≥1 条鱿鱼（本轮确定 0 赔付）时，立即结束本轮并重开新轮，避免空转僵尸局
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                data-testid="squid-all-safe-early-toggle"
+                disabled={disabled}
+                checked={value.endOnAllSafe !== false}
+                onChange={(e) => patch({ endOnAllSafe: e.target.checked })}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#D4A853] cursor-pointer disabled:opacity-50"
+              />
+            </label>
+          )}
+
           {/* Multi-Squid Tier Doubling Rules */}
           {value.mode === 'multi_n_plus_k' && (
             <div className="space-y-2 rounded border border-white/[0.07] bg-[#0B0E10]/80 p-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-medium text-[#CBD3CF]">
-                  阶梯全量翻倍节点
+                  阶梯全量翻倍节点（可手动填写）
                 </span>
                 <div className="flex items-center gap-1.5">
                   {!disabled && (
                     <>
+                      <button
+                        type="button"
+                        onClick={handleClearForManual}
+                        title="清空预设改为纯手动输入"
+                        className="touch-manipulation inline-flex items-center gap-1 rounded border border-white/[0.1] px-1.5 py-0.5 text-[10px] text-[#9AA5A0] hover:text-white cursor-pointer"
+                      >
+                        <span>手动填</span>
+                      </button>
                       <button
                         type="button"
                         onClick={handleResetTiers}
@@ -389,7 +471,7 @@ export function SquidConfigEditor({
                         className="touch-manipulation inline-flex items-center gap-1 rounded border border-white/[0.1] px-1.5 py-0.5 text-[10px] text-[#9AA5A0] hover:text-white cursor-pointer"
                       >
                         <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
-                        <span>默认</span>
+                        <span>预设</span>
                       </button>
                       {canAddTier && (
                         <button
@@ -406,39 +488,44 @@ export function SquidConfigEditor({
                 </div>
               </div>
 
-              {value.tiers.length === 0 ? (
+              {tierDrafts.length === 0 ? (
                 <div className="text-[11px] text-[#7D8782]">
-                  未配置翻倍阶梯（按 1x 线性结算）
+                  未配置翻倍阶梯（按 1x 线性结算；点击右上角「+ 节点」可手动添加）
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {value.tiers.map((tier, idx) => (
+                  {tierDrafts.map((row, idx) => (
                     <div
                       key={idx}
                       className="flex items-center gap-2 text-[11px] text-[#CBD3CF]"
                     >
                       <span className="text-[#85908B]">满</span>
-                      <NumericDraftInput
-                        ariaLabel={`阶梯 ${idx + 1} 鱿鱼条数`}
+                      <input
+                        type="number"
+                        aria-label={`阶梯 ${idx + 1} 鱿鱼条数`}
                         disabled={disabled}
                         min={2}
                         max={20}
                         step={1}
-                        integer
-                        value={tier.minSquids}
-                        onCommit={(nextVal) => handleTierChange(idx, 'minSquids', nextVal)}
-                        className="font-mono-num h-6 w-12 rounded border border-white/[0.12] bg-[#080A0B] px-1.5 text-center text-[11px] text-[#F5E4B8] focus:border-[#D4A853] focus:outline-none disabled:opacity-50"
+                        placeholder="条数"
+                        value={row.minText}
+                        onChange={(e) => handleTierDraftChange(idx, 'minText', e.target.value)}
+                        onBlur={() => setEditingTiers(false)}
+                        className="font-mono-num h-6 w-14 rounded border border-white/[0.12] bg-[#080A0B] px-1.5 text-center text-[11px] text-[#F5E4B8] placeholder:text-[#58625D] focus:border-[#D4A853] focus:outline-none disabled:opacity-50"
                       />
                       <span className="text-[#85908B]">条 → 全量</span>
-                      <NumericDraftInput
-                        ariaLabel={`阶梯 ${idx + 1} 翻倍倍率`}
+                      <input
+                        type="number"
+                        aria-label={`阶梯 ${idx + 1} 翻倍倍率`}
                         disabled={disabled}
                         min={1.5}
                         max={32}
                         step={0.5}
-                        value={tier.multiplier}
-                        onCommit={(nextVal) => handleTierChange(idx, 'multiplier', nextVal)}
-                        className="font-mono-num h-6 w-12 rounded border border-white/[0.12] bg-[#080A0B] px-1.5 text-center text-[11px] text-[#FBCFE8] focus:border-[#F472B6] focus:outline-none disabled:opacity-50"
+                        placeholder="倍率"
+                        value={row.multText}
+                        onChange={(e) => handleTierDraftChange(idx, 'multText', e.target.value)}
+                        onBlur={() => setEditingTiers(false)}
+                        className="font-mono-num h-6 w-14 rounded border border-white/[0.12] bg-[#080A0B] px-1.5 text-center text-[11px] text-[#FBCFE8] placeholder:text-[#58625D] focus:border-[#F472B6] focus:outline-none disabled:opacity-50"
                       />
                       <span className="text-[#85908B]">x</span>
                       {!disabled && (
@@ -453,6 +540,19 @@ export function SquidConfigEditor({
                       )}
                     </div>
                   ))}
+                </div>
+              )}
+
+              {hasIncompleteTier && (
+                <div
+                  role="status"
+                  data-testid="squid-tier-incomplete-warning"
+                  className="flex items-start gap-1.5 rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2 py-1.5 text-[10.5px] leading-relaxed text-[#FCD34D]"
+                >
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    存在未填写的阶梯节点：请手动输入条数与倍率；若留空保存，将自动按默认阶梯（3条→2x / 5条→4x / 7条→8x）执行。
+                  </span>
                 </div>
               )}
 

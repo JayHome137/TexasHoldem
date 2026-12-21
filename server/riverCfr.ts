@@ -170,6 +170,15 @@ function createSolver(B: number) {
       }
       return node;
     };
+    // Geometric SPR commitment snap: never leave awkward tiny stubs (<20% resulting pot or >=68% stack invested)
+    const snapCommit = (amt: number, basePot: number): number => {
+      if (amt >= stackBehind) return stackBehind;
+      const rem = stackBehind - amt;
+      if (amt >= stackBehind * 0.68 || rem <= (basePot + amt * 2) * 0.2) {
+        return stackBehind;
+      }
+      return amt;
+    };
     const facing = (player: Seat, bet: number, raiseAllowed: boolean): Node => {
       const heroActs = player === 0;
       const actions: [PlayerActionType, number, Node][] = [
@@ -178,7 +187,7 @@ function createSolver(B: number) {
       ];
       if (raiseAllowed && stackBehind > bet) {
         const extra = Math.max(bet, Math.round((pot + 2 * bet - toCall) * 0.75));
-        const raised = Math.min(stackBehind, bet + extra);
+        const raised = snapCommit(Math.min(stackBehind, bet + extra), pot - toCall);
         const replies: [PlayerActionType, number, Node][] = [
           ['fold', 0, leaf(heroActs ? pot + bet - toCall : -bet)],
           ['call', raised - bet, showdown(raised, heroActs ? 1 : 0)],
@@ -186,9 +195,10 @@ function createSolver(B: number) {
         // Allow a 3-bet/shove re-raise when stack remains so flop, turn, and river
         // subgames all model re-raising pressure and bluff-3bet / value-jam dynamics.
         if (raised < stackBehind) {
-          const third = board.length === 3
+          const thirdRaw = board.length === 3
             ? Math.min(stackBehind, raised + Math.max(raised - bet, Math.round((pot + 2 * raised - toCall) * 0.75)))
             : stackBehind;
+          const third = snapCommit(thirdRaw, pot - toCall);
           replies.push(['raise', third - bet, decision(player, [
             ['fold', 0, leaf(heroActs ? -raised : pot + raised - toCall)],
             ['call', third - raised, showdown(third, player)],
@@ -201,7 +211,7 @@ function createSolver(B: number) {
     if (toCall > 0) return facing(0, toCall, true);
     const fractions = board.length === 3 ? [0.33, 2 / 3] : [0.33, 0.75, 1.25];
     const sizes = [...new Set(fractions.map(f =>
-      Math.min(stackBehind, Math.max(bigBlind, Math.round(pot * f)))))];
+      snapCommit(Math.min(stackBehind, Math.max(bigBlind, Math.round(pot * f))), pot)))];
     const open = (seat: Seat, check: Node) => decision(seat, [
       ['check', 0, check],
       ...(board.length === 4 && seat === 1 ? [sizes[Math.floor(sizes.length / 2)]] : sizes).map((amount): [PlayerActionType, number, Node] =>

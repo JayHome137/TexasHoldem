@@ -27,6 +27,10 @@ import { registerAuthRoutes } from "./server/http/authRoutes";
 import { registerGtoAndPersonaRoutes } from "./server/http/gtoRoutes";
 import { LeaderboardStore, type LeaderboardMode } from "./server/leaderboard";
 import { SessionOpponentProfiler } from "./server/opponentProfiler";
+import {
+  computeHumanThinkDelayMs,
+  SessionBotPsychology,
+} from "./server/botPsychology";
 import { SlidingWindowRateLimiter } from "./server/rateLimiter";
 import {
   authorizeRoomDeletion,
@@ -205,6 +209,7 @@ interface RoomContext {
   botChatInFlight: boolean;
   handRecordedForHandNumber: number;
   opponentProfiler: SessionOpponentProfiler;
+  botPsychology: SessionBotPsychology;
   instanceId: number;
 }
 
@@ -414,6 +419,7 @@ function ensureDefaultClubRoom(): RoomContext {
       botChatInFlight: false,
       handRecordedForHandNumber: 0,
       opponentProfiler: new SessionOpponentProfiler(),
+      botPsychology: new SessionBotPsychology(),
       instanceId: ++nextRoomInstanceId,
     };
     rooms.set("CLUB01", ctx);
@@ -541,6 +547,7 @@ function createCustomRoom(params: {
     botChatInFlight: false,
     handRecordedForHandNumber: 0,
     opponentProfiler: new SessionOpponentProfiler(),
+    botPsychology: new SessionBotPsychology(),
     instanceId: ++nextRoomInstanceId,
   };
   rooms.set(id, ctx);
@@ -617,6 +624,7 @@ function deleteRoomById(roomId: string): { ok: boolean; error?: string } {
 
   clearRoomTimers(ctx);
   ctx.deepseekApiKey = null;
+  ctx.botPsychology.clearAll();
 
   for (const [key, timer] of disconnectTimers.entries()) {
     if (key.startsWith(`${id}:`)) {
@@ -902,6 +910,7 @@ function scheduleBotChatReaction(
       bot: stillSeated,
       table: ctx.state,
       recentChat: ctx.chatHistory,
+      recentEvents: ctx.botPsychology.getRecentEvents(),
       trigger,
     });
 
@@ -967,8 +976,9 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
     ids: AchievementId[];
   }> = [];
 
-  // Update strictly session-scoped opponent profiler with showdown reveals & hand completion
+  // Update strictly session-scoped opponent profiler & bot psychology with showdown reveals & hand completion
   ctx.opponentProfiler.observeHandEnd(state);
+  ctx.botPsychology.observeHandEnd(state);
   if (isPracticeWithBots) {
     for (const p of state.players) {
       if (!p.isBot && p.inHand) scheduleProfile(ctx.opponentProfiler, p.id);
@@ -1494,7 +1504,6 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
   const job = ctx.botJob = { key, abort: new AbortController() };
   const started = performance.now();
   const budget = Math.max(0, Math.min(4450, (state.turnDeadline ?? Infinity) - Date.now() - 200));
-  const thinkMs = Math.min(budget, 700 + crypto.randomInt(0, 1100));
   let best = emergencyAction(state, id);
   let hasLocal = false;
   const commit = () => {
@@ -1517,6 +1526,7 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
   ctx.botTimer = setTimeout(commit, budget);
   void chooseBotActionWithAiEnhancement({
     state, botId: id, rng: cryptoRng, profiler: ctx.opponentProfiler,
+    psychology: ctx.botPsychology,
     worker: state.phase !== 'preflop',
     deadline: started + budget - 70, signal: job.abort.signal,
     onLocal: action => { best = action; hasLocal = true; },
@@ -1529,6 +1539,13 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
     if (result.adviceStatus) runtimeMetrics.botAi[result.adviceStatus]++;
     if (result.rangeUpdated) runtimeMetrics.botRepriced++;
     if (ctx.botTimer) clearTimeout(ctx.botTimer);
+    const thinkMs = computeHumanThinkDelayMs({
+      state,
+      botId: id,
+      action: best,
+      budgetMs: budget,
+      rng: cryptoRng,
+    });
     const elapsed = performance.now() - started;
     if (elapsed >= thinkMs) commit();
     else ctx.botTimer = setTimeout(commit, thinkMs - elapsed);
@@ -1588,6 +1605,7 @@ function cleanupPlayerFromCurrentRoom(
     deviceHandoff.clearSeat(roomId, playerId);
     forgetRead(ctx.opponentProfiler, playerId);
     ctx.opponentProfiler.resetPlayer(playerId);
+    ctx.botPsychology.resetBot(playerId);
     if (ctx.state.players.every((p) => p.isBot)) {
       cancelBotTurn(ctx);
     }
@@ -1621,6 +1639,7 @@ function cleanupPlayerFromCurrentRoom(
         deviceHandoff.clearSeat(roomId, playerId);
         forgetRead(ctx.opponentProfiler, playerId);
         ctx.opponentProfiler.resetPlayer(playerId);
+        ctx.botPsychology.resetBot(playerId);
         syncPauseEligibility(ctx);
         broadcastRoomState(ctx);
         broadcastRoomsList();
@@ -2379,6 +2398,7 @@ async function startServer() {
             deviceHandoff.clearSeat(roomId, targetPlayerId);
             forgetRead(ctx.opponentProfiler, targetPlayerId);
             ctx.opponentProfiler.resetPlayer(targetPlayerId);
+            ctx.botPsychology.resetBot(targetPlayerId);
             syncPauseEligibility(ctx);
             broadcastRoomState(ctx);
             broadcastRoomsList();
@@ -3726,6 +3746,7 @@ async function startServer() {
           ctx.botStats.delete(target.id);
           forgetRead(ctx.opponentProfiler, target.id);
           ctx.opponentProfiler.resetPlayer(target.id);
+          ctx.botPsychology.resetBot(target.id);
           syncPauseEligibility(ctx, "陪练已清空，已自动解除暂停");
           broadcastRoomState(ctx);
           broadcastRoomsList();

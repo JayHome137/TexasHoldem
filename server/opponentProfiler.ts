@@ -62,6 +62,9 @@ export interface SessionOpponentStats {
   wonAtShowdownHands: number;
   turnBarrelOpps: number;
   turnBarrelCount: number;
+  flopDonkOpps?: number;
+  flopDonkCount?: number;
+  slowplayTraps?: number;
 }
 
 export interface BayesianPosteriorMetrics {
@@ -218,8 +221,25 @@ interface HandTrackingScratch {
   flopCbetFired: boolean;
   flopCbetFacedIds: Set<string>;
   turnBarrelOppDone: boolean;
+  flopDonkOppIds: Set<string>;
+  flopPassiveIds: Set<string>;
+  turnPassiveIds: Set<string>;
+  turnBetIds: Set<string>;
+  flopBetIds: Set<string>;
   riverBetIds: Set<string>;
   riverCallIds: Set<string>;
+  squidWeightByPlayer: Map<string, number>;
+}
+
+interface RecentHandSummary {
+  vpip: number;
+  pfr: number;
+  overbets: number;
+  bluffCaught: number;
+  postAgg: number;
+  postPass: number;
+  folds: number;
+  betOpps: number;
 }
 
 function createEmptySessionStats(playerId: string): SessionOpponentStats {
@@ -258,6 +278,9 @@ function createEmptySessionStats(playerId: string): SessionOpponentStats {
     wonAtShowdownHands: 0,
     turnBarrelOpps: 0,
     turnBarrelCount: 0,
+    flopDonkOpps: 0,
+    flopDonkCount: 0,
+    slowplayTraps: 0,
   };
 }
 
@@ -278,8 +301,14 @@ function createHandScratch(handNumber: number): HandTrackingScratch {
     flopCbetFired: false,
     flopCbetFacedIds: new Set(),
     turnBarrelOppDone: false,
+    flopDonkOppIds: new Set(),
+    flopPassiveIds: new Set(),
+    turnPassiveIds: new Set(),
+    turnBetIds: new Set(),
+    flopBetIds: new Set(),
     riverBetIds: new Set(),
     riverCallIds: new Set(),
+    squidWeightByPlayer: new Map(),
   };
 }
 
@@ -301,7 +330,34 @@ function betaPosterior(
 export class SessionOpponentProfiler {
   private readonly statsMap = new Map<string, SessionOpponentStats>();
   private readonly priorWarmStarts = new Map<string, PriorWarmStart>();
+  private readonly recentWindows = new Map<string, RecentHandSummary[]>();
+  private readonly handDeltaAcc = new Map<string, RecentHandSummary>();
   private scratch: HandTrackingScratch | null = null;
+
+  private ensureHandDelta(playerId: string): RecentHandSummary {
+    let d = this.handDeltaAcc.get(playerId);
+    if (!d) {
+      d = { vpip: 0, pfr: 0, overbets: 0, bluffCaught: 0, postAgg: 0, postPass: 0, folds: 0, betOpps: 0 };
+      this.handDeltaAcc.set(playerId, d);
+    }
+    return d;
+  }
+
+  private getSampleWeight(state: TableState, playerId: string, scratch: HandTrackingScratch): number {
+    const cached = scratch.squidWeightByPlayer.get(playerId);
+    if (cached !== undefined) return cached;
+    const sg = state.squidGame;
+    let w = 1.0;
+    if (sg && sg.roundActive && sg.remainingSquids > 0 && sg.participantIds.includes(playerId)) {
+      const cnt = sg.counts[playerId] ?? 0;
+      // Downweight desperate 0-squid / sprint Squid Game hands so temporary bounty madness
+      // does not permanently poison the player's normal cash-game archetype.
+      if (cnt === 0) w = 0.25;
+      else if (sg.config.mode === 'multi_n_plus_k') w = 0.55;
+    }
+    scratch.squidWeightByPlayer.set(playerId, w);
+    return w;
+  }
 
   private ensureStats(playerId: string): SessionOpponentStats {
     let entry = this.statsMap.get(playerId);
@@ -315,6 +371,7 @@ export class SessionOpponentProfiler {
   private ensureScratch(handNumber: number): HandTrackingScratch {
     if (!this.scratch || this.scratch.handNumber !== handNumber) {
       this.scratch = createHandScratch(handNumber);
+      this.handDeltaAcc.clear();
     }
     return this.scratch;
   }
@@ -360,6 +417,8 @@ export class SessionOpponentProfiler {
 
     const stats = this.ensureStats(playerId);
     const scratch = this.ensureScratch(stateBefore.handNumber);
+    const w = this.getSampleWeight(stateBefore, playerId, scratch);
+    const delta = this.ensureHandDelta(playerId);
     const street: StreetPhase = stateBefore.phase;
     const toCall = Math.max(0, stateBefore.currentBet - player.currentBet);
     const facingBet = toCall > 0;
@@ -383,7 +442,7 @@ export class SessionOpponentProfiler {
     if (street === 'preflop') {
       if (streetRaises === 1 && !scratch.threeBetOppIds.has(playerId)) {
         scratch.threeBetOppIds.add(playerId);
-        stats.threeBetOpps += 1;
+        stats.threeBetOpps += w;
       }
 
       if (
@@ -392,15 +451,16 @@ export class SessionOpponentProfiler {
         !scratch.foldTo3BetOppIds.has(playerId)
       ) {
         scratch.foldTo3BetOppIds.add(playerId);
-        stats.foldTo3BetOpps += 1;
+        stats.foldTo3BetOpps += w;
         if (action.type === 'fold') {
-          stats.foldTo3BetCount += 1;
+          stats.foldTo3BetCount += w;
         }
       }
 
       if (action.type === 'raise') {
         if (facingBet && streetRaises >= 1 && scratch.vpipIds.has(playerId)) {
-          stats.foldToBetOpps += 1;
+          stats.foldToBetOpps += w;
+          delta.betOpps += 1;
         }
         scratch.vpipIds.add(playerId);
         scratch.pfrIds.add(playerId);
@@ -409,7 +469,7 @@ export class SessionOpponentProfiler {
           scratch.openedIds.add(playerId);
         } else if (streetRaises === 1 && !scratch.threeBetIds.has(playerId)) {
           scratch.threeBetIds.add(playerId);
-          stats.threeBetCount += 1;
+          stats.threeBetCount += w;
         }
       } else if (action.type === 'call') {
         const alreadyEntered = scratch.vpipIds.has(playerId);
@@ -418,13 +478,16 @@ export class SessionOpponentProfiler {
           scratch.limpIds.add(playerId);
         }
         if (facingBet && streetRaises >= 1 && alreadyEntered) {
-          stats.foldToBetOpps += 1;
+          stats.foldToBetOpps += w;
+          delta.betOpps += 1;
         }
       } else if (action.type === 'fold') {
         // Only count preflop folds when the player already entered the pot (e.g., limp-fold / open-fold vs 3-bet)
         if (facingBet && streetRaises >= 1 && scratch.vpipIds.has(playerId)) {
-          stats.foldToBetOpps += 1;
-          stats.foldToBetCount += 1;
+          stats.foldToBetOpps += w;
+          stats.foldToBetCount += w;
+          delta.betOpps += 1;
+          delta.folds += 1;
         }
       }
       return;
@@ -435,15 +498,30 @@ export class SessionOpponentProfiler {
 
     // Postflop streets (flop / turn / river)
     if (street === 'flop') {
+      // Track OOP flop donk-bet opportunities (non-PFA acting first into the PFA)
+      if (
+        !facingBet &&
+        scratch.preflopAggressorId &&
+        scratch.preflopAggressorId !== playerId &&
+        !scratch.flopCbetOppDone &&
+        !scratch.flopDonkOppIds.has(playerId)
+      ) {
+        scratch.flopDonkOppIds.add(playerId);
+        stats.flopDonkOpps = (stats.flopDonkOpps ?? 0) + w;
+        if (action.type === 'raise') {
+          stats.flopDonkCount = (stats.flopDonkCount ?? 0) + w;
+        }
+      }
+
       if (
         !scratch.flopCbetOppDone &&
         scratch.preflopAggressorId === playerId &&
         !facingBet
       ) {
         scratch.flopCbetOppDone = true;
-        stats.cbetOpps += 1;
+        stats.cbetOpps += w;
         if (action.type === 'raise') {
-          stats.cbetCount += 1;
+          stats.cbetCount += w;
           scratch.flopCbetFired = true;
         }
       }
@@ -455,73 +533,91 @@ export class SessionOpponentProfiler {
         !scratch.flopCbetFacedIds.has(playerId)
       ) {
         scratch.flopCbetFacedIds.add(playerId);
-        stats.foldToCbetOpps += 1;
+        stats.foldToCbetOpps += w;
         if (action.type === 'fold') {
-          stats.foldToCbetCount += 1;
+          stats.foldToCbetCount += w;
         }
       }
 
       if (action.type === 'check') {
         scratch.flopCheckedIds.add(playerId);
+        scratch.flopPassiveIds.add(playerId);
+      } else if (action.type === 'call') {
+        scratch.flopPassiveIds.add(playerId);
       } else if (action.type === 'raise' && facingBet && scratch.flopCheckedIds.has(playerId)) {
-        stats.checkRaises += 1;
+        stats.checkRaises += w;
       }
     }
 
-    if (
-      street === 'turn' &&
-      !scratch.turnBarrelOppDone &&
-      scratch.flopCbetFired &&
-      scratch.preflopAggressorId === playerId &&
-      !facingBet
-    ) {
-      scratch.turnBarrelOppDone = true;
-      stats.turnBarrelOpps += 1;
-      if (action.type === 'raise') {
-        stats.turnBarrelCount += 1;
+    if (street === 'turn') {
+      if (action.type === 'check' || action.type === 'call') {
+        scratch.turnPassiveIds.add(playerId);
+      }
+      if (
+        !scratch.turnBarrelOppDone &&
+        scratch.flopCbetFired &&
+        scratch.preflopAggressorId === playerId &&
+        !facingBet
+      ) {
+        scratch.turnBarrelOppDone = true;
+        stats.turnBarrelOpps += w;
+        if (action.type === 'raise') {
+          stats.turnBarrelCount += w;
+        }
       }
     }
 
     if (street === 'river' && facingBet) {
-      stats.riverFaceBetOpps += 1;
+      stats.riverFaceBetOpps += w;
       const potBeforeRiverBet = Math.max(stateBefore.bigBlind, stateBefore.pot - toCall);
       const isBigRiverBet = toCall >= potBeforeRiverBet * 0.65;
       if (isBigRiverBet) {
-        stats.riverBigBetFaceOpps += 1;
+        stats.riverBigBetFaceOpps += w;
       }
       if (action.type === 'call') {
-        stats.riverCallCount += 1;
+        stats.riverCallCount += w;
         scratch.riverCallIds.add(playerId);
         if (isBigRiverBet) {
-          stats.riverBigBetCallCount += 1;
+          stats.riverBigBetCallCount += w;
         }
       } else if (action.type === 'fold') {
-        stats.riverFoldCount += 1;
+        stats.riverFoldCount += w;
       }
     }
 
     if (action.type === 'raise') {
-      if (facingBet) stats.foldToBetOpps++;
-      stats.postflopBetsRaises += 1;
+      if (facingBet) {
+        stats.foldToBetOpps += w;
+        delta.betOpps += 1;
+      }
+      stats.postflopBetsRaises += w;
+      delta.postAgg += 1;
       const desiredTotal = action.amount ?? stateBefore.currentBet + stateBefore.minRaise;
       const added = Math.max(0, desiredTotal - player.currentBet);
       const potBefore = Math.max(stateBefore.bigBlind, stateBefore.pot);
       if (added > potBefore * 1.05) {
-        stats.overbets += 1;
+        stats.overbets += w;
+        delta.overbets += 1;
       }
-      if (street === 'river') {
-        stats.riverBets += 1;
+      if (street === 'flop') scratch.flopBetIds.add(playerId);
+      else if (street === 'turn') scratch.turnBetIds.add(playerId);
+      else if (street === 'river') {
+        stats.riverBets += w;
         scratch.riverBetIds.add(playerId);
       }
     } else if (action.type === 'call') {
-      stats.postflopCalls += 1;
+      stats.postflopCalls += w;
+      delta.postPass += 1;
       if (facingBet) {
-        stats.foldToBetOpps += 1;
+        stats.foldToBetOpps += w;
+        delta.betOpps += 1;
       }
     } else if (action.type === 'fold') {
       if (facingBet) {
-        stats.foldToBetOpps += 1;
-        stats.foldToBetCount += 1;
+        stats.foldToBetOpps += w;
+        stats.foldToBetCount += w;
+        delta.betOpps += 1;
+        delta.folds += 1;
       }
     }
   }
@@ -589,45 +685,163 @@ export class SessionOpponentProfiler {
     for (const p of stateAfter.players) {
       if (!p.inHand) continue;
       const stats = this.ensureStats(p.id);
-      stats.handsObserved += 1;
-      if (scratch.vpipIds.has(p.id)) stats.vpipHands += 1;
-      if (scratch.pfrIds.has(p.id)) stats.pfrHands += 1;
-      if (scratch.limpIds.has(p.id) && !scratch.pfrIds.has(p.id)) stats.limpHands += 1;
+      const w = this.getSampleWeight(stateAfter, p.id, scratch);
+      const delta = this.ensureHandDelta(p.id);
+
+      // Gentle exponential decay after 25 hands so 2-hour-old history gradually yields to current gear
+      if (stats.handsObserved >= 25) {
+        const d = 0.982;
+        stats.handsObserved *= d;
+        stats.vpipHands *= d;
+        stats.pfrHands *= d;
+        stats.limpHands *= d;
+        stats.threeBetOpps *= d;
+        stats.threeBetCount *= d;
+        stats.foldTo3BetOpps *= d;
+        stats.foldTo3BetCount *= d;
+        stats.cbetOpps *= d;
+        stats.cbetCount *= d;
+        stats.foldToCbetOpps *= d;
+        stats.foldToCbetCount *= d;
+        stats.foldToBetOpps *= d;
+        stats.foldToBetCount *= d;
+        stats.postflopBetsRaises *= d;
+        stats.postflopCalls *= d;
+        stats.checkRaises *= d;
+        stats.overbets *= d;
+        stats.riverBets *= d;
+        stats.riverFaceBetOpps *= d;
+        stats.riverCallCount *= d;
+        stats.riverFoldCount *= d;
+        stats.riverBigBetFaceOpps *= d;
+        stats.riverBigBetCallCount *= d;
+        stats.showdownHeroCalls *= d;
+        stats.botBluffsCaughtByPlayer *= d;
+        stats.sawFlopHands *= d;
+        stats.showdownBluffsCaught *= d;
+        stats.showdownValueBets *= d;
+        stats.showdownHands *= d;
+        stats.wonAtShowdownHands *= d;
+        stats.turnBarrelOpps *= d;
+        stats.turnBarrelCount *= d;
+        if (stats.flopDonkOpps) stats.flopDonkOpps *= d;
+        if (stats.flopDonkCount) stats.flopDonkCount *= d;
+        if (stats.slowplayTraps) stats.slowplayTraps *= d;
+      }
+
+      stats.handsObserved += w;
+      if (scratch.vpipIds.has(p.id)) {
+        stats.vpipHands += w;
+        delta.vpip = 1;
+      }
+      if (scratch.pfrIds.has(p.id)) {
+        stats.pfrHands += w;
+        delta.pfr = 1;
+      }
+      if (scratch.limpIds.has(p.id) && !scratch.pfrIds.has(p.id)) stats.limpHands += w;
       if (scratch.sawFlopIds.has(p.id) || (stateAfter.communityCards.length >= 3 && !p.folded)) {
-        stats.sawFlopHands += 1;
+        stats.sawFlopHands += w;
       }
 
       if (actualShowdown && !p.folded && p.holeCards.length === 2) {
-        stats.showdownHands += 1;
+        stats.showdownHands += w;
         if (winnerIds.has(p.id)) {
-          stats.wonAtShowdownHands += 1;
+          stats.wonAtShowdownHands += w;
         }
         const ev = evaluateBestHand([...p.holeCards, ...stateAfter.communityCards]);
-        if (scratch.riverBetIds.has(p.id)) {
+        const r1 = Number(p.holeCards[0]?.rank ?? 2);
+        const r2 = Number(p.holeCards[1]?.rank ?? 2);
+        const isTopPairOrOverpair =
+          ev.category === 1 &&
+          (!boardOnlyEval || ev.score > boardOnlyEval.score) &&
+          (r1 === boardTopRank || r2 === boardTopRank || (r1 === r2 && r1 > boardTopRank));
+        const isLegitValue =
+          (ev.category >= 2 && (!boardOnlyEval || ev.score > boardOnlyEval.score)) ||
+          isTopPairOrOverpair;
+
+        // Track both river bets AND turn/flop all-in or aggressive bets that reached showdown
+        const aggOnShowdown =
+          scratch.riverBetIds.has(p.id) ||
+          ((scratch.turnBetIds.has(p.id) || scratch.flopBetIds.has(p.id)) && p.allIn);
+        if (aggOnShowdown) {
           if (isWeakBluffOrBluffCatcher(p.holeCards, ev)) {
-            stats.showdownBluffsCaught += 1;
-          } else if (ev.category >= 2 && (!boardOnlyEval || ev.score > boardOnlyEval.score)) {
-            stats.showdownValueBets += 1;
+            stats.showdownBluffsCaught += w;
+            delta.bluffCaught = 1;
+          } else if (isLegitValue) {
+            stats.showdownValueBets += w;
           }
         }
+        // Track slowplay traps: checked/called Flop & Turn, then bet/raised River with 2-pair+
+        if (
+          scratch.riverBetIds.has(p.id) &&
+          scratch.flopPassiveIds.has(p.id) &&
+          scratch.turnPassiveIds.has(p.id) &&
+          ev.category >= 2 &&
+          (!boardOnlyEval || ev.score > boardOnlyEval.score)
+        ) {
+          stats.slowplayTraps = (stats.slowplayTraps ?? 0) + w;
+        }
         if (scratch.riverCallIds.has(p.id)) {
-          const r1 = Number(p.holeCards[0]?.rank ?? 2);
-          const r2 = Number(p.holeCards[1]?.rank ?? 2);
-          const isTopPairOrOverpair =
-            r1 === boardTopRank || r2 === boardTopRank || (r1 === r2 && r1 > boardTopRank);
           const isBluffCatcherHand =
             isWeakBluffOrBluffCatcher(p.holeCards, ev) ||
             (ev.category === 1 && !isTopPairOrOverpair);
           if (isBluffCatcherHand) {
-            stats.showdownHeroCalls += 1;
+            stats.showdownHeroCalls += w;
             if (botRiverBluffedIds.size > 0 && !p.isBot && winnerIds.has(p.id)) {
-              stats.botBluffsCaughtByPlayer += 1;
+              stats.botBluffsCaughtByPlayer += w;
             }
+          }
+        }
+      }
+
+      // Fast-window ring buffer & regime-shift (gear-change) detection
+      let win = this.recentWindows.get(p.id);
+      if (!win) {
+        win = [];
+        this.recentWindows.set(p.id, win);
+      }
+      win.push(delta);
+      if (win.length > 16) win.shift();
+
+      if (win.length >= 10 && stats.handsObserved >= 16) {
+        const recentN = win.length;
+        const recentVpip = win.reduce((s, h) => s + h.vpip, 0) / recentN;
+        const recentOverbets = win.reduce((s, h) => s + h.overbets, 0);
+        const recentBluffs = win.reduce((s, h) => s + h.bluffCaught, 0);
+        const recentAgg = win.reduce((s, h) => s + h.postAgg, 0);
+        const lifetimeVpip = stats.vpipHands / Math.max(1, stats.handsObserved);
+        const vpipShift = Math.abs(recentVpip - lifetimeVpip);
+        const cooledOffFromManiac =
+          recentVpip <= 0.25 &&
+          recentOverbets === 0 &&
+          recentBluffs === 0 &&
+          (stats.overbets >= 2 || stats.showdownBluffsCaught >= 1);
+        const heatedUpFromNit =
+          recentVpip >= 0.48 &&
+          (recentOverbets >= 2 || recentAgg >= 8) &&
+          lifetimeVpip <= 0.34;
+
+        if (vpipShift >= 0.22 || cooledOffFromManiac || heatedUpFromNit) {
+          // Accelerated regime-shift decay so mid-session gear changes take hold within ~8-12 hands
+          const shiftDecay = cooledOffFromManiac ? 0.72 : 0.82;
+          stats.handsObserved *= shiftDecay;
+          stats.vpipHands *= shiftDecay;
+          stats.pfrHands *= shiftDecay;
+          stats.foldToBetOpps *= shiftDecay;
+          stats.foldToBetCount *= shiftDecay;
+          stats.postflopBetsRaises *= shiftDecay;
+          stats.postflopCalls *= shiftDecay;
+          if (cooledOffFromManiac) {
+            stats.overbets *= 0.52;
+            stats.showdownBluffsCaught *= 0.58;
+          } else {
+            stats.overbets *= shiftDecay;
           }
         }
       }
     }
     this.scratch = null;
+    this.handDeltaAcc.clear();
   }
 
   public getRawStats(playerId: string): SessionOpponentStats | null {
@@ -637,11 +851,15 @@ export class SessionOpponentProfiler {
   public resetPlayer(playerId: string): void {
     this.statsMap.delete(playerId);
     this.priorWarmStarts.delete(playerId);
+    this.recentWindows.delete(playerId);
+    this.handDeltaAcc.delete(playerId);
   }
 
   public clearAll(): void {
     this.statsMap.clear();
     this.priorWarmStarts.clear();
+    this.recentWindows.clear();
+    this.handDeltaAcc.clear();
     this.scratch = null;
   }
 
@@ -784,6 +1002,7 @@ export class SessionOpponentProfiler {
       (s.showdownBluffsCaught >= 1 && vpipRate >= 0.36 && aggressionFactor >= 2.1 && bluffCaughtRate >= 0.4);
     const heavyOverbetManiac =
       vpipRate >= 0.3 &&
+      (s.slowplayTraps ?? 0) < 2 &&
       ((s.overbets >= 2 && aggressionFactor >= 2.2) ||
         (s.overbets >= 4 && aggressionFactor >= 1.75));
     const looseHyperAggro =
@@ -816,17 +1035,25 @@ export class SessionOpponentProfiler {
       archetype = 'hero_caller';
       label = '河牌抓鸡专家';
     } else if (
-      (s.foldToBetOpps >= 3 && foldToBetRate >= 0.62) ||
-      (hands >= 6 && s.foldToBetOpps >= 3 && vpipRate <= 0.22 && foldToBetRate >= 0.54)
+      (s.foldToBetOpps >= 3 && foldToBetRate >= 0.62 && vpipRate <= 0.34) ||
+      (s.foldToBetOpps >= 3 && foldToBetRate >= 0.85 && s.postflopCalls < 1) ||
+      (hands >= 6 && s.foldToBetOpps >= 3 && vpipRate <= 0.22 && foldToBetRate >= 0.54) ||
+      (hands >= 15 && vpipRate <= 0.17 && pfrRate <= 0.14)
     ) {
       archetype = 'overfolder_nit';
       label = '弃牌较多/紧缩';
     } else if (
       (s.cbetOpps >= 3 && cbetRate >= 0.78) ||
-      (s.checkRaises >= 3 && checkRaiseRate >= 0.2)
+      (s.checkRaises >= 3 && checkRaiseRate >= 0.2) ||
+      ((s.flopDonkOpps ?? 0) >= 5 && (s.flopDonkCount ?? 0) / Math.max(1, s.flopDonkOpps ?? 1) >= 0.55)
     ) {
       archetype = 'cbet_spammer';
-      label = s.checkRaises >= 3 && checkRaiseRate >= 0.2 ? '高频反加施压' : '高频持续下注';
+      label =
+        (s.flopDonkOpps ?? 0) >= 5 && (s.flopDonkCount ?? 0) / Math.max(1, s.flopDonkOpps ?? 1) >= 0.55
+          ? '高频翻牌领打'
+          : s.checkRaises >= 3 && checkRaiseRate >= 0.2
+            ? '高频反加施压'
+            : '高频持续下注';
     } else if (s.foldToCbetOpps >= 2 && foldToCbetRate >= 0.65) {
       archetype = 'fit_or_fold';
       label = '翻牌击中即打/不中即弃';
@@ -835,18 +1062,21 @@ export class SessionOpponentProfiler {
       label = '高频平跟被动型';
     }
 
-    const confidence = archetype === 'cbet_spammer' ? metricConfidence.cbet
+    const confidence = archetype === 'cbet_spammer'
+      ? Math.max(metricConfidence.cbet, (s.flopDonkOpps ?? 0) >= 5 ? (s.flopDonkOpps! / (s.flopDonkOpps! + 6)) : 0)
       : archetype === 'fit_or_fold' ? metricConfidence.foldToCbet
       : archetype === 'hero_caller'
         ? Math.max(metricConfidence.riverFoldToBet, metricConfidence.riverBigBetCall, s.botBluffsCaughtByPlayer >= 1 ? 0.42 : 0)
-      : archetype === 'overfolder_nit' || archetype === 'calling_station'
+      : archetype === 'overfolder_nit'
+        ? (s.foldToBetOpps >= 3 ? Math.min(metricConfidence.vpip, metricConfidence.foldToBet) : metricConfidence.vpip * 0.75)
+      : archetype === 'calling_station'
         ? Math.min(metricConfidence.vpip, metricConfidence.foldToBet)
       : archetype === 'maniac_bluffer'
         ? Math.min(metricConfidence.pfr, metricConfidence.wtsd)
       : metricConfidence.vpip;
 
     const leakTags: string[] = [];
-    if (posterior.foldToBetPosterior >= 0.52 && s.foldToBetOpps >= 12) leakTags.push('面对下注弃牌较多');
+    if (posterior.foldToBetPosterior >= 0.52 && s.foldToBetOpps >= 12 && vpipRate <= 0.34) leakTags.push('面对下注弃牌较多');
     if (posterior.foldToBetPosterior <= 0.32) leakTags.push('低弃牌粘滞跟注');
     if (archetype === 'hero_caller' || (s.riverFaceBetOpps >= 2 && posterior.riverFoldToBetPosterior <= 0.34)) {
       leakTags.push('河牌高频抓鸡');
@@ -856,6 +1086,12 @@ export class SessionOpponentProfiler {
     }
     if (posterior.limpPosterior >= 0.18) leakTags.push('高频平跟范围封顶');
     if (posterior.cbetPosterior >= 0.72) leakTags.push('翻牌过度持续下注');
+    if ((s.flopDonkOpps ?? 0) >= 5 && (s.flopDonkCount ?? 0) / Math.max(1, s.flopDonkOpps ?? 1) >= 0.5) {
+      leakTags.push('翻牌高频领打 (Donk)');
+    }
+    if ((s.slowplayTraps ?? 0) >= 2) {
+      leakTags.push('强牌慢打陷阱倾向');
+    }
     if (posterior.foldTo3BetPosterior >= 0.65 && s.foldTo3BetOpps >= 2) leakTags.push('面对 3-Bet 过度弃牌');
     if (archetype === 'maniac_bluffer') leakTags.push('高频诈唬倾向');
     if (posterior.wtsdPosterior >= 0.38 && s.sawFlopHands >= 3) leakTags.push('高摊牌率');

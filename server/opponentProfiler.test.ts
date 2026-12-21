@@ -297,3 +297,106 @@ test('SessionOpponentProfiler does not let unplayed 9-max preflop folds pollute 
     `Expected unplayed preflop folds NOT to pollute foldToBetRate, got ${read.foldToBetRate}`
   );
 });
+
+test('SessionOpponentProfiler counts Top Pair river bets as value (not 100% bluffCaught) and catches Turn all-in air bluffs', () => {
+  const profiler = new SessionOpponentProfiler();
+
+  // 4 hands: hero value-bets Top Pair (AK on K-9-4-2-7) on river and gets called
+  for (let i = 0; i < 4; i++) {
+    const state = createTableState(`TP_VAL_${i}`, 10, 20, 2000);
+    addPlayerToTable(state, { id: 'hero', name: 'Hero', chips: 2000 });
+    addPlayerToTable(state, { id: 'bot', name: 'Bot', chips: 2000, isBot: true });
+    startNewHand(state, () => 0.4, 1000 + i * 100);
+    while (state.phase === 'preflop' && state.currentTurnPlayerId) {
+      const a = state.currentTurnPlayerId;
+      const act: PlayerAction = state.currentBet > state.players.find((p) => p.id === a)!.currentBet ? { type: 'call' } : { type: 'check' };
+      profiler.observeAction(state, a, act);
+      applyPlayerAction(state, a, act, 1100 + i * 100);
+    }
+    while ((state.phase === 'flop' || state.phase === 'turn') && state.currentTurnPlayerId) {
+      const a = state.currentTurnPlayerId;
+      profiler.observeAction(state, a, { type: 'check' });
+      applyPlayerAction(state, a, { type: 'check' }, 1200 + i * 100);
+    }
+    if (state.phase === 'river') {
+      state.communityCards = [
+        { suit: 'spades', rank: 13 },
+        { suit: 'hearts', rank: 9 },
+        { suit: 'diamonds', rank: 4 },
+        { suit: 'clubs', rank: 2 },
+        { suit: 'spades', rank: 7 },
+      ];
+      state.players.find((p) => p.id === 'hero')!.holeCards = [{ suit: 'hearts', rank: 14 }, { suit: 'clubs', rank: 13 }];
+      state.players.find((p) => p.id === 'bot')!.holeCards = [{ suit: 'diamonds', rank: 9 }, { suit: 'clubs', rank: 8 }];
+      while (state.phase === 'river' && state.currentTurnPlayerId) {
+        const a = state.currentTurnPlayerId;
+        const p = state.players.find((pl) => pl.id === a)!;
+        const facing = state.currentBet > p.currentBet;
+        const act: PlayerAction =
+          a === 'hero' && !facing
+            ? { type: 'raise', amount: Math.max(state.minRaise, state.pot) }
+            : facing
+              ? { type: 'call' }
+              : { type: 'check' };
+        profiler.observeAction(state, a, act);
+        applyPlayerAction(state, a, act, 1300 + i * 100);
+      }
+    }
+    profiler.observeHandEnd(state);
+  }
+
+  const readVal = profiler.getOpponentRead('hero');
+  assert.ok(
+    readVal.bluffCaughtRate < 0.25,
+    `Top pair river value bets must not be ignored in showdown denominator, got bluffCaughtRate=${readVal.bluffCaughtRate}`
+  );
+
+  // Now test Turn all-in air bluff caught at showdown (river has 0 actions because all-in on Turn!)
+  const profiler2 = new SessionOpponentProfiler();
+  for (let i = 0; i < 4; i++) {
+    const state = createTableState(`TURN_JAM_${i}`, 10, 20, 400);
+    addPlayerToTable(state, { id: 'hero', name: 'Hero', chips: 400 });
+    addPlayerToTable(state, { id: 'bot', name: 'Bot', chips: 400, isBot: true });
+    startNewHand(state, () => 0.4, 2000 + i * 100);
+    while (state.phase === 'preflop' && state.currentTurnPlayerId) {
+      const a = state.currentTurnPlayerId;
+      const act: PlayerAction = state.currentBet > state.players.find((p) => p.id === a)!.currentBet ? { type: 'call' } : { type: 'check' };
+      profiler2.observeAction(state, a, act);
+      applyPlayerAction(state, a, act, 2100 + i * 100);
+    }
+    while (state.phase === 'flop' && state.currentTurnPlayerId) {
+      const a = state.currentTurnPlayerId;
+      profiler2.observeAction(state, a, { type: 'check' });
+      applyPlayerAction(state, a, { type: 'check' }, 2200 + i * 100);
+    }
+    if (state.phase === 'turn') {
+      state.communityCards = [
+        { suit: 'spades', rank: 14 },
+        { suit: 'hearts', rank: 13 },
+        { suit: 'diamonds', rank: 9 },
+        { suit: 'clubs', rank: 4 },
+      ];
+      state.players.find((p) => p.id === 'hero')!.holeCards = [{ suit: 'clubs', rank: 6 }, { suit: 'diamonds', rank: 2 }]; // pure air
+      state.players.find((p) => p.id === 'bot')!.holeCards = [{ suit: 'hearts', rank: 14 }, { suit: 'clubs', rank: 12 }]; // top pair
+      while (state.phase === 'turn' && state.currentTurnPlayerId) {
+        const a = state.currentTurnPlayerId;
+        const p = state.players.find((pl) => pl.id === a)!;
+        const facing = state.currentBet > p.currentBet;
+        const act: PlayerAction =
+          a === 'hero' && !facing
+            ? { type: 'raise', amount: p.chips + p.currentBet }
+            : facing
+              ? { type: 'call' }
+              : { type: 'check' };
+        profiler2.observeAction(state, a, act);
+        applyPlayerAction(state, a, act, 2300 + i * 100);
+      }
+    }
+    profiler2.observeHandEnd(state);
+  }
+  const readTurnBluff = profiler2.getOpponentRead('hero');
+  assert.ok(
+    readTurnBluff.bluffCaughtRate >= 0.45,
+    `Turn all-in air bluffs caught at showdown must register in bluffCaughtRate, got ${readTurnBluff.bluffCaughtRate}`
+  );
+});

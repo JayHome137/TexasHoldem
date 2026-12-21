@@ -77,9 +77,10 @@ export function buildBotChatMessages(params: {
   bot: TablePlayer;
   table: Pick<TableState, 'phase' | 'pot' | 'bigBlind' | 'handNumber' | 'winners'>;
   recentChat: ChatMessage[];
+  recentEvents?: string[];
   trigger: BotChatTrigger;
 }): DeepSeekChatMessage[] {
-  const { bot, table, recentChat, trigger } = params;
+  const { bot, table, recentChat, recentEvents, trigger } = params;
   const personality = getBotPersonality(bot.botPersonality ?? (bot.name || bot.id));
   const tone = PERSONALITY_TONES[personality.name];
   const phaseLabel = PHASE_CN[table.phase] ?? '牌局中';
@@ -111,8 +112,14 @@ export function buildBotChatMessages(params: {
       : `第 ${table.handNumber} 局刚摊牌结束，${winnersText} 收下了 ${trigger.pot} 底池。请顺手捧个场、调侃一句或发个表情。`;
   }
 
+  const eventContext =
+    recentEvents && recentEvents.length > 0
+      ? `近期牌桌记忆：\n${recentEvents.slice(0, 3).join('\n')}`
+      : '';
+
   const userPrompt = [
     `当前牌桌：第 ${table.handNumber} 局 · ${phaseLabel} · 底池 ${table.pot}（大盲 ${table.bigBlind}）· 你的筹码 ${bot.chips}。`,
+    eventContext,
     recentLines ? `最近聊天：\n${recentLines}` : '',
     eventLine,
   ]
