@@ -548,10 +548,10 @@ export function SeatNode({
           data-folded={isFolded ? 'true' : undefined}
           className={`relative overflow-visible ${impactFx ? 'z-30' : ''} ${
             isSideDocked
-              ? 'w-[162px] xl:w-[174px] px-2 py-1.5'
+              ? 'w-[184px] xl:w-[198px] px-2 py-1.5'
               : compact
-                ? 'min-w-[138px] sm:min-w-[166px] px-2 py-1.5'
-                : 'min-w-[144px] sm:min-w-[176px] px-2.5 py-1.5'
+                ? 'min-w-[144px] sm:min-w-[172px] px-2 py-1.5'
+                : 'min-w-[150px] sm:min-w-[182px] px-2.5 py-1.5'
           } rounded-md backdrop-blur-md transition-all ${
             isWinner
               ? 'border border-[#D4A853]/85 bg-[#121613]/92 animate-chip-impact'
@@ -629,7 +629,7 @@ export function SeatNode({
           </button>
         )}
 
-        <div className="flex items-center gap-2.5">
+        <div className={`flex items-center ${isSideDocked ? 'gap-2' : 'gap-2.5'}`}>
           {/* Opponent Avatar: Clean portrait with zero overlapping corner clutter */}
           <div className="relative shrink-0 overflow-visible">
             <AvatarImpactBubbleCanvas
@@ -681,9 +681,14 @@ export function SeatNode({
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-1">
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center gap-1 min-w-0 flex-1">
                 <span
-                  className={`truncate text-xs font-semibold max-w-[78px] sm:max-w-[98px] ${
+                  title={player.name}
+                  className={`truncate text-xs font-semibold ${
+                    isSideDocked
+                      ? 'flex-1 min-w-0'
+                      : 'min-w-[42px] max-w-[104px] sm:max-w-[122px]'
+                  } ${
                     isFolded ? 'line-through text-[#6E7772]' : 'text-[#F3F1EC]'
                   }`}
                 >
@@ -699,7 +704,7 @@ export function SeatNode({
                     className="shrink-0"
                   />
                 )}
-                {player.isBot && (
+                {!isSideDocked && player.isBot && (
                   <span
                     title={player.botPersonalityLabel ?? 'AI 陪练'}
                     data-testid={`bot-style-tag-${player.id}`}
@@ -741,6 +746,24 @@ export function SeatNode({
                 )}
               </div>
             </div>
+
+            {isSideDocked && player.isBot && (
+              <div className="mt-0.5 flex items-center gap-1">
+                <span
+                  title={player.botPersonalityLabel ?? 'AI 陪练'}
+                  data-testid={`bot-style-tag-${player.id}`}
+                  className={`inline-block rounded px-1 py-[0.5px] text-[9px] leading-tight font-medium ${
+                    player.botPersonality
+                      ? 'border border-[#D4A853]/30 bg-[#D4A853]/10 text-[#DFC487]'
+                      : 'text-[#7B8580]'
+                  }`}
+                >
+                  {player.botPersonality
+                    ? getBotPersonalityProfile(player.botPersonality).shortLabel
+                    : '陪练'}
+                </span>
+              </div>
+            )}
 
             <div className="mt-1 flex items-center justify-between gap-1.5">
               <span

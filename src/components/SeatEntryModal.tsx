@@ -202,7 +202,7 @@ export function SeatEntryModal({
                 <KeyRound className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
                 <span>4 位换机口令（可选）</span>
               </label>
-              <span className="text-[10.5px] text-[#78837E]">离机后可用手机接管</span>
+              <span className="text-[10.5px] text-[#78837E]">同昵称+同口令自动接管原座位</span>
             </div>
             <input
               id="seat-entry-pin-input"
@@ -211,7 +211,7 @@ export function SeatEntryModal({
               inputMode="numeric"
               pattern="[0-9]*"
               maxLength={4}
-              placeholder="留空则不设，可在桌内随时扫码或补设"
+              placeholder="首次入座设口令；换机填同口令直接接管"
               value={seatPin}
               onChange={(e) => {
                 setSeatPin(e.target.value.replace(/\D/g, '').slice(0, 4));

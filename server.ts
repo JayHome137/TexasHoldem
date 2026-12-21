@@ -2873,8 +2873,9 @@ async function startServer() {
               ? msg.seatSecret.trim().slice(0, 64)
               : "";
 
-          // Deduplicate same authenticated user re-entering from another tab/device with a different playerId
+          // Deduplicate same authenticated user OR same-nickname + 4-digit seat PIN takeover from another device
           let existingPlayer = ctx.state.players.find((p) => p.id === cleanId);
+          let pinReclaimedSeat = false;
           if (!existingPlayer && verifiedUid) {
             const sameAccountSeat = ctx.state.players.find(
               (p) => !p.isBot && ctx.playerUids.get(p.id) === verifiedUid,
@@ -2919,6 +2920,89 @@ async function startServer() {
                 }
                 deviceHandoff.migrateSeatPin(targetRoomId, oldId, cleanId);
                 existingPlayer = sameAccountSeat;
+              }
+            }
+          }
+
+          // Cross-device PIN takeover directly from SeatEntryModal / join_room:
+          // If a seated human in this room has the same nickname and a 4-digit seat PIN configured,
+          // entering the matching 4-digit PIN reclaims that exact seat (chips, hole cards, squid count, host)
+          // and evicts the old device instead of creating a duplicate player.
+          if (!existingPlayer) {
+            const cleanNameLower = cleanName.toLowerCase();
+            const pinProtectedSeat = ctx.state.players.find(
+              (p) =>
+                !p.isBot &&
+                p.name.trim().toLowerCase() === cleanNameLower &&
+                deviceHandoff.hasSeatPin(targetRoomId, p.id),
+            );
+            if (pinProtectedSeat) {
+              const incomingPin =
+                typeof msg.seatPin === "string" ? msg.seatPin.trim() : "";
+              if (!incomingPin) {
+                sendJson(ws, {
+                  type: "error",
+                  message: `昵称「${pinProtectedSeat.name}」已在本桌设置 4 位换机口令，如需接管原座位请填写口令，或更换其他昵称入座`,
+                });
+                return;
+              }
+              const verifiedPin = deviceHandoff.verifySeatPin(
+                targetRoomId,
+                pinProtectedSeat.id,
+                incomingPin,
+              );
+              if (!verifiedPin.ok) {
+                sendJson(ws, {
+                  type: "error",
+                  message: verifiedPin.error ?? "接管口令不正确，无法接管该座位",
+                });
+                return;
+              }
+              const oldId = pinProtectedSeat.id;
+              const oldKey = `${targetRoomId}:${oldId}`;
+              const oldTimer = disconnectTimers.get(oldKey);
+              if (oldTimer) {
+                clearTimeout(oldTimer);
+                disconnectTimers.delete(oldKey);
+              }
+              for (const other of sessions.values()) {
+                if (
+                  other !== session &&
+                  other.roomId === targetRoomId &&
+                  other.playerId === oldId
+                ) {
+                  other.handHistorySync = null;
+                  evictReplacedSession(other, targetRoomId, {
+                    openReadyState: WebSocket.OPEN,
+                    closedReadyState: WebSocket.CLOSED,
+                  });
+                }
+              }
+              if (rebindPlayerIdInTable(ctx.state, oldId, cleanId)) {
+                ctx.seatSecrets.delete(oldId);
+                if (incomingSecret) {
+                  ctx.seatSecrets.set(cleanId, incomingSecret);
+                }
+                const prevUid = ctx.playerUids.get(oldId);
+                ctx.playerUids.delete(oldId);
+                if (verifiedUid) {
+                  ctx.playerUids.set(cleanId, verifiedUid);
+                } else if (prevUid) {
+                  ctx.playerUids.set(cleanId, prevUid);
+                }
+                const prevTimeouts = ctx.consecutiveTimeouts.get(oldId);
+                ctx.consecutiveTimeouts.delete(oldId);
+                if (prevTimeouts !== undefined) {
+                  ctx.consecutiveTimeouts.set(cleanId, prevTimeouts);
+                }
+                const prevDeparted = ctx.departedChips.get(oldId);
+                if (prevDeparted !== undefined) {
+                  ctx.departedChips.delete(oldId);
+                  ctx.departedChips.set(cleanId, prevDeparted);
+                }
+                deviceHandoff.migrateSeatPin(targetRoomId, oldId, cleanId);
+                existingPlayer = pinProtectedSeat;
+                pinReclaimedSeat = true;
               }
             }
           }
@@ -3076,11 +3160,19 @@ async function startServer() {
                 : undefined))
             : undefined;
 
+          const effectiveAvatar =
+            pinReclaimedSeat &&
+            existingPlayer?.avatar &&
+            existingPlayer.avatar !== "default" &&
+            resolvedAvatar === "default"
+              ? existingPlayer.avatar
+              : resolvedAvatar;
+
           const res = addPlayerToTable(ctx.state, {
             id: cleanId,
             name: cleanName,
             chips: rememberedChips,
-            avatar: resolvedAvatar,
+            avatar: effectiveAvatar,
             achievements: authoritativeAch,
             achievementDates: authoritativeDates,
             equippedAchievement: resolvedEquipped,
@@ -3099,7 +3191,11 @@ async function startServer() {
           if (incomingSecret && !ctx.seatSecrets.has(cleanId)) {
             ctx.seatSecrets.set(cleanId, incomingSecret);
           }
-          if (typeof msg.seatPin === "string" && isValidSeatPin(msg.seatPin)) {
+          if (
+            !pinReclaimedSeat &&
+            typeof msg.seatPin === "string" &&
+            isValidSeatPin(msg.seatPin)
+          ) {
             deviceHandoff.setSeatPin(targetRoomId, cleanId, msg.seatPin);
           }
           if (verifiedUid) {
