@@ -127,7 +127,7 @@ export class UpdateManager {
       return {
         canRemoteTrigger: true,
         mode: 'trigger_file',
-        hint: '已启用宿主安全更新器，发现新 Release 后点击即可自动拉取、重建并重启服务。',
+        hint: '已启用宿主安全更新器，点击即可拉取 GitHub 预构建产物、校验 SHA-256 哈希并秒级重启。',
         manualCommand: `git fetch --tags && git checkout $(git describe --tags --abbrev=0) && npm run build`,
       };
     }

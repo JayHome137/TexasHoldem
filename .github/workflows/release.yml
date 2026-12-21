@@ -12,7 +12,7 @@ on:
         default: 'latest'
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 concurrency:
@@ -20,6 +20,83 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build-release-bundle:
+    name: Build Prebuilt Bundle & SHA-256 Manifest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag && inputs.tag != 'latest' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies & build production bundle
+        env:
+          UPDATE_GITHUB_REPO: ${{ github.repository }}
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Package dist bundle and generate SHA-256 manifest
+        id: pkg
+        run: |
+          TAG="${{ inputs.tag && inputs.tag != 'latest' && inputs.tag || github.ref_name }}"
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          VERSION="$(node -p "require('./package.json').version")"
+          ASSET_NAME="velvet-holdem-dist.tar.gz"
+
+          tar -czf "${ASSET_NAME}" dist package.json scripts
+          sha256sum "${ASSET_NAME}" > "${ASSET_NAME}.sha256"
+          BUNDLE_SHA256="$(awk '{print $1}' "${ASSET_NAME}.sha256")"
+          DEPS_SHA256="$(node -e '
+            const crypto = require("node:crypto");
+            const pkg = require("./package.json");
+            const deps = pkg.dependencies || {};
+            const sorted = Object.keys(deps).sort().map((k) => `${k}=${deps[k]}`).join("\n");
+            process.stdout.write(crypto.createHash("sha256").update(sorted).digest("hex"));
+          ')"
+
+          node -e '
+            const fs = require("node:fs");
+            const manifest = {
+              tag: process.argv[1],
+              version: process.argv[2],
+              commitSha: process.argv[3],
+              asset: process.argv[4],
+              sha256: process.argv[5],
+              depsSha256: process.argv[6],
+              builtAt: new Date().toISOString(),
+            };
+            fs.writeFileSync("release-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+          ' "${TAG}" "${VERSION}" "${COMMIT_SHA}" "${ASSET_NAME}" "${BUNDLE_SHA256}" "${DEPS_SHA256}"
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          cat release-manifest.json
+          ls -lh "${ASSET_NAME}" "${ASSET_NAME}.sha256" release-manifest.json
+
+      - name: Upload bundle & SHA-256 assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.pkg.outputs.tag }}"
+          if ! gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              --repo "${{ github.repository }}" \
+              --title "${TAG}" \
+              --generate-notes
+          fi
+          gh release upload "${TAG}" \
+            velvet-holdem-dist.tar.gz \
+            velvet-holdem-dist.tar.gz.sha256 \
+            release-manifest.json \
+            --repo "${{ github.repository }}" \
+            --clobber
+
   publish-docker-ghcr:
     name: Build & Push Docker Package (GHCR)
     runs-on: ubuntu-latest
