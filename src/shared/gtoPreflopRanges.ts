@@ -231,9 +231,18 @@ const VS_3BET_CALL = parseRangeSpec(
   'QQ:0.25,JJ-77,66:0.55,55:0.35,AKs:0.2,AQs-ATs,A5s:0.25,KQs-KJs,KTs:0.55,QJs-QTs,JTs,T9s,98s:0.65,87s:0.5,76s:0.45,AKo:0.25,AQo:0.55,KQo:0.4'
 );
 
-// --- vs 4-Bet+ / All-in Jam ---
+// --- vs 4-Bet+ / All-in Jam (stack-tiered for realistic 20BB / 35BB / 60-100BB+ defense) ---
 const VS_4BET_JAM = parseRangeSpec('AA-KK,QQ:0.85,JJ:0.35,AKs:0.9,AKo:0.55');
 const VS_4BET_CALL = parseRangeSpec('QQ:0.15,JJ:0.55,TT:0.55,99:0.25,AKs:0.1,AQs:0.55,AKo:0.35,KQs:0.25');
+const MID_STACK_CALL_SHOVE_25BB = parseRangeSpec(
+  'AA-66,55:0.45,AKs-A8s,A5s:0.4,KQs-KJs,KTs:0.45,QJs:0.4,AKo-ATo,KQo:0.75'
+);
+const MID_STACK_CALL_SHOVE_40BB = parseRangeSpec(
+  'AA-77,66:0.35,AKs-ATs,A9s:0.4,KQs,KJs:0.45,AKo-AJo,KQo:0.35'
+);
+const DEEP_OPEN_SHOVE_CALL_60PLUS = parseRangeSpec(
+  'AA-QQ,JJ:0.75,TT:0.3,AKs,AKo:0.75,AQs:0.25'
+);
 
 // --- Short-Stack Nash Push Tiers ---
 // Position filters marginal hands. Scaling the entire range also folds AA.
@@ -257,6 +266,7 @@ interface PreflopSpot {
   potOddsPct?: number;
   activeOpponents?: number;
   canRaise?: boolean;
+  facingAllIn?: boolean;
   handKey: string;
   position: GtoPosition;
   openerPosition?: GtoPosition;
@@ -267,6 +277,29 @@ interface PreflopSpot {
   effectiveStackBB: number;
   isHeadsUp: boolean;
   canCheck: boolean;
+}
+
+/**
+ * Returns the smooth stack-tiered total continuation frequency (jam + call) facing a shove/large bet.
+ * Smoothly blends 40BB -> 60BB+ with zero cliffs across 40->41BB or 49->50BB or 59->60BB.
+ */
+function lookupShoveTierFreq(handKey: string, stackBB: number): number {
+  if (stackBB <= 15) {
+    return NASH_CALL_SHOVE_12BB.get(handKey) ?? 0;
+  }
+  if (stackBB <= 25) {
+    return MID_STACK_CALL_SHOVE_25BB.get(handKey) ?? 0;
+  }
+  if (stackBB <= 40) {
+    return MID_STACK_CALL_SHOVE_40BB.get(handKey) ?? 0;
+  }
+  if (stackBB < 60) {
+    const t = (stackBB - 40) / 20;
+    const f40 = MID_STACK_CALL_SHOVE_40BB.get(handKey) ?? 0;
+    const f60 = DEEP_OPEN_SHOVE_CALL_60PLUS.get(handKey) ?? 0;
+    return f40 + (f60 - f40) * t;
+  }
+  return DEEP_OPEN_SHOVE_CALL_60PLUS.get(handKey) ?? 0;
 }
 
 export function getGtoPreflopMixForKey(params: PreflopSpot): PreflopActionMix {
@@ -386,13 +419,37 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
 
   // 3. Facing Open Raise (1 raise)
   if (facingRaises === 1) {
+    const isShoveLikeOpen =
+      facingBetBB >= 14 &&
+      (params.facingAllIn ||
+        params.canRaise === false ||
+        facingBetBB >= effectiveStackBB * 0.5 ||
+        facingBetBB >= 40 ||
+        effectiveStackBB <= 40);
+    if (isShoveLikeOpen) {
+      const jamEffBB =
+        params.facingAllIn || params.canRaise === false
+          ? Math.min(effectiveStackBB, facingBetBB)
+          : effectiveStackBB;
+      const jam = VS_4BET_JAM.get(key) ?? 0;
+      const total = Math.max(jam, lookupShoveTierFreq(key, jamEffBB));
+      const call = Math.max(0, total - jam);
+      return { raise: jam, call, fold: Math.max(0, 1 - total) };
+    }
     if (facingBetBB >= 14) {
       const jam = VS_4BET_JAM.get(key) ?? 0;
       const call = Math.min(1 - jam, VS_4BET_CALL.get(key) ?? 0);
       return { raise: jam, call, fold: Math.max(0, 1 - jam - call) };
     }
 
-    const sizeTighten = facingBetBB > 4.5 ? Math.max(0.55, 1 - (facingBetBB - 4.5) * 0.05) : 1.0;
+    const betToStackRatio = facingBetBB / Math.max(1, effectiveStackBB);
+    const baseSizeTighten =
+      facingBetBB > 4.5 ? Math.max(0.18, 1 - (facingBetBB - 4.5) * 0.085) : 1.0;
+    const shortHeavyPenalty =
+      facingBetBB >= 6 && betToStackRatio >= 0.22
+        ? Math.max(0.12, 1 - (betToStackRatio - 0.18) * 2.2)
+        : 1.0;
+    const sizeTighten = baseSizeTighten * shortHeavyPenalty;
     const isBB = position === 'BB';
     const isSB = position === 'SB';
 
@@ -412,10 +469,12 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
 
     const posTighten = position === 'UTG' || position === 'HJ' ? 0.76 : position === 'CO' ? 0.9 : 1.0;
     const premium = key === 'AA' || key === 'KK' || key === 'QQ' || key === 'AKs' || key === 'AKo';
+    const raiseSizeTighten =
+      !premium && facingBetBB > 5.0 ? Math.max(0.28, 1 - (facingBetBB - 5.0) * 0.085) : 1.0;
 
     let rawRaise =
       (threeBetMap.get(key) ?? 0) *
-      (premium ? 1.0 : (isBB || isSB ? 1.0 : posTighten) * openerFactor);
+      (premium ? 1.0 : (isBB || isSB ? 1.0 : posTighten) * openerFactor * raiseSizeTighten);
 
     // Mid-short stack (16-40BB): shift high-card broadways / mid pairs from flatting into 3-betting
     if (isMidShortStack && MID_STACK_3BET_BOOST.has(key)) {
@@ -444,10 +503,18 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
 
   // 4. Facing 3-Bet (2 raises)
   if (facingRaises === 2) {
-    if (facingBetBB >= 30) {
+    const isShoveLike3Bet =
+      facingBetBB >= 30 ||
+      (facingBetBB >= 14 && (params.facingAllIn || params.canRaise === false || facingBetBB >= effectiveStackBB * 0.55));
+    if (isShoveLike3Bet) {
+      const jamEffBB =
+        params.facingAllIn || params.canRaise === false
+          ? Math.min(effectiveStackBB, facingBetBB)
+          : effectiveStackBB;
       const jam = VS_4BET_JAM.get(key) ?? 0;
-      const call = Math.min(1 - jam, VS_4BET_CALL.get(key) ?? 0);
-      return { raise: jam, call, fold: Math.max(0, 1 - jam - call) };
+      const total = Math.max(jam, lookupShoveTierFreq(key, jamEffBB));
+      const call = Math.max(0, total - jam);
+      return { raise: jam, call, fold: Math.max(0, 1 - total) };
     }
     let raise = VS_3BET_4BET.get(key) ?? 0;
     const ipBonus = position === 'BTN' || position === 'CO' ? 1.08 : 0.92;
@@ -465,11 +532,21 @@ function preflopBlueprint(params: PreflopSpot): PreflopActionMix {
     return { raise, call, fold: Math.max(0, 1 - raise - call) };
   }
 
-  // 5. Facing 4-Bet+ or Preflop All-In Jam (stack-depth aware for 140BB+ deep games)
+  // 5. Facing 4-Bet+ or Preflop All-In Jam (stack-depth aware across 16-60BB and 140BB+ deep games)
   if (isDeepStack && facingBetBB < effectiveStackBB * 0.6) {
     const raise = DEEP_VS_4BET_5BET.get(key) ?? 0;
     const call = Math.min(1 - raise, DEEP_VS_4BET_CALL.get(key) ?? 0);
     return { raise, call, fold: Math.max(0, 1 - raise - call) };
+  }
+  if (effectiveStackBB <= 40 || (facingBetBB >= effectiveStackBB * 0.55 && effectiveStackBB <= 60)) {
+    const jamEffBB =
+      params.facingAllIn || params.canRaise === false
+        ? Math.min(effectiveStackBB, facingBetBB)
+        : effectiveStackBB;
+    const jam = VS_4BET_JAM.get(key) ?? 0;
+    const total = Math.max(jam, lookupShoveTierFreq(key, jamEffBB));
+    const call = Math.max(0, total - jam);
+    return { raise: jam, call, fold: Math.max(0, 1 - total) };
   }
   const raise = (isDeepStack ? DEEP_VS_4BET_5BET : VS_4BET_JAM).get(key) ?? 0;
   const call = Math.min(1 - raise, (isDeepStack ? DEEP_VS_4BET_CALL : VS_4BET_CALL).get(key) ?? 0);

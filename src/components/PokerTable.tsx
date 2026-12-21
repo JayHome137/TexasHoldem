@@ -71,7 +71,7 @@ import { PlayingCard } from './PlayingCard';
 import type { CameraPreset } from './PokerScene3D';
 import { type SeatNudgeFx, SeatNode } from './SeatNode';
 import { SquidSettlementModal } from './SquidSettlementModal';
-import { type AnalyticsTab, TableAnalyticsDrawer } from './TableAnalyticsDrawer';
+import { TableAnalyticsDrawer } from './TableAnalyticsDrawer';
 import { TableChatPanel } from './TableChatPanel';
 
 interface PokerTableProps {
@@ -252,10 +252,8 @@ export function PokerTable({
   const [leavePromptOpen, setLeavePromptOpen] = useState(false);
   const [bookmarkedHands, setBookmarkedHands] = useState<number[]>([]);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
-  const [requestedAnalyticsTab, setRequestedAnalyticsTab] = useState<{
-    tab: AnalyticsTab;
-    nonce: number;
-  } | null>(null);
+  const analyticsAutoPausedRef = useRef(false);
+  const [analyticsAutoPaused, setAnalyticsAutoPaused] = useState(false);
   const [lastSeenCount, setLastSeenCount] = useState(0);
 
   const [impactFxMap, setImpactFxMap] = useState<Record<string, AvatarImpactEvent>>({});
@@ -306,6 +304,8 @@ export function PokerTable({
     setBotRosterModalOpen(false);
     setInspectedPlayerId(null);
     setAnalyticsOpen(false);
+    analyticsAutoPausedRef.current = false;
+    setAnalyticsAutoPaused(false);
     setChatOpen(false);
     setLastSeenCount(0);
     setFillingBots(false);
@@ -646,6 +646,29 @@ export function PokerTable({
     (!nextHandStarter.starterPlayerId || nextHandStarter.starterPlayerId === myPlayerId);
   const canTogglePause = canPauseSoloBotTable(table, myPlayerId);
 
+  const openAnalytics = () => {
+    if (!analyticsOpen && canTogglePause && !table.isPaused) {
+      analyticsAutoPausedRef.current = true;
+      setAnalyticsAutoPaused(true);
+      onTogglePause(true);
+    } else if (!analyticsOpen) {
+      analyticsAutoPausedRef.current = false;
+      setAnalyticsAutoPaused(false);
+    }
+    setAnalyticsOpen(true);
+  };
+
+  const closeAnalytics = () => {
+    setAnalyticsOpen(false);
+    if (analyticsAutoPausedRef.current) {
+      analyticsAutoPausedRef.current = false;
+      setAnalyticsAutoPaused(false);
+      if (canTogglePause && table.isPaused) {
+        onTogglePause(false);
+      }
+    }
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -694,6 +717,8 @@ export function PokerTable({
         setChatOpen((prev) => !prev);
       } else if (resolved === 'toggle_pause') {
         e.preventDefault();
+        analyticsAutoPausedRef.current = false;
+        setAnalyticsAutoPaused(false);
         onTogglePause(!table.isPaused);
       } else if (resolved === 'start_next_hand') {
         e.preventDefault();
@@ -1110,12 +1135,10 @@ export function PokerTable({
             type="button"
             onClick={() => {
               if (!analyticsOpen) {
-                setRequestedAnalyticsTab((prev) => ({
-                  tab: 'trends',
-                  nonce: (prev?.nonce ?? 0) + 1,
-                }));
+                openAnalytics();
+              } else {
+                closeAnalytics();
               }
-              setAnalyticsOpen((prev) => !prev);
             }}
             aria-label={analyticsOpen ? '收起牌局数据' : '打开牌局数据与局内排行'}
             aria-expanded={analyticsOpen}
@@ -2195,7 +2218,11 @@ export function PokerTable({
             canPause={canTogglePause}
             isPaused={table.isPaused}
             pauseDisabled={isReconnecting}
-            onTogglePause={() => onTogglePause(!table.isPaused)}
+            onTogglePause={() => {
+              analyticsAutoPausedRef.current = false;
+              setAnalyticsAutoPaused(false);
+              onTogglePause(!table.isPaused);
+            }}
             onAction={onAction}
           />
         </section>
@@ -2215,8 +2242,9 @@ export function PokerTable({
         open={analyticsOpen}
         table={table}
         myPlayerId={myPlayerId}
-        requestedTab={requestedAnalyticsTab}
-        onClose={() => setAnalyticsOpen(false)}
+        autoPausedByAnalytics={analyticsAutoPaused}
+        canPause={canTogglePause}
+        onClose={closeAnalytics}
       />
 
       <BlindSettingsModal

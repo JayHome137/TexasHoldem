@@ -345,6 +345,7 @@ export interface DecisionContext {
   canRaise?: boolean;
   coldFacingThreeBet?: boolean;
   activeOpponents?: number;
+  playersLeftToActBehind?: number;
   inPosition?: boolean;
   isDonkSpot?: boolean;
   checkedBeforeBet?: boolean;

@@ -1,6 +1,6 @@
 import { opponentLines } from './opponentLines';
 import { resolveSeatPositions } from '../src/shared/tableOverview';
-import { postflopStrategy } from './postflopStrategy';
+import { evaluatePostflopDraws, postflopStrategy } from './postflopStrategy';
 import { evaluateBestHand } from '../src/shared/handEvaluator';
 import { priorBarrels } from '../src/shared/handReplay';
 import { getAvailableActions } from '../src/shared/pokerEngine';
@@ -606,6 +606,113 @@ function flopCheckedThrough(state: TableState): boolean {
 }
 
 /**
+ * Counts active players who can still call behind/react cheaply if hero flats (instead of raising to isolate).
+ * - Facing a bet (toCall > 0): every live opponent other than the bettor whose currentBet < state.currentBet.
+ * - Checked to (toCall === 0): active players acting strictly after hero in clockwise postflop order.
+ */
+export function countPlayersLeftToActBehind(
+  state: TableState,
+  botId: string,
+  bettorId: string | undefined,
+  toCall: number
+): number {
+  const bot = state.players.find((p) => p.id === botId);
+  if (!bot) return 0;
+  if (toCall > 0) {
+    return state.players.filter(
+      (p) =>
+        p.inHand &&
+        !p.folded &&
+        !p.allIn &&
+        p.id !== botId &&
+        p.id !== bettorId &&
+        p.currentBet < state.currentBet
+    ).length;
+  }
+  const ableSeats = state.players
+    .filter((p) => p.inHand && !p.folded && !p.allIn)
+    .map((p) => p.seatIndex)
+    .sort((a, b) => a - b);
+  const ordered = [
+    ...ableSeats.filter((s) => s > state.dealerSeatIndex),
+    ...ableSeats.filter((s) => s <= state.dealerSeatIndex),
+  ];
+  const myIdx = ordered.indexOf(bot.seatIndex);
+  if (myIdx === -1) return 0;
+  return ordered.length - 1 - myIdx;
+}
+
+/**
+ * Detects a genuine busted draw arriving at the river with zero showdown value (high card only)
+ * after hero actively called or bet chasing a draw on the flop or turn.
+ */
+function detectBustedDrawOnRiver(
+  state: TableState,
+  botId: string,
+  holeCards: Card[],
+  board: Card[]
+): boolean {
+  if (board.length !== 5 || holeCards.length < 2) return false;
+  const madeCategory = evaluateBestHand([...holeCards, ...board]).category;
+  if (madeCategory !== 0) return false; // only true zero-SDV air (paired/better can check back)
+
+  const chasedEarlier = state.currentHandActions.some(
+    (a) =>
+      a.playerId === botId &&
+      (a.street === 'flop' || a.street === 'turn') &&
+      (a.actionType === 'call' || a.actionType === 'raise' || a.actionType === 'allin') &&
+      a.amountAdded > 0
+  );
+  if (!chasedEarlier) return false;
+
+  const flopDraws = evaluatePostflopDraws(holeCards, board.slice(0, 3));
+  const turnDraws = evaluatePostflopDraws(holeCards, board.slice(0, 4));
+  return (
+    flopDraws.hasFlushDraw ||
+    flopDraws.hasOesd ||
+    flopDraws.hasComboDraw ||
+    turnDraws.hasFlushDraw ||
+    turnDraws.hasOesd ||
+    turnDraws.hasComboDraw ||
+    (turnDraws.hasGutshot && turnDraws.hasTwoOvercards)
+  );
+}
+
+/**
+ * Detects the classic IP Float -> Turn Stab spot: hero called a flop bet in position,
+ * opponent then checked the turn, leaving a capped checking range to attack.
+ */
+function detectIpFloatTurnSpot(
+  state: TableState,
+  botId: string,
+  isPfa: boolean,
+  inPosition: boolean,
+  streetRaises: number,
+  activeOpponents: number
+): boolean {
+  if (state.phase !== 'turn' || !inPosition || isPfa || streetRaises > 0 || activeOpponents !== 1) {
+    return false;
+  }
+  const heroCalledFlop = state.currentHandActions.some(
+    (a) => a.street === 'flop' && a.playerId === botId && a.actionType === 'call' && a.amountAdded > 0
+  );
+  if (!heroCalledFlop) return false;
+  const flopAggressor = [...state.currentHandActions]
+    .reverse()
+    .find(
+      (a) =>
+        a.street === 'flop' &&
+        a.playerId !== botId &&
+        (a.actionType === 'raise' || a.actionType === 'bet' || a.actionType === 'allin') &&
+        a.amountAdded > 0
+    );
+  if (!flopAggressor) return false;
+  return state.currentHandActions.some(
+    (a) => a.street === 'turn' && a.playerId === flopAggressor.playerId && a.actionType === 'check'
+  );
+}
+
+/**
  * Estimates Hero's Range Advantage & Nut Advantage on the current board (inspired by
  * GTO Wizard / TexasSolver / Pluribus postflop structural heuristics):
  * - PFA on dry A/K/Q high boards holds strong range & nut advantage -> high-frequency small c-bet.
@@ -1128,11 +1235,21 @@ export function chooseBotAction(
         a.actionType !== 'blind' &&
         a.actionType !== 'ante'
     );
+    const facingAllIn = state.players.some(
+      (p) =>
+        p.inHand &&
+        !p.folded &&
+        p.id !== botId &&
+        p.allIn &&
+        p.currentBet >= state.currentBet &&
+        p.currentBet > bot.currentBet
+    );
     const gtoMix = getGtoPreflopMix({
       coldFacingThreeBet,
       activeOpponents,
       potOddsPct: Number((100 * callAmt / (contestablePot + callAmt)).toFixed(1)),
       canRaise: available.canRaise,
+      facingAllIn,
       holeCards: bot.holeCards,
       position,
       openerPosition,
@@ -1151,7 +1268,7 @@ export function chooseBotAction(
     // A jam or an incomplete raise can close the action. Skip all squeeze adjustments.
     if (!available.canRaise) {
       if (available.canCheck) return { type: 'check' };
-      const jamScale = callAmt > state.bigBlind * 25 ? 0.35 : 1.0;
+      const jamScale = callAmt > state.bigBlind * 50 ? 0.45 : callAmt > state.bigBlind * 25 ? 0.72 : 1.0;
       const handSquidStakeClosed = Math.min(
         squidPressure.remainingSquids,
         1 +
@@ -1176,6 +1293,40 @@ export function chooseBotAction(
           gtoMix.call + (allowSquidCallBoost ? squidPressure.preflopCallDelta * jamScale : 0)
         )
       );
+      // Non-GTO personality looseness facing closed-action jams (only for reasonable hands, never 72o/32o/Q8o!)
+      if (!isPureGto) {
+        const keyClosed = toCanonicalHandKey(bot.holeCards);
+        const isLockPremium =
+          keyClosed === 'AA' || keyClosed === 'KK' || keyClosed === 'QQ' || keyClosed === 'AKs';
+        const r1c = Number(bot.holeCards[0]?.rank ?? 2);
+        const r2c = Number(bot.holeCards[1]?.rank ?? 2);
+        const isPairClosed = r1c === r2c;
+        const canRecCallWide =
+          (gtoMix.call > 0 && gtoMix.call < 1) ||
+          (effectiveStackBB <= 25 && (preStrength >= 0.54 || (isPairClosed && r1c >= 4))) ||
+          (preStrength >= 0.62 || (isPairClosed && r1c >= 8));
+        if (canRecCallWide && !isLockPremium) {
+          const persJamDelta =
+            personality.name === 'calling_station'
+              ? 0.18
+              : personality.name === 'hero_caller'
+                ? 0.14
+                : personality.name === 'maniac'
+                  ? 0.12
+                  : personality.name === 'lag'
+                    ? 0.07
+                    : personality.name === 'nit'
+                      ? -0.1
+                      : 0;
+          if (persJamDelta > 0) {
+            if (effectiveShortCall < 1) {
+              effectiveShortCall = Math.min(0.95, effectiveShortCall + persJamDelta * jamScale);
+            }
+          } else if (persJamDelta < 0 && gtoMix.call > 0 && gtoMix.call < 1) {
+            effectiveShortCall = Math.max(0, effectiveShortCall + persJamDelta);
+          }
+        }
+      }
       if (isFinalHandSurvival) {
         effectiveShortCall = Math.max(effectiveShortCall, 0.92);
       }
@@ -1287,19 +1438,45 @@ export function chooseBotAction(
         if (psychAggDelta !== 0 && (raiseFreq > 0 || preStrength >= 0.42)) {
           raiseFreq = Math.max(0, Math.min(0.95, raiseFreq + psychAggDelta));
         }
-      } else if (facingRaises === 1 && (facingBetBB <= 4.5 || stackCallPct <= 0.045)) {
-        // Stack-relative cheap flop-viewing vs reasonable open raises (disciplined pros don't cold-call junk offsuit OOP/MP)
-        const disciplinedSuitedOk =
-          !isDisciplinedPreflop ||
-          position === 'BB' ||
-          holePair ||
-          isSuitedConnector ||
-          (isSuitedHighLow && (holeHigh === 14 || holeLow >= 7));
-        const disciplinedOffsuitOk =
-          !isDisciplinedPreflop ||
-          (position === 'BB' && (holeHigh === 14 || (holeHigh >= 12 && holeLow >= 9)));
-        if (!available.canCheck && isPlayableSpec && raiseFreq < 0.75) {
+      } else if (facingRaises === 1 && facingBetBB <= 13) {
+        // Stack-relative implied-odds flop-viewing vs opens:
+        // - Standard <=4.5BB: normal playable high+low / suited / pairs (no 200BB leakage of K8o/Q6o vs 7-10BB!)
+        // - Heavier 5-13BB opens: smooth implied-odds Set-Mining (14-20x stack) for pocket pairs & deep suited connectors/wheel Ax
+        const impliedRatio = Math.min(bot.chips, Math.max(0, effectiveStack - bot.currentBet)) / Math.max(1, callAmt);
+        const isSmallOpen = facingBetBB <= 4.5;
+        const canSetMine = holePair && impliedRatio >= 14 && (facingBetBB <= 10 || impliedRatio >= 18);
+        const canDeepSuitedSpec =
+          (isSuitedConnector || (holeSuited && holeHigh === 14 && holeLow <= 5)) &&
+          impliedRatio >= 18 &&
+          facingBetBB <= 10;
+        const heavyOpenSmooth = isSmallOpen
+          ? 1.0
+          : Math.max(0.18, Math.min(1.0, 1.0 - (facingBetBB - 4.5) * 0.11));
+
+        // Short-stack facing heavy open (poor implied odds for 22-99 AND weak offsuit non-pair hands like K8o): compress base GTO call smoothly
+        if (
+          facingBetBB >= 6 &&
+          impliedRatio < 12 &&
+          callFreq > 0 &&
+          ((holePair && holeHigh <= 9) || (!holePair && !holeSuited && preStrength < 0.55))
+        ) {
+          callFreq *= Math.max(0.18, impliedRatio / 12);
+        }
+
+        if (!available.canCheck && (isSmallOpen || canSetMine || canDeepSuitedSpec) && raiseFreq < 0.75) {
+          const disciplinedSuitedOk =
+            !isDisciplinedPreflop ||
+            position === 'BB' ||
+            holePair ||
+            isSuitedConnector ||
+            (isSuitedHighLow && (holeHigh === 14 || holeLow >= 7));
+          const disciplinedOffsuitOk =
+            !isDisciplinedPreflop ||
+            (position === 'BB' && (holeHigh === 14 || (holeHigh >= 12 && holeLow >= 9)));
           const cheapScale = Math.max(0.28, Math.min(1.25, 1.15 - stackCallPct * 14));
+          const setMineScale = canSetMine
+            ? Math.max(0.55, Math.min(1.25, (impliedRatio - 10) / 10))
+            : 1.0;
           const posScale =
             position === 'BB'
               ? 1.28
@@ -1309,44 +1486,56 @@ export function chooseBotAction(
                   ? 0.9
                   : 0.78;
           const multiwayBonus = callersCount >= 1 ? 1 + 0.16 * Math.min(2, callersCount) : 1;
-          const baseFlat =
-            (holePair || isSuitedHighLow || isSuitedConnector) && disciplinedSuitedOk
-              ? 0.42
-              : isOffsuitHighLow && disciplinedOffsuitOk && stackCallPct <= 0.045
-                ? 0.3
-                : 0;
+          const baseFlat = canSetMine && !isSmallOpen
+            ? 0.52 * setMineScale
+            : canDeepSuitedSpec && !isSmallOpen && disciplinedSuitedOk
+              ? 0.36
+              : isSmallOpen && (holePair || isSuitedHighLow || isSuitedConnector) && disciplinedSuitedOk
+                ? 0.42
+                : isSmallOpen && isOffsuitHighLow && disciplinedOffsuitOk && stackCallPct <= 0.045
+                  ? 0.3
+                  : 0;
           if (baseFlat > 0) {
-            const flatAdd = baseFlat * cheapScale * posScale * personalityFlatScale * multiwayBonus;
+            const flatAdd =
+              baseFlat *
+              (isSmallOpen ? cheapScale : 1.0) *
+              heavyOpenSmooth *
+              posScale *
+              personalityFlatScale *
+              multiwayBonus;
             callFreq = Math.min(Math.max(0, 1 - raiseFreq), callFreq + flatAdd);
           }
         }
-        // LAG / Maniac add light 3-bets with playable high-card / suited hands
-        if (personality.aggression >= 0.11 && raiseFreq === 0 && (preStrength >= 0.46 || isSuitedHighLow)) {
+        // LAG / Maniac add light 3-bets with playable high-card / suited hands (only vs normal opens)
+        if (isSmallOpen && personality.aggression >= 0.11 && raiseFreq === 0 && (preStrength >= 0.46 || isSuitedHighLow)) {
           raiseFreq = Math.min(0.28, (personality.aggression + personality.bluffRate) * 0.58 + Math.max(0, psychAggDelta));
           callFreq = Math.min(callFreq, Math.max(0, 1 - raiseFreq));
-        } else if (psychAggDelta > 0.02 && (preStrength >= 0.52 || isSuitedHighLow) && raiseFreq > 0 && raiseFreq < 0.85) {
+        } else if (isSmallOpen && psychAggDelta > 0.02 && (preStrength >= 0.52 || isSuitedHighLow) && raiseFreq > 0 && raiseFreq < 0.85) {
           raiseFreq = Math.min(0.88, raiseFreq + psychAggDelta * 0.75);
           callFreq = Math.min(callFreq, Math.max(0, 1 - raiseFreq));
         }
-        // Nit trims marginal flat calls facing an open
-        if (personality.looseness <= -0.08 && !isPremium && preStrength < 0.52) {
+        // Nit trims marginal non-set-mining flat calls facing an open
+        if (personality.looseness <= -0.08 && !isPremium && !canSetMine && preStrength < 0.52) {
           callFreq *= 0.55;
         }
-      } else if (facingRaises === 2 && !coldFacingThreeBet && facingBetBB <= 13 && stackCallPct <= 0.14) {
+      } else if (facingRaises === 2 && !coldFacingThreeBet && stackCallPct <= 0.14) {
         // Original opener / already-invested caller defends realistically vs reasonable 3-bets (never cold-calls)
-        if (!available.canCheck && personalityFlatScale >= 0.35 && raiseFreq < 0.75) {
+        // Super-deep stacks allow set-mining even above 16BB when implied odds >= 18x!
+        const implied3b = Math.min(bot.chips, Math.max(0, effectiveStack - bot.currentBet)) / Math.max(1, callAmt);
+        const setMine3b = holePair && implied3b >= 18;
+        if (!available.canCheck && (personalityFlatScale >= 0.35 || setMine3b) && raiseFreq < 0.75 && (facingBetBB <= 13 || setMine3b)) {
           const cheap3bScale = Math.max(0.3, Math.min(1.1, 1.15 - stackCallPct * 6.5));
           const posBoost = position === 'BTN' || position === 'CO' || position === 'BB' ? 1.16 : 0.95;
           const handBase =
             holePair || preStrength >= 0.5
-              ? 0.48
+              ? (setMine3b ? 0.55 : 0.48)
               : isSuitedHighLow || isSuitedConnector
                 ? 0.42
                 : isOffsuitHighLow && !isDisciplinedPreflop && stackCallPct <= 0.08
                   ? 0.28
                   : 0;
           if (handBase > 0) {
-            const defendAdd = handBase * cheap3bScale * posBoost * Math.min(1.2, personalityFlatScale);
+            const defendAdd = handBase * cheap3bScale * posBoost * Math.min(1.2, Math.max(0.45, personalityFlatScale));
             callFreq = Math.min(Math.max(0, 1 - raiseFreq), callFreq + defendAdd);
           }
         }
@@ -1673,11 +1862,28 @@ export function chooseBotAction(
     return combined;
   })();
   const priorBarrelsCount = priorBarrels(state.currentPotTimeline, state.phase, bettor);
+  const playersLeftToActBehind = countPlayersLeftToActBehind(state, botId, bettor, callAmt);
+  // Original bettor's wager relative to pot BEFORE intervening callers inflated contestablePot
+  const rawBetFrac = (() => {
+    if (callAmt <= 0 || streetRaises !== 1) return undefined;
+    const betEntry = [...state.currentHandActions]
+      .reverse()
+      .find(
+        (a) =>
+          a.street === state.phase &&
+          a.playerId === bettor &&
+          (a.actionType === 'raise' || a.actionType === 'bet' || a.actionType === 'allin') &&
+          a.amountAdded > 0
+      );
+    if (!betEntry) return undefined;
+    const potAtBet = Math.max(1, betEntry.potAfter - betEntry.amountAdded);
+    return betEntry.amountAdded / potAtBet;
+  })();
   const strategy = postflopStrategy({
     tilt: mergedTilt,
-    holeCards: bot.holeCards, board, pot: contestablePot, toCall: callAmt,
+    holeCards: bot.holeCards, board, pot: contestablePot, toCall: callAmt, rawBetFrac,
     raises: streetRaises, heroIsPfa: isPfa, stackBehind: effectiveStack - bot.currentBet,
-    canRaise: available.canRaise, checkedBeforeBet, activeOpponents, inPosition, isDonkSpot,
+    canRaise: available.canRaise, checkedBeforeBet, activeOpponents, playersLeftToActBehind, inPosition, isDonkSpot,
     bigBlind: state.bigBlind,
     ...opponentLines(resolveSeatPositions(state), botId, state.currentHandActions, state.phase, state.bigBlind,
       Math.min(
@@ -1695,6 +1901,8 @@ export function chooseBotAction(
   const isRiver = state.phase === 'river';
   const isTurn = state.phase === 'turn';
   const isFlop = state.phase === 'flop';
+  const isBustedDrawRiver = isRiver && detectBustedDrawOnRiver(state, botId, bot.holeCards, board);
+  const isIpFloatTurnSpot = detectIpFloatTurnSpot(state, botId, isPfa, inPosition, streetRaises, activeOpponents);
   const potBeforeBet = Math.max(1, contestablePot - callAmt);
   const squidUnitChips = state.squidGame?.roundActive ? Math.max(0, state.squidGame.unitChipValue) : 0;
   const isClassicSafeTrap =
@@ -1945,8 +2153,14 @@ export function chooseBotAction(
               return 0;
             }
           }
-          // Hard zero pure-air river bluffs against proven calling stations/hero-callers or as Classic N-1 safe player
-          if ((facingHeroCallerOrStation && isRiver && exploit.confidence >= 0.3) || (isRiver && isClassicSafeTrap)) {
+          // Hard zero pure-air river bluffs against proven calling stations/hero-callers (unified raw read check; maniacs stay slightly reckless rather than 0% or 60% bombing)
+          const rawFacingStation =
+            rawExploit.targetArchetype === 'calling_station' || rawExploit.targetArchetype === 'hero_caller';
+          if (
+            (facingHeroCallerOrStation && isRiver && exploit.confidence >= 0.3) ||
+            (isRiver && isClassicSafeTrap) ||
+            (isRiver && rawFacingStation && rawExploit.confidence >= 0.5 && personality.name !== 'maniac')
+          ) {
             return 0;
           }
           // Fix personality inversion: Calling Station & Nit should almost never fire 100%+ pot river air overbets
@@ -1965,7 +2179,7 @@ export function chooseBotAction(
             : 1;
           const maniacOverbetBoost =
             personality.bluffRate >= 0.22 && a === largestRaiseAction && a.amount >= potBeforeBet * 0.9
-              ? 1.55
+              ? (rawFacingStation && rawExploit.confidence >= 0.5 ? 0.65 : 1.55)
               : 1;
           let w = Math.max(
             0,
@@ -1977,6 +2191,9 @@ export function chooseBotAction(
               passiveOverbetDamp *
               coherenceDamp
           );
+          if (isRiver && rawFacingStation && rawExploit.confidence >= 0.5 && personality.name === 'maniac') {
+            w *= 0.42;
+          }
           // Squid Game River crunch-time survival bluff: desperate 0-squid player fights for small/med pots instead of checking and dying
           if (
             available.canCheck &&
@@ -1989,6 +2206,55 @@ export function chooseBotAction(
             best - a.evChips <= 0.14 * potBeforeBet
           ) {
             w = Math.max(w, 34);
+          }
+          // Busted-draw River bluff: pick highest-EV raise <= 1.15x pot (never silently dropped if best is 125%) & keep missedFlush blocker penalty
+          const bestBustedBluffRaise = [...raiseActions]
+            .filter((x) => x.amount <= potBeforeBet * 1.15)
+            .sort((x, y) => y.evChips - x.evChips)[0];
+          if (
+            !isPureGto &&
+            isBustedDrawRiver &&
+            available.canCheck &&
+            !facingHeroCallerOrStation &&
+            !(rawFacingStation && rawExploit.confidence >= 0.5) &&
+            !isClassicSafeTrap &&
+            a === bestBustedBluffRaise &&
+            best - a.evChips <= 0.16 * potBeforeBet &&
+            personality.name !== 'nit' &&
+            personality.name !== 'calling_station' &&
+            personality.name !== 'hero_caller'
+          ) {
+            const bustWeight =
+              personality.name === 'maniac'
+                ? 54
+                : personality.name === 'lag'
+                  ? 44
+                  : 32;
+            const missedFlushPenalty = missedFlushCardBlocker ? 0.55 : 1.0;
+            w = Math.max(
+              w,
+              bustWeight *
+                missedFlushPenalty *
+                selfImageBluffScale *
+                Math.min(1.4, Math.max(0.5, exploit.riverBluffFreqMult))
+            );
+          }
+          // IP Float -> Turn Stab: choose highest-EV small/medium raise (<= 85% pot) instead of forcing smallest 33% template size
+          const bestFloatRaise = [...raiseActions]
+            .filter((x) => x.amount <= potBeforeBet * 0.85)
+            .sort((x, y) => y.evChips - x.evChips)[0] ?? bestRaiseAction;
+          if (
+            !isPureGto &&
+            isIpFloatTurnSpot &&
+            available.canCheck &&
+            !facingHeroCallerOrStation &&
+            a === bestFloatRaise &&
+            best - a.evChips <= 0.11 * potBeforeBet &&
+            personality.name !== 'nit' &&
+            personality.name !== 'calling_station'
+          ) {
+            const floatW = personality.name === 'maniac' || personality.name === 'lag' ? 52 : 34;
+            w = Math.max(w, floatW * selfImageBluffScale);
           }
           // Wake up Nut-Flush / Straight blocker bluffs on River even when trapped in A-high check bucket (e.g. As 5c on 3-flush board)
           if (
@@ -2024,9 +2290,9 @@ export function chooseBotAction(
         if (isBluffCandidate && isRiver && ((facingHeroCallerOrStation && exploit.confidence >= 0.3) || isClassicSafeTrap)) {
           w += 90;
         }
-        // Prevent CFR 0%-check buckets from forcing Nit / Calling Station into 100% air bluff-overbets!
-        if (isBluffCandidate && isRiver && (personality.bluffRate <= 0.06 || personality.name === 'calling_station')) {
-          w += Math.max(45, (0.09 - Math.min(0.06, personality.bluffRate)) * 950);
+        // Prevent CFR 0%-check buckets from forcing Nit / Calling Station / Hero Caller into 100% air bluff-overbets!
+        if (isBluffCandidate && isRiver && (personality.bluffRate <= 0.075 || personality.name === 'calling_station')) {
+          w += Math.max(45, (0.1 - Math.min(0.075, personality.bluffRate)) * 950);
         }
         if (isIncoherentRiverOverbet) {
           w += 45;
@@ -2199,22 +2465,39 @@ export function chooseBotAction(
       }
     }
 
-    // Turn Probe / Delayed C-Bet when flop checked through: attack capped opponent range
+    // Turn Probe / Delayed C-Bet when flop checked through OR IP Float -> Turn Stab after calling flop IP
     if (
       state.phase === 'turn' &&
       streetRaises === 0 &&
-      flopCheckedThrough(state) &&
+      (flopCheckedThrough(state) || isIpFloatTurnSpot) &&
       activeOpponents === 1
     ) {
       const probeThreshold = 0.56 + effectiveValueThresholdDelta;
       if (!strategy.weakPair && effectiveEquity >= probeThreshold) {
         return { type: 'raise', amount: pickPotSizedBet(Math.min(0.9, 0.58 * effectiveValueSizeMult)) };
       }
+      const floatPersMult =
+        isIpFloatTurnSpot && !isPureGto
+          ? personality.name === 'maniac'
+            ? 1.55
+            : personality.name === 'lag'
+              ? 1.38
+              : personality.name === 'nit' || personality.name === 'calling_station'
+                ? 0.42
+                : 1.15
+          : 1.0;
+      const allowFloatAir =
+        isIpFloatTurnSpot &&
+        !isPureGto &&
+        exploit.targetArchetype !== 'calling_station' &&
+        exploit.targetArchetype !== 'hero_caller' &&
+        !strategy.paired &&
+        (drawBonus >= 0.04 || blockers.bluffScore >= 0.25 || personality.bluffRate >= 0.12);
       if (
-        (drawBonus >= 0.08 || blockers.bluffScore >= 0.45) &&
-        r < Math.min(0.82, 0.34 * effectiveBluffMult)
+        (drawBonus >= 0.08 || blockers.bluffScore >= 0.45 || allowFloatAir) &&
+        r < Math.min(0.84, (isIpFloatTurnSpot ? 0.44 : 0.34) * floatPersMult * effectiveBluffMult)
       ) {
-        return { type: 'raise', amount: pickPotSizedBet(0.6) };
+        return { type: 'raise', amount: pickPotSizedBet(isIpFloatTurnSpot ? 0.55 : 0.6) };
       }
     }
 
@@ -2251,6 +2534,28 @@ export function chooseBotAction(
         (activeOpponents === 1 ? 1.15 : 0.9);
       chance = Math.max(chance, stabFloor);
     }
+    // Busted Draw River Bluff in Heuristic / Multiway spots (never against known stations or Classic N-1 safe trap)
+    if (
+      !isPureGto &&
+      isBustedDrawRiver &&
+      streetRaises === 0 &&
+      exploit.targetArchetype !== 'calling_station' &&
+      exploit.targetArchetype !== 'hero_caller' &&
+      !isClassicSafeTrap
+    ) {
+      const baseBustFreq =
+        personality.name === 'maniac'
+          ? 0.62
+          : personality.name === 'lag'
+            ? 0.5
+            : personality.name === 'gto_pro' || personality.name === 'tag' || personality.name === 'balanced' || personality.name === 'trapper'
+              ? 0.36
+              : personality.name === 'hero_caller'
+                ? 0.22
+                : 0.08;
+      const multiwayDamp = activeOpponents === 1 ? 1.0 : activeOpponents === 2 ? 0.55 : 0.22;
+      chance = Math.max(chance, baseBustFreq * multiwayDamp * selfImageBluffScale * Math.min(1.4, Math.max(0.5, exploit.riverBluffFreqMult)));
+    }
     if (
       r >= chance ||
       (strategy.bluff &&
@@ -2270,13 +2575,30 @@ export function chooseBotAction(
   // Sample the same conditional branches as the review. Profile adjustments are
   // limited to viable actions and cannot introduce a raise into a closed pot.
   const raiseCap = streetRaises >= 3 && effectiveEquity < 0.9;
-  const raiseScale = strategy.strongMade ? 1 : effectiveBluffMult;
+  const isProtectionSpot = playersLeftToActBehind >= 1 && !strategy.strongMade && strategy.paired;
+  const isMultiwayDrawIsoSpot = playersLeftToActBehind >= 1 && !strategy.strongMade && strategy.strongDraw;
+  const raiseScale = strategy.strongMade
+    ? 1
+    : isProtectionSpot
+      ? (personality.name === 'calling_station' ? 0.32 : personality.name === 'nit' ? 0.68 : 1.0)
+      : isMultiwayDrawIsoSpot
+        ? (personality.name === 'calling_station' ? 0.35 : personality.name === 'nit' ? 0.65 : 1.0) * Math.min(1.25, effectiveBluffMult)
+        : effectiveBluffMult;
   const extra = checkedBeforeBet && strategy.strongDraw ? exploit.floatCheckRaiseBonus : 0;
   const raiseChance = !available.canRaise || raiseCap || !mix.raise ? 0
     : Math.min(0.98, mix.raise / 100 * raiseScale * (1 + personality.aggression) + extra);
   if (r < raiseChance) {
     if (effectiveEquity >= 0.9 && spr <= 1.8) return { type: 'raise', amount: available.maxRaiseTo };
-    return { type: 'raise', amount: pickPotSizedBet((texture.wetness >= 0.45 ? 0.75 : 0.58) * effectiveValueSizeMult) };
+    const facingRatio = callAmt / Math.max(1, potBeforeBet);
+    const baseRaiseFrac =
+      isProtectionSpot && facingRatio <= 0.39
+        ? 0.62
+        : isProtectionSpot && texture.wetness >= 0.35
+          ? 0.74
+          : texture.wetness >= 0.45
+            ? 0.72
+            : 0.58;
+    return { type: 'raise', amount: pickPotSizedBet(baseRaiseFrac * effectiveValueSizeMult) };
   }
   const adjustment = Math.max(
     -0.24,

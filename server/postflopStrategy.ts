@@ -44,7 +44,7 @@ function hasFiveCardStraightRankSet(ranks: Set<number>): boolean {
   return false;
 }
 
-function evaluatePostflopDraws(holeCards: Card[], board: Card[]): PostflopDrawProfile {
+export function evaluatePostflopDraws(holeCards: Card[], board: Card[]): PostflopDrawProfile {
   const empty: PostflopDrawProfile = {
     hasFlushDraw: false,
     hasNutFlushDraw: false,
@@ -166,6 +166,7 @@ export function showdownGuarantee(holeCards: Card[], board: Card[]): 'split' | '
 export interface PostflopSpot extends DecisionContext {
   tilt?: import('./gtoRanges').RangeTilt;
   bigBlind?: number;
+  rawBetFrac?: number; // Original bettor's wager relative to pot before callers inflated pot-to-call
   holeCards: Card[];
   board: Card[];
   pot: number;
@@ -333,11 +334,59 @@ export function postflopStrategy(spot: PostflopSpot) {
     }
     const margin = equity + drawImpliedOdds - potOdds - realization - caution;
     const semi = strongDraw && (draws.hasComboDraw || draws.hasNutFlushDraw || draws.hasTwoOvercards);
+    const playersBehind = spot.playersLeftToActBehind ?? 0;
+    const holeHigh = Math.max(Number(holeCards[0].rank), Number(holeCards[1].rank));
+    const holeLow = Math.min(Number(holeCards[0].rank), Number(holeCards[1].rank));
+    const isOverpair = !strongMade && holeCards[0].rank === holeCards[1].rank && holeHigh > texture.highRank;
+    const isTptk =
+      paired &&
+      !strongMade &&
+      ((holeHigh === texture.highRank && holeLow >= 11) ||
+        (holeLow === texture.highRank && holeHigh >= 11));
+    const isWetOrDrawy = texture.wetness >= 0.35 || texture.isTwoTone || texture.connectedness >= 0.45;
+    const effectiveBetFrac = spot.rawBetFrac ?? size;
+    const isTinyBlockingBet = raises === 1 && effectiveBetFrac <= 0.38 && size <= 0.38;
+    const safeProtectionBoard = !texture.hasBoardTrips && !texture.isDoublePaired && !texture.flushSuit;
+    const canProtectionIsoRaise =
+      canRaise &&
+      !river &&
+      raises <= 1 &&
+      size <= 0.72 &&
+      effectiveBetFrac <= 0.85 &&
+      toCall < spot.stackBehind * 0.28 &&
+      playersBehind >= 1 &&
+      safeProtectionBoard;
+    const protectionEqScale = Math.max(0, Math.min(1, (equity - 0.44) / 0.12));
+
     if (canRaise && value) {
       mix.raise = equity > 0.88 ? 80 : checkedBeforeBet ? 65 : 52;
+    } else if (canProtectionIsoRaise && (isTptk || isOverpair) && protectionEqScale > 0) {
+      // Smooth multiway protection / isolation raise: deny equity and fold out players still left to act behind
+      const rawProt = (isWetOrDrawy ? 30 : 18) + (playersBehind >= 2 ? 12 : 0) + (isTinyBlockingBet ? 10 : 0);
+      mix.raise = Math.min(54, Math.round(rawProt * protectionEqScale));
     } else if (canRaise && raises <= 1 && size <= 0.85 && toCall < spot.stackBehind * 0.32) {
-      if (semi && margin >= -0.06) mix.raise = multiway ? 8 : checkedBeforeBet ? 32 : 20;
-      else if (bluff && nutBlocker && !missedSuit) mix.raise = 15;
+      if (semi && margin >= -0.08) {
+        if (multiway && playersBehind >= 1) {
+          // Semi-bluff isolation raise to push out players behind and win fold equity
+          mix.raise = Math.min(
+            42,
+            (draws.hasComboDraw || draws.hasNutFlushDraw ? 32 : 22) + (isTinyBlockingBet ? 10 : 0)
+          );
+        } else {
+          mix.raise = multiway ? 10 : checkedBeforeBet ? 32 : 20;
+        }
+      } else if (
+        isTinyBlockingBet &&
+        !river &&
+        safeProtectionBoard &&
+        equity >= 0.48 &&
+        (isTptk || isOverpair || (paired && !weakPair && draws.hasGutshot))
+      ) {
+        // Punish tiny weak blocking bets to seize initiative (strictly guarded on safe boards & equity)
+        mix.raise = multiway ? 24 : 30;
+      } else if (bluff && nutBlocker && !missedSuit) {
+        mix.raise = 15;
+      }
     }
     const overbetAllInCaution = !canRaise && river && size >= 1.5 && !strongMade ? 0.05 : 0;
     const allInMargin = equity - potOdds - overbetAllInCaution;

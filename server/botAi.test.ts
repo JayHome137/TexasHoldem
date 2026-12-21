@@ -1274,3 +1274,301 @@ test('global strategy modes (gto / balanced / exploit) genuinely differentiate b
     `Expected exploit (${expRaises}) > balanced (${balRaises}) > gto (${gtoRaises}) steal frequency vs overfolder_nit`
   );
 });
+
+test('Item 1: playersLeftToActBehind triggers multiway protection/isolation raises with TPTK/overpair on wet boards', async () => {
+  const { postflopStrategy } = await import('./postflopStrategy');
+  const { countPlayersLeftToActBehind } = await import('./botAi');
+
+  // Wet two-tone flop (Th 9h 4c); hero holds Ah Ad (overpair) facing a 33% pot weak lead bet
+  const baseSpot = {
+    holeCards: [{ suit: 'spades' as const, rank: 14 as const }, { suit: 'hearts' as const, rank: 14 as const }],
+    board: [
+      { suit: 'hearts' as const, rank: 10 as const },
+      { suit: 'hearts' as const, rank: 9 as const },
+      { suit: 'clubs' as const, rank: 4 as const },
+    ],
+    pot: 400,
+    toCall: 100,
+    raises: 1,
+    heroIsPfa: false,
+    stackBehind: 1900,
+    activeOpponents: 3,
+    inPosition: false,
+  };
+  const closingAction = postflopStrategy({ ...baseSpot, playersLeftToActBehind: 0 });
+  const twoBehind = postflopStrategy({ ...baseSpot, playersLeftToActBehind: 2 });
+  assert.ok(
+    twoBehind.mix.raise > closingAction.mix.raise,
+    `Expected protection/iso raise freq with 2 players behind (${twoBehind.mix.raise}%) > closing action (${closingAction.mix.raise}%)`
+  );
+
+  // Verify countPlayersLeftToActBehind counts earlier checkers AND unacted players behind
+  const t = createTableState('BEHIND_CNT', 10, 20, 2000);
+  for (const id of ['btn', 'sb', 'bb', 'utg']) addPlayerToTable(t, { id, name: id, chips: 2000, isBot: true });
+  t.phase = 'flop';
+  t.dealerSeatIndex = 0;
+  t.currentBet = 60;
+  t.players[0].inHand = true; t.players[0].currentBet = 0; t.players[0].actedThisRound = false; // btn behind
+  t.players[1].inHand = true; t.players[1].currentBet = 0; t.players[1].actedThisRound = true;  // sb checked
+  t.players[2].inHand = true; t.players[2].currentBet = 60; t.players[2].actedThisRound = true; // bb bet
+  t.players[3].inHand = true; t.players[3].currentBet = 0; t.players[3].actedThisRound = false; // utg acting
+  assert.equal(countPlayersLeftToActBehind(t, 'utg', 'bb', 60), 2); // btn + sb both still react if utg calls!
+  t.players[3].folded = true; // utg folds -> only sb remains left to act if btn calls
+  assert.equal(countPlayersLeftToActBehind(t, 'btn', 'bb', 60), 1); // sb still reacts if btn calls!
+});
+
+test('Item 2: busted flush draw bluffs river and IP flop float stabs checked turn', () => {
+  // 2A. Busted flush draw on river (7s 6s on Ks 9s 4d 2c Qh -> pure high card air after calling flop & turn)
+  const bust = createTableState('BUSTED_FD', 10, 20, 2000);
+  addPlayerToTable(bust, { id: 'v', name: 'Villain', chips: 1600 });
+  addPlayerToTable(bust, { id: 'b', name: 'LagBot', chips: 1600, isBot: true, botPersonality: 'lag' });
+  bust.phase = 'river';
+  bust.dealerSeatIndex = 1;
+  bust.smallBlindSeatIndex = 1;
+  bust.bigBlindSeatIndex = 0;
+  bust.pot = 600;
+  bust.currentBet = 0;
+  bust.minRaise = 20;
+  bust.currentTurnPlayerId = 'b';
+  bust.communityCards = [
+    { suit: 'spades', rank: 13 },
+    { suit: 'spades', rank: 9 },
+    { suit: 'diamonds', rank: 4 },
+    { suit: 'clubs', rank: 2 },
+    { suit: 'hearts', rank: 12 },
+  ];
+  bust.players[0].inHand = true; bust.players[0].totalContributed = 300; bust.players[0].actedThisRound = true;
+  bust.players[1].inHand = true; bust.players[1].totalContributed = 300; bust.players[1].actedThisRound = false;
+  bust.players[1].holeCards = [{ suit: 'spades', rank: 7 }, { suit: 'spades', rank: 6 }];
+  bust.currentHandActions = [
+    { street: 'preflop', playerId: 'b', playerName: 'LagBot', actionType: 'raise', actionLabel: '加注 50', amountAdded: 40, potAfter: 70, timestamp: 1 },
+    { street: 'preflop', playerId: 'v', playerName: 'Villain', actionType: 'call', actionLabel: '跟注 30', amountAdded: 30, potAfter: 100, timestamp: 2 },
+    { street: 'flop', playerId: 'v', playerName: 'Villain', actionType: 'raise', actionLabel: '下注 60', amountAdded: 60, potAfter: 160, timestamp: 3 },
+    { street: 'flop', playerId: 'b', playerName: 'LagBot', actionType: 'call', actionLabel: '跟注 60', amountAdded: 60, potAfter: 220, timestamp: 4 },
+    { street: 'turn', playerId: 'v', playerName: 'Villain', actionType: 'raise', actionLabel: '下注 190', amountAdded: 190, potAfter: 410, timestamp: 5 },
+    { street: 'turn', playerId: 'b', playerName: 'LagBot', actionType: 'call', actionLabel: '跟注 190', amountAdded: 190, potAfter: 600, timestamp: 6 },
+    { street: 'river', playerId: 'v', playerName: 'Villain', actionType: 'check', actionLabel: '过牌', amountAdded: 0, potAfter: 600, timestamp: 7 },
+  ];
+  let riverBluffs = 0;
+  for (let i = 0; i < 20; i++) {
+    if (chooseBotAction(bust, 'b', () => (i + 0.5) / 20).type === 'raise') riverBluffs++;
+  }
+  assert.ok(riverBluffs >= 4, `Expected LAG with busted flush draw on river to bluff >=20% of the time, got ${riverBluffs}/20`);
+
+  // 2B. IP Float -> Turn Stab (called flop bet IP, villain checked turn)
+  const flt = createTableState('IP_FLOAT', 10, 20, 2000);
+  addPlayerToTable(flt, { id: 'v', name: 'Villain', chips: 1850 });
+  addPlayerToTable(flt, { id: 'b', name: 'LagBot', chips: 1850, isBot: true, botPersonality: 'lag' });
+  flt.phase = 'turn';
+  flt.dealerSeatIndex = 1;
+  flt.smallBlindSeatIndex = 1;
+  flt.bigBlindSeatIndex = 0;
+  flt.pot = 260;
+  flt.currentBet = 0;
+  flt.minRaise = 20;
+  flt.currentTurnPlayerId = 'b';
+  flt.communityCards = [
+    { suit: 'spades', rank: 13 },
+    { suit: 'hearts', rank: 8 },
+    { suit: 'diamonds', rank: 4 },
+    { suit: 'clubs', rank: 2 },
+  ];
+  flt.players[0].inHand = true; flt.players[0].totalContributed = 130; flt.players[0].actedThisRound = true;
+  flt.players[1].inHand = true; flt.players[1].totalContributed = 130; flt.players[1].actedThisRound = false;
+  flt.players[1].holeCards = [{ suit: 'clubs', rank: 10 }, { suit: 'clubs', rank: 9 }];
+  flt.currentHandActions = [
+    { street: 'preflop', playerId: 'v', playerName: 'Villain', actionType: 'raise', actionLabel: '加注 50', amountAdded: 40, potAfter: 70, timestamp: 1 },
+    { street: 'preflop', playerId: 'b', playerName: 'LagBot', actionType: 'call', actionLabel: '跟注 40', amountAdded: 40, potAfter: 110, timestamp: 2 },
+    { street: 'flop', playerId: 'v', playerName: 'Villain', actionType: 'raise', actionLabel: '下注 75', amountAdded: 75, potAfter: 185, timestamp: 3 },
+    { street: 'flop', playerId: 'b', playerName: 'LagBot', actionType: 'call', actionLabel: '跟注 75', amountAdded: 75, potAfter: 260, timestamp: 4 },
+    { street: 'turn', playerId: 'v', playerName: 'Villain', actionType: 'check', actionLabel: '过牌', amountAdded: 0, potAfter: 260, timestamp: 5 },
+  ];
+  let floatStabs = 0;
+  for (let i = 0; i < 20; i++) {
+    if (chooseBotAction(flt, 'b', () => (i + 0.5) / 20).type === 'raise') floatStabs++;
+  }
+  assert.ok(floatStabs >= 5, `Expected IP float LAG to stab checked turn >=25% of the time, got ${floatStabs}/20`);
+});
+
+test('Item 3: stack-tiered facing-jam ranges split 22BB vs 100BB and closed-jam allows personality looseness without calling trash', () => {
+  // 22BB open shove should call much wider than 100BB open shove (e.g., 88 & AJo)
+  const call22_88 = getGtoPreflopMix({
+    holeCards: [{ suit: 'spades', rank: 8 }, { suit: 'hearts', rank: 8 }],
+    position: 'BB', facingRaises: 1, facingBetBB: 22, effectiveStackBB: 22,
+    isHeadsUp: false, canCheck: false, canRaise: false,
+  });
+  const call100_88 = getGtoPreflopMix({
+    holeCards: [{ suit: 'spades', rank: 8 }, { suit: 'hearts', rank: 8 }],
+    position: 'BB', facingRaises: 1, facingBetBB: 100, effectiveStackBB: 100,
+    isHeadsUp: false, canCheck: false, canRaise: false,
+  });
+  assert.ok(call22_88.call >= 0.9, `Expected 88 to call 22BB shove, got ${call22_88.call}`);
+  assert.equal(call100_88.call, 0, 'Expected 88 to fold 100BB pure GTO open-shove');
+
+  // KQs should fold 100BB open-shove in tightened DEEP_OPEN_SHOVE_CALL_60PLUS
+  const call100_KQs = getGtoPreflopMix({
+    holeCards: [{ suit: 'spades', rank: 13 }, { suit: 'spades', rank: 12 }],
+    position: 'BB', facingRaises: 1, facingBetBB: 100, effectiveStackBB: 100,
+    isHeadsUp: false, canCheck: false, canRaise: false,
+  });
+  assert.equal(call100_KQs.call, 0);
+
+  // Non-GTO calling_station calls closed 22BB shove with 55 more than nit, yet still folds 72o
+  const makeClosed = (personality: 'calling_station' | 'nit', hc: Card[]) => {
+    const t = createTableState(`CLOSED_${personality}`, 10, 20, 440);
+    addPlayerToTable(t, { id: 'v', name: 'Villain', chips: 0 });
+    addPlayerToTable(t, { id: 'b', name: 'Bot', chips: 420, isBot: true, botPersonality: personality });
+    t.phase = 'preflop'; t.dealerSeatIndex = 0; t.smallBlindSeatIndex = 0; t.bigBlindSeatIndex = 1;
+    t.currentBet = 440; t.lastFullBet = 440; t.minRaise = 440; t.pot = 460; t.currentTurnPlayerId = 'b';
+    t.players[0].inHand = true; t.players[0].allIn = true; t.players[0].currentBet = 440; t.players[0].totalContributed = 440;
+    t.players[1].inHand = true; t.players[1].currentBet = 20; t.players[1].totalContributed = 20; t.players[1].holeCards = hc;
+    t.currentPotTimeline = [{ step: 1, street: 'preflop', actorId: 'v', actorName: 'Villain', actionType: 'allin', actionLabel: '全下 440', amountAdded: 440, potAfter: 460, timestamp: 1 }];
+    return t;
+  };
+  let stationCalls = 0, nitCalls = 0;
+  const tSt = makeClosed('calling_station', [{ suit: 'spades', rank: 5 }, { suit: 'hearts', rank: 5 }]);
+  const tNi = makeClosed('nit', [{ suit: 'spades', rank: 5 }, { suit: 'hearts', rank: 5 }]);
+  const tTrash = makeClosed('calling_station', [{ suit: 'spades', rank: 7 }, { suit: 'hearts', rank: 2 }]);
+  for (let i = 0; i < 20; i++) {
+    const roll = (i + 0.5) / 20;
+    if (chooseBotAction(tSt, 'b', () => roll).type === 'call') stationCalls++;
+    if (chooseBotAction(tNi, 'b', () => roll).type === 'call') nitCalls++;
+    assert.equal(chooseBotAction(tTrash, 'b', () => roll).type, 'fold', 'calling_station must still fold 72o vs 22BB jam');
+  }
+  assert.ok(stationCalls > nitCalls, `Expected calling_station (${stationCalls}) > nit (${nitCalls}) calling 22BB shove with 55`);
+});
+
+test('Item 4: deep-stack pocket pairs set-mine heavier 7BB opens based on implied odds while short stacks fold', () => {
+  const buildSetMineSpot = (stackChips: number) => {
+    const t = createTableState(`SM_${stackChips}`, 10, 20, stackChips);
+    addPlayerToTable(t, { id: 'op', name: 'Opener', chips: stackChips - 140 });
+    addPlayerToTable(t, { id: 'b', name: 'Bot', chips: stackChips - 20, isBot: true, botPersonality: 'balanced' });
+    addPlayerToTable(t, { id: 'p2', name: 'P2', chips: stackChips });
+    t.phase = 'preflop'; t.dealerSeatIndex = 0; t.smallBlindSeatIndex = 2; t.bigBlindSeatIndex = 1;
+    t.currentBet = 140; t.lastFullBet = 140; t.minRaise = 120; t.pot = 170; t.currentTurnPlayerId = 'b';
+    t.players[0].inHand = true; t.players[0].currentBet = 140; t.players[0].totalContributed = 140; t.players[0].actedThisRound = true;
+    t.players[1].inHand = true; t.players[1].currentBet = 20; t.players[1].totalContributed = 20;
+    t.players[1].holeCards = [{ suit: 'spades', rank: 4 }, { suit: 'hearts', rank: 4 }];
+    t.players[2].inHand = true; t.players[2].folded = true;
+    t.currentPotTimeline = [{ step: 1, street: 'preflop', actorId: 'op', actorName: 'Opener', actionType: 'raise', actionLabel: '加注 140', amountAdded: 140, potAfter: 170, timestamp: 1 }];
+    return t;
+  };
+  let deepCalls = 0, shortCalls = 0;
+  const deep = buildSetMineSpot(4000); // 200BB deep -> ~32x callAmt (great set-mining!)
+  const short = buildSetMineSpot(700); // 35BB -> ~4.7x callAmt (poor implied odds!)
+  for (let i = 0; i < 20; i++) {
+    const roll = (i + 0.5) / 20;
+    if (chooseBotAction(deep, 'b', () => roll).type === 'call') deepCalls++;
+    if (chooseBotAction(short, 'b', () => roll).type === 'call') shortCalls++;
+  }
+  assert.ok(deepCalls > shortCalls, `Expected deep-stack 44 set-mining vs 7BB open (${deepCalls}/20) > short stack (${shortCalls}/20)`);
+});
+
+test('P0/P1 regressions: 25BB 3-bet jam calls AQo (never T9s), 100% jam calls stay 100%, monochrome AA never iso-raises, and 200BB folds K8o vs 7BB open', async () => {
+  const { postflopStrategy } = await import('./postflopStrategy');
+
+  // 1. H63 regression: facing 25BB 3-bet jam (facingRaises=2, eff=25), AQo must continue while T9s folds
+  const aqo25 = getGtoPreflopMix({
+    holeCards: [{ suit: 'spades', rank: 14 }, { suit: 'hearts', rank: 12 }],
+    position: 'BTN', facingRaises: 2, facingBetBB: 25, effectiveStackBB: 25,
+    isHeadsUp: false, canCheck: false, canRaise: false, facingAllIn: true,
+  });
+  const t9s25 = getGtoPreflopMix({
+    holeCards: [{ suit: 'hearts', rank: 10 }, { suit: 'hearts', rank: 9 }],
+    position: 'BTN', facingRaises: 2, facingBetBB: 25, effectiveStackBB: 25,
+    isHeadsUp: false, canCheck: false, canRaise: false, facingAllIn: true,
+  });
+  assert.equal(aqo25.call, 1, `AQo must call 25BB 3-bet jam, got ${aqo25.call}`);
+  assert.equal(t9s25.call, 0, `T9s must fold 25BB 3-bet jam, got ${t9s25.call}`);
+
+  // 2. Smooth 40->50->60BB curve (no sudden cliff to 3.48% at 45BB)
+  const totalFor = (eff: number) => {
+    const hands: Card[][] = [
+      [{ suit: 'spades', rank: 8 }, { suit: 'hearts', rank: 8 }],
+      [{ suit: 'spades', rank: 14 }, { suit: 'hearts', rank: 11 }],
+    ];
+    return hands.reduce((s, hc) => s + getGtoPreflopMix({
+      holeCards: hc, position: 'BB', facingRaises: 1, facingBetBB: eff, effectiveStackBB: eff,
+      isHeadsUp: false, canCheck: false, canRaise: false, facingAllIn: true,
+    }).call, 0);
+  };
+  assert.ok(totalFor(40) >= totalFor(50) && totalFor(50) >= totalFor(60));
+  assert.ok(totalFor(50) > 0, 'Expected smooth blend at 50BB between 40BB and 60BB+ tiers');
+
+  // 3. Closed-jam Math.min(0.95) regression: calling_station holding JJ vs 22BB jam must call 20/20 (100%)
+  const tJJ = createTableState('CLOSED_JJ_100', 10, 20, 440);
+  addPlayerToTable(tJJ, { id: 'v', name: 'Villain', chips: 0 });
+  addPlayerToTable(tJJ, { id: 'b', name: 'Station', chips: 420, isBot: true, botPersonality: 'calling_station' });
+  tJJ.phase = 'preflop'; tJJ.dealerSeatIndex = 0; tJJ.smallBlindSeatIndex = 0; tJJ.bigBlindSeatIndex = 1;
+  tJJ.currentBet = 440; tJJ.lastFullBet = 440; tJJ.minRaise = 440; tJJ.pot = 460; tJJ.currentTurnPlayerId = 'b';
+  tJJ.players[0].inHand = true; tJJ.players[0].allIn = true; tJJ.players[0].currentBet = 440; tJJ.players[0].totalContributed = 440;
+  tJJ.players[1].inHand = true; tJJ.players[1].currentBet = 20; tJJ.players[1].totalContributed = 20;
+  tJJ.players[1].holeCards = [{ suit: 'spades', rank: 11 }, { suit: 'hearts', rank: 11 }];
+  tJJ.currentPotTimeline = [{ step: 1, street: 'preflop', actorId: 'v', actorName: 'Villain', actionType: 'allin', actionLabel: '全下 440', amountAdded: 440, potAfter: 460, timestamp: 1 }];
+  for (let i = 0; i < 20; i++) {
+    assert.equal(chooseBotAction(tJJ, 'b', () => (i + 0.5) / 20).type, 'call', '100% pure call JJ vs 22BB jam must never be clamped to 95%');
+  }
+
+  // 4. Monochrome board AA without flush blocker must NEVER trigger tiny-bet protection/isolation raise
+  const monoAA = postflopStrategy({
+    holeCards: [{ suit: 'spades', rank: 14 }, { suit: 'clubs', rank: 14 }],
+    board: [
+      { suit: 'hearts', rank: 10 },
+      { suit: 'hearts', rank: 9 },
+      { suit: 'hearts', rank: 8 },
+    ],
+    pot: 400, toCall: 80, rawBetFrac: 0.25, raises: 1, heroIsPfa: false, stackBehind: 1920,
+    activeOpponents: 3, playersLeftToActBehind: 2, inPosition: false,
+  });
+  assert.equal(monoAA.mix.raise, 0, `AA without heart on monochrome Th9h8h must never raise, got ${monoAA.mix.raise}%`);
+
+  // 5. 200BB deep BTN must NOT cold-call K8o vs 7BB heavy open
+  const tK8 = createTableState('DEEP_K8O', 10, 20, 4000);
+  for (let i = 0; i < 6; i++) {
+    addPlayerToTable(tK8, { id: `p${i}`, name: `P${i}`, chips: 4000, isBot: true, botPersonality: 'balanced' });
+  }
+  assert.ok(startNewHand(tK8, () => 0.4, 1000).ok);
+  applyPlayerAction(tK8, 'p3', { type: 'fold' }, 1001);
+  applyPlayerAction(tK8, 'p4', { type: 'raise', amount: 140 }, 1002); // 7BB open from HJ
+  applyPlayerAction(tK8, 'p5', { type: 'fold' }, 1003);
+  const btn = tK8.players.find((p) => p.id === tK8.currentTurnPlayerId)!;
+  btn.holeCards = [{ suit: 'spades', rank: 13 }, { suit: 'hearts', rank: 8 }];
+  for (let i = 0; i < 20; i++) {
+    assert.equal(chooseBotAction(tK8, btn.id, () => (i + 0.5) / 20).type, 'fold', '200BB BTN balanced must not cold-call K8o vs 7BB open');
+  }
+
+  // 6. Polish check: diluted 120% overbet (rawBetFrac=1.2, diluted size=0.55) with 1 behind must NOT trigger AA protection raise
+  const dilutedAA = postflopStrategy({
+    holeCards: [{ suit: 'spades', rank: 14 }, { suit: 'clubs', rank: 14 }],
+    board: [
+      { suit: 'hearts', rank: 10 },
+      { suit: 'hearts', rank: 9 },
+      { suit: 'clubs', rank: 4 },
+    ],
+    pot: 580, toCall: 205, rawBetFrac: 1.2, raises: 1, heroIsPfa: false, stackBehind: 1800,
+    activeOpponents: 3, playersLeftToActBehind: 1, inPosition: false,
+  });
+  assert.equal(dilutedAA.mix.raise, 0, `Diluted 120% overbet (rawBetFrac=1.2) must never trigger AA protection raise, got ${dilutedAA.mix.raise}%`);
+
+  // 7. Polish check: 25BB BB facing 7BB open compresses weak offsuit K8o cleanly (no longer >> 22/44!)
+  const make25BBHeavy = (hc: Card[]) => {
+    const t = createTableState('BB_25_HEAVY', 10, 20, 500);
+    addPlayerToTable(t, { id: 'op', name: 'Opener', chips: 360 });
+    addPlayerToTable(t, { id: 'b', name: 'BB', chips: 480, isBot: true, botPersonality: 'balanced' });
+    t.phase = 'preflop'; t.dealerSeatIndex = 0; t.smallBlindSeatIndex = 0; t.bigBlindSeatIndex = 1;
+    t.currentBet = 140; t.lastFullBet = 140; t.minRaise = 120; t.pot = 160; t.currentTurnPlayerId = 'b';
+    t.players[0].inHand = true; t.players[0].currentBet = 140; t.players[0].totalContributed = 140; t.players[0].actedThisRound = true;
+    t.players[1].inHand = true; t.players[1].currentBet = 20; t.players[1].totalContributed = 20; t.players[1].holeCards = hc;
+    t.currentPotTimeline = [{ step: 1, street: 'preflop', actorId: 'op', actorName: 'Opener', actionType: 'raise', actionLabel: '加注 140', amountAdded: 140, potAfter: 160, timestamp: 1 }];
+    return t;
+  };
+  let k8Calls = 0, p44Calls = 0;
+  const tK8s = make25BBHeavy([{ suit: 'spades', rank: 13 }, { suit: 'hearts', rank: 8 }]);
+  const t44s = make25BBHeavy([{ suit: 'spades', rank: 4 }, { suit: 'hearts', rank: 4 }]);
+  for (let i = 0; i < 20; i++) {
+    const roll = (i + 0.5) / 20;
+    if (chooseBotAction(tK8s, 'b', () => roll).type === 'call') k8Calls++;
+    if (chooseBotAction(t44s, 'b', () => roll).type === 'call') p44Calls++;
+  }
+  assert.ok(k8Calls <= p44Calls, `Expected 25BB BB K8o calls (${k8Calls}/20) <= pocket 44 calls (${p44Calls}/20) vs 7BB open`);
+});
