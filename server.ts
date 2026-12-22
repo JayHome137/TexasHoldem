@@ -38,7 +38,6 @@ import {
   secretsMatch,
 } from "./server/roomAuth";
 import {
-  EMPTY_ROOM_IDLE_TTL_MS,
   getDisconnectGraceMs,
   isRestorableRoomSnapshot,
   parseRoomSnapshot,
@@ -403,6 +402,10 @@ function scheduleDisconnectedSeatRemoval(
   if (existingTimer) clearTimeout(existingTimer);
 
   const graceMs = getDisconnectGraceMs(deviceHandoff.hasSeatPin(roomId, playerId));
+  if (graceMs === null) {
+    // PIN-protected seats are retained permanently until manual leave or room deletion
+    return;
+  }
   disconnectTimers.set(
     key,
     setTimeout(() => {
@@ -441,7 +444,7 @@ function restoreRoomsFromDatabase(): void {
       sharedDb.deleteRoomSnapshot(row.roomId);
       continue;
     }
-    if (!isRestorableRoomSnapshot(snapshot, now, EMPTY_ROOM_IDLE_TTL_MS)) {
+    if (!isRestorableRoomSnapshot(snapshot, now)) {
       sharedDb.deleteRoomSnapshot(snapshot.roomId);
       continue;
     }
@@ -645,8 +648,8 @@ function createCustomRoom(params: {
     let oldestTs = Infinity;
     for (const [rid, rctx] of rooms.entries()) {
       if (rctx.isDefault || rid === "CLUB01") continue;
-      const hasHuman = rctx.state.players.some((p) => !p.isBot && p.connected);
-      if (!hasHuman && rctx.lastActivityAt < oldestTs) {
+      // Only reclaim completely empty rooms (zero humans and zero bots) when hitting the hard room cap
+      if (rctx.state.players.length === 0 && rctx.lastActivityAt < oldestTs) {
         oldestTs = rctx.lastActivityAt;
         oldestEmptyId = rid;
       }
@@ -4075,17 +4078,7 @@ async function startServer() {
       const now = Date.now();
       authStore.pruneExpiredOtps(now);
       deviceHandoff.pruneExpired(now);
-      const toDelete: string[] = [];
-      for (const [rid, ctx] of rooms.entries()) {
-        if (ctx.isDefault || rid === "CLUB01") continue;
-        const hasHuman = ctx.state.players.some((p) => !p.isBot && p.connected);
-        if (!hasHuman && now - ctx.lastActivityAt > EMPTY_ROOM_IDLE_TTL_MS) {
-          toDelete.push(rid);
-        }
-      }
-      for (const rid of toDelete) {
-        deleteRoomById(rid);
-      }
+      // Rooms (including bot-only and PIN-seat rooms) are retained permanently until explicitly deleted.
     },
     5 * 60 * 1000,
   );

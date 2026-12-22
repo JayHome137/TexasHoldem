@@ -8,8 +8,6 @@ import { HoldemDatabase } from './db';
 import { DeviceHandoffManager } from './deviceHandoff';
 import {
   DISCONNECT_GRACE_MS,
-  EMPTY_ROOM_IDLE_TTL_MS,
-  PIN_PROTECTED_DISCONNECT_GRACE_MS,
   getDisconnectGraceMs,
   isRestorableRoomSnapshot,
   parseRoomSnapshot,
@@ -19,12 +17,10 @@ import {
   type PersistedRoomSnapshot,
 } from './roomPersistence';
 
-test('getDisconnectGraceMs extends grace window cleanly when seat has a 4-digit PIN', () => {
+test('getDisconnectGraceMs retains PIN-protected seats permanently and keeps 10m grace otherwise', () => {
   assert.equal(getDisconnectGraceMs(false), DISCONNECT_GRACE_MS);
-  assert.equal(getDisconnectGraceMs(true), PIN_PROTECTED_DISCONNECT_GRACE_MS);
-  assert.ok(PIN_PROTECTED_DISCONNECT_GRACE_MS > DISCONNECT_GRACE_MS);
+  assert.equal(getDisconnectGraceMs(true), null);
   assert.equal(DISCONNECT_GRACE_MS, 10 * 60 * 1000);
-  assert.equal(EMPTY_ROOM_IDLE_TTL_MS, 12 * 60 * 60 * 1000);
 });
 
 test('room snapshots and 4-digit seat PINs survive SQLite close & restart with persisted HMAC secret', () => {
@@ -92,8 +88,9 @@ test('room snapshots and 4-digit seat PINs survive SQLite close & restart with p
     assert.equal(restored.handRecordedForHandNumber, 3);
     assert.equal(isRestorableRoomSnapshot(restored, now + 60_000), true);
     assert.equal(
-      isRestorableRoomSnapshot(restored, now + EMPTY_ROOM_IDLE_TTL_MS + 1),
-      false
+      isRestorableRoomSnapshot(restored, now + 365 * 24 * 60 * 60 * 1000),
+      true,
+      'Custom room snapshots must be retained permanently until explicitly deleted'
     );
 
     // Prepare restored state: human disconnected, stale turn deadline refreshed cleanly

@@ -8,9 +8,7 @@ import type { ChatMessage, TableState } from '../src/shared/types';
 import type { HoldemDatabase } from './db';
 import type { PersistedSeatPinRecord } from './deviceHandoff';
 
-export const DISCONNECT_GRACE_MS = 10 * 60 * 1000; // 10 minutes standard disconnect grace
-export const PIN_PROTECTED_DISCONNECT_GRACE_MS = 2 * 60 * 60 * 1000; // 2 hours if seat has a 4-digit PIN
-export const EMPTY_ROOM_IDLE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours idle room retention
+export const DISCONNECT_GRACE_MS = 10 * 60 * 1000; // 10 minutes standard disconnect grace for seats without a PIN
 
 const HANDOFF_SECRET_META_KEY = 'handoff_hmac_secret';
 
@@ -53,8 +51,12 @@ export interface PersistedRoomSnapshot {
   seatPins: Record<string, PersistedSeatPinRecord>;
 }
 
-export function getDisconnectGraceMs(hasSeatPin: boolean): number {
-  return hasSeatPin ? PIN_PROTECTED_DISCONNECT_GRACE_MS : DISCONNECT_GRACE_MS;
+/**
+ * Returns disconnect grace duration in ms, or `null` for permanent seat retention.
+ * Seats protected by a 4-digit takeover PIN are kept permanently until the player manually leaves or the room is deleted.
+ */
+export function getDisconnectGraceMs(hasSeatPin: boolean): number | null {
+  return hasSeatPin ? null : DISCONNECT_GRACE_MS;
 }
 
 /**
@@ -132,13 +134,14 @@ export function saveRoomSnapshotToDb(
   });
 }
 
+/**
+ * All valid saved room snapshots are retained and restored permanently until explicitly deleted.
+ */
 export function isRestorableRoomSnapshot(
-  snapshot: PersistedRoomSnapshot,
-  now = Date.now(),
-  idleTtlMs = EMPTY_ROOM_IDLE_TTL_MS
+  _snapshot: PersistedRoomSnapshot,
+  _now = Date.now()
 ): boolean {
-  if (snapshot.isDefault || snapshot.roomId === 'CLUB01') return true;
-  return now - snapshot.lastActivityAt <= idleTtlMs;
+  return true;
 }
 
 /**
