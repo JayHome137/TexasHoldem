@@ -15,6 +15,14 @@ export interface HoldemDatabaseOptions {
   dbPath?: string;
 }
 
+export interface PersistedRoomSnapshotRow {
+  roomId: string;
+  isDefault: boolean;
+  updatedAt: number;
+  lastActivityAt: number;
+  snapshotJson: string;
+}
+
 /**
  * ACID SQLite persistence layer built on Node 22's native `node:sqlite` (WAL mode).
  * Stores accounts, leaderboard entries, and persistent hand history with clean WAL checkpointing on shutdown.
@@ -108,6 +116,19 @@ export class HoldemDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_hand_history_room
         ON hand_history(room_id, id DESC);
+
+      CREATE TABLE IF NOT EXISTS server_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS room_snapshots (
+        room_id TEXT PRIMARY KEY,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        last_activity_at INTEGER NOT NULL,
+        snapshot_json TEXT NOT NULL
+      );
     `);
 
     // Safe idempotent schema migrations for profile tier/avatar/equipped badge & behavioral insight columns
@@ -220,6 +241,97 @@ export class HoldemDatabase {
         }
       }
       return list;
+    } catch {
+      return [];
+    }
+  }
+
+  public getMeta(key: string): string | null {
+    if (this.closed) return null;
+    try {
+      const row = this.db
+        .prepare('SELECT value FROM server_meta WHERE key = ?')
+        .get(key) as { value?: string } | undefined;
+      return typeof row?.value === 'string' ? row.value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public setMeta(key: string, value: string): void {
+    if (this.closed) return;
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO server_meta (key, value) VALUES (?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+        )
+        .run(key, value);
+    } catch (err) {
+      console.error('[HoldemDatabase] Failed to save server meta:', err);
+    }
+  }
+
+  public saveRoomSnapshot(record: PersistedRoomSnapshotRow): void {
+    if (this.closed) return;
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO room_snapshots (room_id, is_default, updated_at, last_activity_at, snapshot_json)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(room_id) DO UPDATE SET
+             is_default = excluded.is_default,
+             updated_at = excluded.updated_at,
+             last_activity_at = excluded.last_activity_at,
+             snapshot_json = excluded.snapshot_json`
+        )
+        .run(
+          record.roomId,
+          record.isDefault ? 1 : 0,
+          record.updatedAt,
+          record.lastActivityAt,
+          record.snapshotJson
+        );
+    } catch (err) {
+      console.error(`[HoldemDatabase] Failed to save room snapshot (${record.roomId}):`, err);
+    }
+  }
+
+  public deleteRoomSnapshot(roomId: string): void {
+    if (this.closed) return;
+    try {
+      this.db.prepare('DELETE FROM room_snapshots WHERE room_id = ?').run(roomId);
+    } catch (err) {
+      console.error(`[HoldemDatabase] Failed to delete room snapshot (${roomId}):`, err);
+    }
+  }
+
+  public listRoomSnapshots(): PersistedRoomSnapshotRow[] {
+    if (this.closed) return [];
+    try {
+      const rows = this.db
+        .prepare(
+          'SELECT room_id, is_default, updated_at, last_activity_at, snapshot_json FROM room_snapshots ORDER BY updated_at DESC'
+        )
+        .all() as Array<{
+          room_id?: string;
+          is_default?: number;
+          updated_at?: number;
+          last_activity_at?: number;
+          snapshot_json?: string;
+        }>;
+      const result: PersistedRoomSnapshotRow[] = [];
+      for (const row of rows) {
+        if (!row.room_id || !row.snapshot_json) continue;
+        result.push({
+          roomId: row.room_id,
+          isDefault: row.is_default === 1,
+          updatedAt: Number(row.updated_at) || 0,
+          lastActivityAt: Number(row.last_activity_at) || 0,
+          snapshotJson: row.snapshot_json,
+        });
+      }
+      return result;
     } catch {
       return [];
     }

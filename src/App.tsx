@@ -129,6 +129,51 @@ function getOrCreateSeatSecret(): string {
   return secret;
 }
 
+const ACTIVE_ROOM_STORAGE_KEY = "velvet_holdem_active_room";
+
+interface PersistedActiveRoom {
+  roomId: string;
+  name: string;
+  avatar: string;
+}
+
+function loadPersistedActiveRoom(): PersistedActiveRoom | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_ROOM_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedActiveRoom>;
+    const roomId =
+      typeof parsed.roomId === "string"
+        ? parsed.roomId.trim().toUpperCase().slice(0, 12)
+        : "";
+    const name = typeof parsed.name === "string" ? parsed.name.trim().slice(0, 18) : "";
+    if (!roomId || !name) return null;
+    return {
+      roomId,
+      name,
+      avatar: sanitizeAvatar(parsed.avatar ?? "default"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedActiveRoom(room: PersistedActiveRoom): void {
+  try {
+    localStorage.setItem(ACTIVE_ROOM_STORAGE_KEY, JSON.stringify(room));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearPersistedActiveRoom(): void {
+  try {
+    localStorage.removeItem(ACTIVE_ROOM_STORAGE_KEY);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export default function App() {
   const [playerId, setPlayerId] = useState<string>(() => getOrCreatePlayerId());
   const [seatSecret, setSeatSecret] = useState<string>(() =>
@@ -162,7 +207,9 @@ export default function App() {
   });
   const [activeRoomId, setActiveRoomId] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search);
-    return (params.get("room") || "CLUB01").toUpperCase();
+    const paramRoom = params.get("room")?.trim().toUpperCase();
+    if (paramRoom) return paramRoom;
+    return loadPersistedActiveRoom()?.roomId || "CLUB01";
   });
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
@@ -219,6 +266,7 @@ export default function App() {
     name: string;
     avatar: string;
   } | null>(null);
+  const autoRejoinGenRef = useRef<number>(0);
   const lobbyFadeTimerRef = useRef<number | null>(null);
   const prevIsLobbyRef = useRef<boolean>(true);
   const prevPhaseRef = useRef<string>("waiting");
@@ -327,7 +375,9 @@ export default function App() {
         lobbyFadeTimerRef.current = null;
       }
       setLobbyFadingOut(false);
+      autoRejoinGenRef.current += 1;
       joinedRoomRef.current = null;
+      clearPersistedActiveRoom();
       setTable(null);
       setChatMessages([]);
       setBotChatStatus({
@@ -808,11 +858,14 @@ export default function App() {
       setChatMessages([]);
       setLastNudge(null);
       setErrorMsg(null);
-      joinedRoomRef.current = {
+      autoRejoinGenRef.current += 1;
+      const roomSession = {
         roomId: cleanRoom,
         name: cleanName,
         avatar: cleanAvatar,
       };
+      joinedRoomRef.current = roomSession;
+      savePersistedActiveRoom(roomSession);
       const authToken =
         localStorage.getItem("velvet_holdem_auth_token") ?? undefined;
       sendWs({
@@ -833,6 +886,52 @@ export default function App() {
     },
     [sendWs, profile, equippedPref],
   );
+
+  // Auto-rejoin last active room on mobile/desktop refresh (only after verifying room still exists
+  // so stale localStorage entries never silently recreate deleted custom rooms).
+  const autoRejoinAttemptedRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (autoRejoinAttemptedRef.current) return;
+    autoRejoinAttemptedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("handoff")?.trim() || params.get("room")?.trim()) return;
+    const saved = loadPersistedActiveRoom();
+    if (!saved) return;
+    const genAtStart = autoRejoinGenRef.current;
+
+    void fetch(getApiUrl(`/api/rooms/${encodeURIComponent(saved.roomId)}`))
+      .then((res) => {
+        if (autoRejoinGenRef.current !== genAtStart || joinedRoomRef.current) return;
+        if (res.status === 404) {
+          clearPersistedActiveRoom();
+          return;
+        }
+        if (!res.ok) return;
+        joinedRoomRef.current = saved;
+        setActiveRoomId(saved.roomId);
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          const authToken =
+            localStorage.getItem("velvet_holdem_auth_token") ?? undefined;
+          sendWs({
+            type: "join_room",
+            roomId: saved.roomId,
+            playerId: playerIdRef.current,
+            seatSecret: seatSecretRef.current,
+            authToken,
+            playerName: saved.name,
+            avatar: saved.avatar,
+            achievements: latestAchievementsRef.current.achievements,
+            achievementDates: latestAchievementsRef.current.achievementDates,
+            equippedAchievement:
+              latestAchievementsRef.current.equippedAchievement,
+          });
+        }
+      })
+      .catch(() => {
+        // Keep persisted room for next manual refresh if offline transiently
+      });
+  }, [sendWs]);
 
   // Auto-claim one-time QR handoff token when arriving via ?handoff=<token>
   const handoffTokenAttemptedRef = useRef<boolean>(false);
@@ -1030,11 +1129,14 @@ export default function App() {
       setActiveRoomId(cleanRoom);
       setChatMessages([]);
       setLastNudge(null);
-      joinedRoomRef.current = {
+      autoRejoinGenRef.current += 1;
+      const roomSession = {
         roomId: cleanRoom,
         name: cleanName,
         avatar: cleanAvatar,
       };
+      joinedRoomRef.current = roomSession;
+      savePersistedActiveRoom(roomSession);
       if (profile) {
         void updatePreferences({ displayName: cleanName, avatar: cleanAvatar });
       }
@@ -1242,7 +1344,9 @@ export default function App() {
       lobbyFadeTimerRef.current = null;
     }
     setLobbyFadingOut(false);
+    autoRejoinGenRef.current += 1;
     joinedRoomRef.current = null;
+    clearPersistedActiveRoom();
     sendWs({ type: "leave_room" });
     setTable(null);
     setChatMessages([]);

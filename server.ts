@@ -37,6 +37,16 @@ import {
   evictReplacedSession,
   secretsMatch,
 } from "./server/roomAuth";
+import {
+  EMPTY_ROOM_IDLE_TTL_MS,
+  getDisconnectGraceMs,
+  isRestorableRoomSnapshot,
+  parseRoomSnapshot,
+  prepareRestoredTableState,
+  resolveOrPersistHandoffSecret,
+  saveRoomSnapshotToDb,
+  type PersistedRoomSnapshot,
+} from "./server/roomPersistence";
 import { buildSessionReviewSummary } from "./src/shared/sessionReview";
 import {
   addPlayerToTable,
@@ -148,7 +158,6 @@ const ALLOWED_CORS_ORIGINS =
       );
 
 const MAX_CUSTOM_ROOMS = 60;
-const EMPTY_ROOM_IDLE_TTL_MS = 30 * 60 * 1000;
 const AFK_MAX_CONSECUTIVE_TIMEOUTS = 3;
 const SERVER_STARTED_AT = Date.now();
 
@@ -296,7 +305,10 @@ const pinTakeoverLimiter = new SlidingWindowRateLimiter({
   windowMs: 5 * 60 * 1000,
 });
 const deviceHandoff = new DeviceHandoffManager(
-  process.env.HANDOFF_HMAC_SECRET || process.env.SESSION_SECRET,
+  resolveOrPersistHandoffSecret(
+    sharedDb,
+    process.env.HANDOFF_HMAC_SECRET || process.env.SESSION_SECRET,
+  ),
 );
 
 const serverBuildInfo = loadServerBuildInfo([
@@ -314,6 +326,179 @@ const updateManager = new UpdateManager({
 const rooms = new Map<string, RoomContext>();
 const sessions = new Map<WebSocket, ClientSession>();
 const disconnectTimers = new Map<string, NodeJS.Timeout>();
+const roomSnapshotTimers = new Map<string, NodeJS.Timeout>();
+const dirtySnapshotRooms = new Set<string>();
+
+function buildRoomSnapshot(ctx: RoomContext): PersistedRoomSnapshot {
+  const roomId = ctx.state.roomId;
+  return {
+    version: 1,
+    roomId,
+    tableName: ctx.tableName,
+    createdAt: ctx.createdAt,
+    lastActivityAt: ctx.lastActivityAt,
+    isDefault: ctx.isDefault,
+    creatorId: ctx.creatorId,
+    creatorSecret: ctx.creatorSecret,
+    state: ctx.state,
+    chatHistory: ctx.chatHistory,
+    seatSecrets: Object.fromEntries(ctx.seatSecrets.entries()),
+    playerUids: Object.fromEntries(ctx.playerUids.entries()),
+    departedChips: Object.fromEntries(ctx.departedChips.entries()),
+    departedContributors: ctx.departedContributors,
+    consecutiveTimeouts: Object.fromEntries(ctx.consecutiveTimeouts.entries()),
+    botStats: Object.fromEntries(ctx.botStats.entries()),
+    handRecordedForHandNumber: ctx.handRecordedForHandNumber,
+    seatPins: deviceHandoff.exportRoomPins(roomId),
+  };
+}
+
+function flushRoomSnapshotNow(ctx: RoomContext): void {
+  const roomId = ctx.state.roomId;
+  const pending = roomSnapshotTimers.get(roomId);
+  if (pending) {
+    clearTimeout(pending);
+    roomSnapshotTimers.delete(roomId);
+  }
+  dirtySnapshotRooms.delete(roomId);
+  saveRoomSnapshotToDb(sharedDb, buildRoomSnapshot(ctx));
+}
+
+function scheduleRoomSnapshot(ctx: RoomContext): void {
+  const roomId = ctx.state.roomId;
+  dirtySnapshotRooms.add(roomId);
+  if (roomSnapshotTimers.has(roomId)) return;
+  const timer = setTimeout(() => {
+    roomSnapshotTimers.delete(roomId);
+    const live = rooms.get(roomId);
+    if (!live) {
+      dirtySnapshotRooms.delete(roomId);
+      return;
+    }
+    dirtySnapshotRooms.delete(roomId);
+    saveRoomSnapshotToDb(sharedDb, buildRoomSnapshot(live));
+  }, 250);
+  timer.unref?.();
+  roomSnapshotTimers.set(roomId, timer);
+}
+
+function flushAllDirtySnapshots(): void {
+  for (const roomId of Array.from(dirtySnapshotRooms)) {
+    const live = rooms.get(roomId);
+    if (live) {
+      flushRoomSnapshotNow(live);
+    } else {
+      dirtySnapshotRooms.delete(roomId);
+    }
+  }
+}
+
+function scheduleDisconnectedSeatRemoval(
+  ctx: RoomContext,
+  playerId: string,
+): void {
+  const roomId = ctx.state.roomId;
+  const key = `${roomId}:${playerId}`;
+  const existingTimer = disconnectTimers.get(key);
+  if (existingTimer) clearTimeout(existingTimer);
+
+  const graceMs = getDisconnectGraceMs(deviceHandoff.hasSeatPin(roomId, playerId));
+  disconnectTimers.set(
+    key,
+    setTimeout(() => {
+      disconnectTimers.delete(key);
+      const live = rooms.get(roomId);
+      if (!live) return;
+      const stillDisconnected = live.state.players.find(
+        (p) => p.id === playerId && !p.connected,
+      );
+      if (stillDisconnected) {
+        recordMidHandDeparture(live, playerId);
+        rememberDepartedPlayerChips(live, playerId);
+        removePlayerFromTable(live.state, playerId);
+        live.seatSecrets.delete(playerId);
+        live.playerUids.delete(playerId);
+        live.consecutiveTimeouts.delete(playerId);
+        deviceHandoff.clearSeat(roomId, playerId);
+        forgetRead(live.opponentProfiler, playerId);
+        live.opponentProfiler.resetPlayer(playerId);
+        live.botPsychology.resetBot(playerId);
+        syncPauseEligibility(live);
+        broadcastRoomState(live);
+        broadcastRoomsList();
+      }
+    }, graceMs),
+  );
+}
+
+function restoreRoomsFromDatabase(): void {
+  const now = Date.now();
+  const rows = sharedDb.listRoomSnapshots();
+  let restoredCount = 0;
+  for (const row of rows) {
+    const snapshot = parseRoomSnapshot(row.snapshotJson);
+    if (!snapshot) {
+      sharedDb.deleteRoomSnapshot(row.roomId);
+      continue;
+    }
+    if (!isRestorableRoomSnapshot(snapshot, now, EMPTY_ROOM_IDLE_TTL_MS)) {
+      sharedDb.deleteRoomSnapshot(snapshot.roomId);
+      continue;
+    }
+
+    const hasServerKey = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
+    const state = prepareRestoredTableState(snapshot.state, now);
+    const ctx: RoomContext = {
+      tableName: snapshot.tableName,
+      createdAt: snapshot.createdAt,
+      lastActivityAt: snapshot.lastActivityAt,
+      isDefault: snapshot.isDefault || snapshot.roomId === "CLUB01",
+      creatorId: snapshot.creatorId,
+      creatorSecret: snapshot.creatorSecret,
+      state,
+      chatHistory: snapshot.chatHistory,
+      seatSecrets: new Map(Object.entries(snapshot.seatSecrets)),
+      playerUids: new Map(Object.entries(snapshot.playerUids)),
+      departedChips: new Map(Object.entries(snapshot.departedChips)),
+      departedContributors: snapshot.departedContributors,
+      consecutiveTimeouts: new Map(Object.entries(snapshot.consecutiveTimeouts)),
+      botStats: new Map(Object.entries(snapshot.botStats)),
+      botTimer: null,
+      allInTimer: null,
+      autoNextTimer: null,
+      botChatTimer: null,
+      botChatEnabled: hasServerKey,
+      deepseekApiKey: null,
+      lastBotChatAt: 0,
+      lastBotChatSpeakerId: null,
+      botChatInFlight: false,
+      handRecordedForHandNumber: snapshot.handRecordedForHandNumber,
+      opponentProfiler: new SessionOpponentProfiler(),
+      botPsychology: new SessionBotPsychology(),
+      instanceId: ++nextRoomInstanceId,
+    };
+
+    rooms.set(snapshot.roomId, ctx);
+    deviceHandoff.importRoomPins(snapshot.roomId, snapshot.seatPins);
+
+    // Give every restored human seat a fresh disconnect grace window after server restart
+    for (const p of ctx.state.players) {
+      if (!p.isBot && !p.connected) {
+        scheduleDisconnectedSeatRemoval(ctx, p.id);
+      }
+    }
+    if (ctx.state.allInRunout && !ctx.state.isPaused) {
+      scheduleAllInStepIfNeeded(ctx);
+    }
+    restoredCount += 1;
+  }
+
+  if (restoredCount > 0) {
+    console.log(
+      `[Velvet Hold'em] Restored ${restoredCount} room snapshot(s) from SQLite.`,
+    );
+  }
+}
 
 function getClientIp(req: express.Request): string {
   if (TRUST_PROXY) {
@@ -551,6 +736,7 @@ function createCustomRoom(params: {
     instanceId: ++nextRoomInstanceId,
   };
   rooms.set(id, ctx);
+  flushRoomSnapshotNow(ctx);
   return { ok: true, ctx };
 }
 
@@ -646,8 +832,15 @@ function deleteRoomById(roomId: string): { ok: boolean; error?: string } {
     }
   }
 
+  const pendingSnapTimer = roomSnapshotTimers.get(id);
+  if (pendingSnapTimer) {
+    clearTimeout(pendingSnapTimer);
+    roomSnapshotTimers.delete(id);
+  }
+  dirtySnapshotRooms.delete(id);
   rooms.delete(id);
   deviceHandoff.clearRoom(id);
+  sharedDb.deleteRoomSnapshot(id);
   broadcastRoomsList();
   return { ok: true };
 }
@@ -1329,6 +1522,7 @@ function broadcastRoomState(ctx: RoomContext): void {
       state.nextHandAt = Date.now() + AUTO_NEXT_HAND_DELAY_MS;
     }
   }
+  scheduleRoomSnapshot(ctx);
 
   for (const session of sessions.values()) {
     const playerId = session.playerId;
@@ -1617,35 +1811,7 @@ function cleanupPlayerFromCurrentRoom(
 
   player.connected = false;
   broadcastRoomState(ctx);
-
-  const key = `${roomId}:${playerId}`;
-  const existingTimer = disconnectTimers.get(key);
-  if (existingTimer) clearTimeout(existingTimer);
-
-  disconnectTimers.set(
-    key,
-    setTimeout(() => {
-      disconnectTimers.delete(key);
-      const stillDisconnected = ctx.state.players.find(
-        (p) => p.id === playerId && !p.connected,
-      );
-      if (stillDisconnected) {
-        recordMidHandDeparture(ctx, playerId);
-        rememberDepartedPlayerChips(ctx, playerId);
-        removePlayerFromTable(ctx.state, playerId);
-        ctx.seatSecrets.delete(playerId);
-        ctx.playerUids.delete(playerId);
-        ctx.consecutiveTimeouts.delete(playerId);
-        deviceHandoff.clearSeat(roomId, playerId);
-        forgetRead(ctx.opponentProfiler, playerId);
-        ctx.opponentProfiler.resetPlayer(playerId);
-        ctx.botPsychology.resetBot(playerId);
-        syncPauseEligibility(ctx);
-        broadcastRoomState(ctx);
-        broadcastRoomsList();
-      }
-    }, 60_000),
-  );
+  scheduleDisconnectedSeatRemoval(ctx, playerId);
 }
 
 async function startServer() {
@@ -2381,31 +2547,9 @@ async function startServer() {
     );
     if (seated) {
       seated.connected = false;
-      disconnectTimers.set(
-        key,
-        setTimeout(() => {
-          disconnectTimers.delete(key);
-          const stillDisconnected = ctx.state.players.find(
-            (p) => p.id === targetPlayerId && !p.connected,
-          );
-          if (stillDisconnected) {
-            recordMidHandDeparture(ctx, targetPlayerId);
-            rememberDepartedPlayerChips(ctx, targetPlayerId);
-            removePlayerFromTable(ctx.state, targetPlayerId);
-            ctx.seatSecrets.delete(targetPlayerId);
-            ctx.playerUids.delete(targetPlayerId);
-            ctx.consecutiveTimeouts.delete(targetPlayerId);
-            deviceHandoff.clearSeat(roomId, targetPlayerId);
-            forgetRead(ctx.opponentProfiler, targetPlayerId);
-            ctx.opponentProfiler.resetPlayer(targetPlayerId);
-            ctx.botPsychology.resetBot(targetPlayerId);
-            syncPauseEligibility(ctx);
-            broadcastRoomState(ctx);
-            broadcastRoomsList();
-          }
-        }, 60_000),
-      );
+      scheduleDisconnectedSeatRemoval(ctx, targetPlayerId);
     }
+    flushRoomSnapshotNow(ctx);
 
     return { seatSecret: newSecret };
   };
@@ -2526,6 +2670,7 @@ async function startServer() {
     }
 
     broadcastRoomState(ctx);
+    flushRoomSnapshotNow(ctx);
     res.json({ ok: true, hasPin: result.hasPin });
   });
 
@@ -3950,6 +4095,7 @@ async function startServer() {
     for (const ctx of rooms.values()) {
       const { state } = ctx;
       if (state.isPaused) continue;
+      if (!state.players.some((p) => !p.isBot && p.connected)) continue;
       if (
         state.phase !== "waiting" &&
         state.phase !== "showdown" &&
@@ -4013,6 +4159,11 @@ async function startServer() {
     for (const ctx of rooms.values()) {
       clearRoomTimers(ctx);
     }
+    flushAllDirtySnapshots();
+    for (const timer of roomSnapshotTimers.values()) {
+      clearTimeout(timer);
+    }
+    roomSnapshotTimers.clear();
     for (const timer of disconnectTimers.values()) {
       clearTimeout(timer);
     }
@@ -4044,6 +4195,8 @@ async function startServer() {
 
   process.once("SIGTERM", () => gracefulShutdown("SIGTERM"));
   process.once("SIGINT", () => gracefulShutdown("SIGINT"));
+
+  restoreRoomsFromDatabase();
 
   server.listen(PORT, "0.0.0.0", () => {
     console.log(`Velvet Hold'em server running on http://0.0.0.0:${PORT}`);

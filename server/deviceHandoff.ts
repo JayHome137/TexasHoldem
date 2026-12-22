@@ -17,11 +17,13 @@ export interface DeviceHandoffTicket {
   expiresAt: number;
 }
 
-interface SeatPinRecord {
+export interface PersistedSeatPinRecord {
   hash: string;
   salt: string;
   updatedAt: number;
 }
+
+interface SeatPinRecord extends PersistedSeatPinRecord {}
 
 interface PinLockState {
   failures: number;
@@ -273,6 +275,49 @@ export class DeviceHandoffManager {
         this.ticketsByCode.delete(code);
         this.ticketsByToken.delete(t.token);
       }
+    }
+  }
+
+  public exportRoomPins(roomId: string): Record<string, PersistedSeatPinRecord> {
+    const upperRoom = roomId.toUpperCase();
+    const prefix = `${upperRoom}:`;
+    const exported: Record<string, PersistedSeatPinRecord> = {};
+    for (const [key, rec] of this.seatPins.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      const playerId = key.slice(prefix.length);
+      if (playerId) {
+        exported[playerId] = {
+          hash: rec.hash,
+          salt: rec.salt,
+          updatedAt: rec.updatedAt,
+        };
+      }
+    }
+    return exported;
+  }
+
+  public importRoomPins(
+    roomId: string,
+    pins: Record<string, PersistedSeatPinRecord> | null | undefined
+  ): void {
+    if (!pins || typeof pins !== 'object') return;
+    const upperRoom = roomId.toUpperCase();
+    for (const [playerId, rec] of Object.entries(pins)) {
+      if (
+        !playerId ||
+        !rec ||
+        typeof rec.hash !== 'string' ||
+        typeof rec.salt !== 'string' ||
+        !rec.hash ||
+        !rec.salt
+      ) {
+        continue;
+      }
+      this.seatPins.set(this.pinKey(upperRoom, playerId), {
+        hash: rec.hash,
+        salt: rec.salt,
+        updatedAt: typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : Date.now(),
+      });
     }
   }
 
