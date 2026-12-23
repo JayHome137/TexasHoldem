@@ -180,7 +180,7 @@ export function SeatNode({
     return (
       <div
         data-testid={`seat-${player.id}`}
-        className={`relative flex flex-col sm:flex-row items-center sm:items-end justify-center gap-2 sm:gap-3.5 ${
+        className={`relative flex w-full max-w-full flex-col sm:flex-row items-center sm:items-end justify-center gap-2 sm:gap-3.5 ${
           impactFx ? 'z-30' : ''
         } ${isNewlyJoined ? 'animate-seat-enter' : ''}`}
       >
@@ -193,11 +193,11 @@ export function SeatNode({
           />
         )}
 
-        <div className="flex items-end justify-center gap-3 sm:gap-4">
+        <div className="flex max-w-full min-w-0 items-end justify-center gap-3 sm:gap-4">
           {/* Crisp 2D Hero Hole Cards (refined proportion complementing the 3D table) */}
           <div
             data-seat-cards={player.id}
-            className="flex items-center gap-1.5"
+            className="flex shrink-0 items-center gap-1.5"
           >
             {player.holeCards && player.holeCards.length > 0 ? (
               player.holeCards.map((card, idx) => (
@@ -222,7 +222,7 @@ export function SeatNode({
         <div
           data-seat-anchor={player.id}
           data-folded={isFolded ? 'true' : undefined}
-          className={`relative overflow-visible min-w-0 max-w-[238px] sm:min-w-[238px] rounded-md px-2.5 sm:px-3 py-2 sm:py-2.5 backdrop-blur-md transition-all ${
+          className={`relative overflow-visible min-w-0 max-w-[min(320px,calc(100vw-138px))] sm:min-w-[252px] sm:max-w-[clamp(252px,42vw,400px)] rounded-md px-2.5 sm:px-3 py-2 sm:py-2.5 backdrop-blur-md transition-all ${
             impactFx ? 'z-30' : ''
           } ${
             isWinner
@@ -319,7 +319,7 @@ export function SeatNode({
             </div>
           )}
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3">
             {/* Self Avatar: Clean portrait with zero overlapping corner clutter */}
             <div className="relative shrink-0 overflow-visible">
               <AvatarImpactBubbleCanvas
@@ -420,19 +420,22 @@ export function SeatNode({
                 </div>
               </div>
 
-              <div className="mt-1 flex items-center justify-between gap-2">
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                 <span
-                  className={`font-mono-num text-sm sm:text-base font-bold ${
+                  className={`font-mono-num text-sm sm:text-base font-bold whitespace-nowrap ${
                     isFolded ? 'text-[#7C847F]' : 'text-[#E8CF96]'
                   }`}
                 >
                   {player.chips.toLocaleString()}
                 </span>
                 {isFolded ? null : isTurn && hasTimedTurn ? (
-                  <span className="inline-flex items-center gap-1.5 font-mono-num text-xs font-semibold">
+                  <span
+                    data-testid="hero-turn-countdown"
+                    className="ml-auto inline-flex max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-0 whitespace-nowrap font-mono-num text-[11px] sm:text-xs font-semibold"
+                  >
                     {player.currentBet > 0 && (
-                      <span className="text-[11px] font-normal text-[#9AA5A0]">
-                        注 {player.currentBet}
+                      <span className="text-[10.5px] sm:text-[11px] font-normal text-[#9AA5A0]">
+                        注 {player.currentBet.toLocaleString()}
                       </span>
                     )}
                     <span
@@ -444,27 +447,27 @@ export function SeatNode({
                     </span>
                   </span>
                 ) : isTurn ? (
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#E8CF96]">
+                  <span className="ml-auto inline-flex max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-0 whitespace-nowrap text-[11px] sm:text-xs font-semibold text-[#E8CF96]">
                     {player.currentBet > 0 && (
-                      <span className="font-mono-num text-[11px] font-normal text-[#9AA5A0]">
-                        注 {player.currentBet}
+                      <span className="font-mono-num text-[10.5px] sm:text-[11px] font-normal text-[#9AA5A0]">
+                        注 {player.currentBet.toLocaleString()}
                       </span>
                     )}
                     <span>行动中</span>
                   </span>
                 ) : isWinner && winAmount ? (
-                  <span className="font-mono-num text-xs font-semibold text-[#8CC9AA]">
-                    +{winAmount}
+                  <span className="ml-auto whitespace-nowrap font-mono-num text-xs font-semibold text-[#8CC9AA]">
+                    +{winAmount.toLocaleString()}
                   </span>
                 ) : player.currentBet > 0 ? (
-                  <span className="inline-flex items-center gap-1 font-mono-num text-[11px] text-[#9AA5A0]">
+                  <span className="ml-auto inline-flex items-center gap-1 whitespace-nowrap font-mono-num text-[11px] text-[#9AA5A0]">
                     <span className="md:hidden">
                       <ChipStackVisual2D amount={player.currentBet} maxLayers={4} />
                     </span>
-                    <span>下注 {player.currentBet}</span>
+                    <span>下注 {player.currentBet.toLocaleString()}</span>
                   </span>
                 ) : player.lastActionLabel ? (
-                  <span className="text-[11px] text-[#9AA5A0]">{player.lastActionLabel}</span>
+                  <span className="ml-auto whitespace-nowrap text-[11px] text-[#9AA5A0]">{player.lastActionLabel}</span>
                 ) : null}
               </div>
             </div>
