@@ -72,7 +72,7 @@ test('Squid Game defaults to OFF and leaves normal Holdem untouched', () => {
   assert.equal(view.players[0].squidParticipant, undefined);
 });
 
-test('sanitizeSquidGameConfig clamps extraSquidsK (3..6), bountyValue, baseMultiplier, and sorts tiers', () => {
+test('sanitizeSquidGameConfig clamps extraSquidsK (3..4), bountyValue, baseMultiplier, and sorts tiers', () => {
   const cfg = sanitizeSquidGameConfig({
     enabled: true,
     mode: 'multi_n_plus_k',
@@ -87,7 +87,7 @@ test('sanitizeSquidGameConfig clamps extraSquidsK (3..6), bountyValue, baseMulti
       { minSquids: 6, multiplier: 3 }, // non-increasing vs 4x -> dropped
     ],
   });
-  assert.equal(cfg.extraSquidsK, 6);
+  assert.equal(cfg.extraSquidsK, 4);
   assert.equal(cfg.bountyValue, 2.5);
   assert.equal(cfg.baseMultiplier, 2);
   assert.equal(computeSquidUnitChipValue(cfg, 20), 100); // 2.5 * 20 * 2
@@ -97,6 +97,22 @@ test('sanitizeSquidGameConfig clamps extraSquidsK (3..6), bountyValue, baseMulti
       [3, 2],
       [5, 4],
       [7, 8],
+    ]
+  );
+
+  // Switching to N+4 with default preset auto-loads 3/5/7/9 -> 2/4/8/16x
+  const n4Default = sanitizeSquidGameConfig({
+    enabled: true,
+    mode: 'multi_n_plus_k',
+    extraSquidsK: 4,
+  });
+  assert.deepEqual(
+    n4Default.tiers.map((t) => [t.minSquids, t.multiplier]),
+    [
+      [3, 2],
+      [5, 4],
+      [7, 8],
+      [9, 16],
     ]
   );
 
@@ -182,11 +198,20 @@ test('Multi-Squid N+k tiered edition: must deal all N+k squids and applies whole
   });
   const totalBefore = totalTableChips(state);
 
-  // Give p1 5 squids (4x -> 5 * 4 * 20 = 400 per loser)
+  // Hand 1 (first pot double in N+3): p1 gets 2 squids, remaining 5/7
+  playHandToSoleWinner(state, 'p1', 1000);
+  assert.equal(state.squidGame?.counts.p1, 2);
+  assert.equal(state.squidGame?.lastAward?.firstPotDouble, true);
+  assert.equal(state.squidGame?.lastAward?.awardedCount, 2);
+  // 0 -> 2 crosses 1st squid -> mandatory reveal!
+  assert.equal(state.squidGame?.lastAward?.forcedReveal, true);
+  assert.equal(state.players.find((p) => p.id === 'p1')!.revealed, true);
+
+  // Give p1 3 more squids -> total 5 (4x -> 5 * 4 * 20 = 400 per loser)
   // Give p2 2 squids (1x -> 2 * 1 * 20 = 40 per loser)
   // p3 and p4 have 0 squids (both are losers!)
-  for (let i = 0; i < 5; i++) {
-    playHandToSoleWinner(state, 'p1', 1000 + i * 1000);
+  for (let i = 0; i < 3; i++) {
+    playHandToSoleWinner(state, 'p1', 2000 + i * 1000);
   }
   // Still 2 squids left -> MUST NOT settle yet!
   assert.equal(state.squidGame?.roundActive, true);
@@ -223,7 +248,7 @@ test('Multi-Squid N+k tiered edition: must deal all N+k squids and applies whole
   assert.equal(totalTableChips(state), totalBefore);
 });
 
-test('Multi-Squid N+k 7-squid sweep applies whole-stack 8x multiplier (7 * 8 = 56 units per loser)', () => {
+test('Multi-Squid N+4 7-squid sweep applies first+last bonus units (+2) then whole-stack 8x multiplier (Option A)', () => {
   const state = createSeatedTable(
     3,
     {
@@ -240,7 +265,24 @@ test('Multi-Squid N+k 7-squid sweep applies whole-stack 8x multiplier (7 * 8 = 5
   );
   const totalBefore = totalTableChips(state);
 
-  for (let i = 0; i < 7; i++) {
+  // Hand 1: p1 gets 1st squid (+1 bonus unit, forced reveal)
+  playHandToSoleWinner(state, 'p1', 1000);
+  assert.equal(state.squidGame?.firstSquidHolderId, 'p1');
+  assert.equal(state.squidGame?.lastAward?.firstSquidBonus, true);
+  assert.equal(state.squidGame?.lastAward?.forcedReveal, true);
+  assert.equal(state.players.find((p) => p.id === 'p1')!.revealed, true);
+
+  // Hand 2: p1 gets 2nd squid -> NOT forced reveal
+  playHandToSoleWinner(state, 'p1', 2000);
+  assert.equal(state.squidGame?.lastAward?.forcedReveal, undefined);
+  assert.equal(state.players.find((p) => p.id === 'p1')!.revealed, false);
+
+  // Hand 3: p1 gets 3rd squid -> forced reveal!
+  playHandToSoleWinner(state, 'p1', 3000);
+  assert.equal(state.squidGame?.lastAward?.forcedReveal, true);
+  assert.equal(state.players.find((p) => p.id === 'p1')!.revealed, true);
+
+  for (let i = 3; i < 7; i++) {
     playHandToSoleWinner(state, 'p1', 1000 + i * 1000);
   }
 
@@ -248,12 +290,59 @@ test('Multi-Squid N+k 7-squid sweep applies whole-stack 8x multiplier (7 * 8 = 5
   assert.ok(report);
   assert.equal(report.loserCount, 2);
   assert.equal(report.winnerCount, 1);
-  // 7 squids * 8x * 10 = 560 per loser -> 2 losers pay 1120 total
-  assert.equal(report.players.find((p) => p.playerId === 'p1')!.tierMultiplier, 8);
-  assert.equal(report.players.find((p) => p.playerId === 'p1')!.actualNet, 1120);
-  assert.equal(report.players.find((p) => p.playerId === 'p2')!.actualNet, -560);
-  assert.equal(report.players.find((p) => p.playerId === 'p3')!.actualNet, -560);
+  // Option A: 7 actual + 2 bonus (first+last) = 9 effective units * 8x * 10 = 720 per loser -> 1440 total
+  const p1Sum = report.players.find((p) => p.playerId === 'p1')!;
+  assert.equal(p1Sum.squidCount, 7);
+  assert.equal(p1Sum.bonusUnits, 2);
+  assert.equal(p1Sum.effectiveUnits, 9);
+  assert.equal(p1Sum.isFirstSquidHolder, true);
+  assert.equal(p1Sum.isLastSquidHolder, true);
+  assert.equal(p1Sum.tierMultiplier, 8);
+  assert.equal(p1Sum.actualNet, 1440);
+  assert.equal(report.players.find((p) => p.playerId === 'p2')!.actualNet, -720);
+  assert.equal(report.players.find((p) => p.playerId === 'p3')!.actualNet, -720);
   assert.equal(totalTableChips(state), totalBefore);
+});
+
+test('N+4 Option A first squid bonus + 2 normal squids = (3+1)*2x = 8x unit value, and 9 squids hits 16x tier', () => {
+  const state = createSeatedTable(
+    6,
+    {
+      squidGame: {
+        enabled: true,
+        mode: 'multi_n_plus_k',
+        extraSquidsK: 4, // N+4 = 10 squids
+        bountyUnit: 'chips',
+        bountyValue: 10,
+        baseMultiplier: 1,
+      },
+    },
+    10_000
+  );
+  const totalBefore = totalTableChips(state);
+
+  // p1 wins 1st squid (+1 bonus) + 2 more -> 3 actual + 1 bonus = 4 effective @ 2x = 80 per loser
+  for (let i = 0; i < 3; i++) {
+    playHandToSoleWinner(state, 'p1', 1000 + i * 1000);
+  }
+  // p2 wins remaining 7 squids (incl. last squid -> +1 bonus) -> 7 actual + 1 bonus = 8 effective @ 8x = 640 per loser
+  for (let i = 0; i < 7; i++) {
+    playHandToSoleWinner(state, 'p2', 4000 + i * 1000);
+  }
+  const report = state.squidGame?.lastSettlement;
+  assert.ok(report);
+  const p1 = report.players.find((p) => p.playerId === 'p1')!;
+  const p2 = report.players.find((p) => p.playerId === 'p2')!;
+  assert.equal(p1.effectiveUnits, 4);
+  assert.equal(p1.tierMultiplier, 2);
+  assert.equal(p1.actualNet, 80 * 4); // 4 losers (p3..p6)
+  assert.equal(p2.effectiveUnits, 8);
+  assert.equal(p2.tierMultiplier, 8);
+  assert.equal(p2.actualNet, 640 * 4);
+  assert.equal(totalTableChips(state), totalBefore);
+
+  // 9-squid tier check -> 16x
+  assert.equal(getSquidTierMultiplier(9, state.squidGame!.config), 16);
 });
 
 test('Multi-Squid N+k all-safe round (0 losers after all N+k dealt) settles cleanly with 0 transfers', () => {
@@ -270,16 +359,15 @@ test('Multi-Squid N+k all-safe round (0 losers after all N+k dealt) settles clea
   });
   const totalBefore = totalTableChips(state);
 
-  playHandToSoleWinner(state, 'p1', 1000);
+  playHandToSoleWinner(state, 'p1', 1000); // N+3 first pot double -> 2 squids
   playHandToSoleWinner(state, 'p2', 2000);
   playHandToSoleWinner(state, 'p3', 3000);
-  // All 3 players already have 1 squid, yet endOnAllSafe=false & remainingSquids = 3 -> MUST NOT settle early!
+  // All 3 players already have >=1 squid, yet endOnAllSafe=false & remainingSquids = 2 -> MUST NOT settle early!
   assert.equal(state.squidGame?.roundActive, true);
-  assert.equal(state.squidGame?.remainingSquids, 3);
+  assert.equal(state.squidGame?.remainingSquids, 2);
 
-  playHandToSoleWinner(state, 'p1', 4000);
-  playHandToSoleWinner(state, 'p2', 5000);
-  playHandToSoleWinner(state, 'p3', 6000);
+  playHandToSoleWinner(state, 'p2', 4000);
+  playHandToSoleWinner(state, 'p3', 5000);
   assert.equal(state.squidGame?.roundActive, false);
   const report = state.squidGame?.lastSettlement;
   assert.ok(report);
@@ -301,10 +389,10 @@ test('Split pot awards NO squid and rolls over to stack next hand (2, 3...) capp
       baseMultiplier: 1,
     },
   });
-  // Hand 1: p1 wins 1 squid (remaining 5/6)
+  // Hand 1 (N+3 first pot double): p1 wins 2 squids (remaining 4/6)
   playHandToSoleWinner(state, 'p1', 1000);
-  assert.equal(state.squidGame?.counts.p1, 1);
-  assert.equal(state.squidGame?.remainingSquids, 5);
+  assert.equal(state.squidGame?.counts.p1, 2);
+  assert.equal(state.squidGame?.remainingSquids, 4);
   assert.equal(state.squidGame?.carryoverSquids, 0);
 
   // Hand 2: split pot -> awards 0 squids, carryover becomes 1 (next hand worth 2 squids!)
@@ -315,23 +403,25 @@ test('Split pot awards NO squid and rolls over to stack next hand (2, 3...) capp
     { playerId: 'p2', playerName: 'Player2', amount: 100, handName: '顺子', bestCards: [], netChange: 0 },
   ];
   assert.equal(processSquidGameOnHandEnd(state, 2500), null);
-  assert.equal(state.squidGame?.remainingSquids, 5);
+  assert.equal(state.squidGame?.remainingSquids, 4);
   assert.equal(state.squidGame?.carryoverSquids, 1);
   assert.equal(state.squidGame?.lastAward?.awarded, false);
   assert.equal(state.squidGame?.lastAward?.reason, 'split_pot');
   assert.equal(state.squidGame?.lastAward?.carryoverAfter, 1);
 
-  // Hand 3: p1 wins sole pot -> receives 2 squids at once! Jumps 1 -> 3 squids and unlocks 2x tier immediately!
+  // Hand 3: p1 wins sole pot -> receives 2 squids at once! Jumps 2 -> 4 squids and unlocks 2x tier immediately!
   playHandToSoleWinner(state, 'p1', 3000);
-  assert.equal(state.squidGame?.counts.p1, 3);
-  assert.equal(state.squidGame?.remainingSquids, 3);
+  assert.equal(state.squidGame?.counts.p1, 4);
+  assert.equal(state.squidGame?.remainingSquids, 2);
   assert.equal(state.squidGame?.carryoverSquids, 0);
   assert.equal(state.squidGame?.lastAward?.awarded, true);
   assert.equal(state.squidGame?.lastAward?.awardedCount, 2);
   assert.equal(state.squidGame?.lastAward?.tierMultiplier, 2);
   assert.equal(state.squidGame?.lastAward?.tierUnlocked, true);
+  // Crossing 3rd squid (2 -> 4) triggers mandatory reveal!
+  assert.equal(state.squidGame?.lastAward?.forcedReveal, true);
 
-  // Consecutive splits (2 in a row) while remainingSquids = 3 -> carryover caps at 2 (next hand worth 3 squids)
+  // Consecutive splits while remainingSquids = 2 -> carryover caps at 1 (cannot exceed remaining 2 squids)
   for (let i = 0; i < 3; i++) {
     startNewHand(state, () => 0.3, 4000 + i * 1000);
     state.phase = 'showdown';
@@ -341,18 +431,47 @@ test('Split pot awards NO squid and rolls over to stack next hand (2, 3...) capp
     ];
     processSquidGameOnHandEnd(state, 4500 + i * 1000);
   }
-  // Capped at remainingSquids - 1 = 2 (cannot exceed remaining 3 squids)
-  assert.equal(state.squidGame?.carryoverSquids, 2);
+  assert.equal(state.squidGame?.carryoverSquids, 1);
 
-  // Next sole win by p2 takes all 3 remaining squids and settles the round!
+  // Next sole win by p2 takes all 2 remaining squids and settles the round!
   const chipsBefore = totalTableChips(state);
   playHandToSoleWinner(state, 'p2', 8000);
   assert.equal(state.squidGame?.roundActive, false);
   assert.equal(state.squidGame?.carryoverSquids, 0);
-  assert.equal(state.squidGame?.lastAward?.awardedCount, 3);
-  assert.equal(state.squidGame?.lastSettlement?.players.find((p) => p.playerId === 'p2')?.squidCount, 3);
-  assert.equal(state.squidGame?.lastSettlement?.players.find((p) => p.playerId === 'p2')?.tierMultiplier, 2);
+  assert.equal(state.squidGame?.lastAward?.awardedCount, 2);
+  assert.equal(state.squidGame?.lastSettlement?.players.find((p) => p.playerId === 'p2')?.squidCount, 2);
+  assert.equal(state.squidGame?.lastSettlement?.players.find((p) => p.playerId === 'p2')?.tierMultiplier, 1);
   assert.equal(totalTableChips(state), chipsBefore);
+});
+
+test('N+3 Hand 1 split pot + Hand 2 sole win grants 3 squids (2 first-pot double + 1 carryover) and forces reveal', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'multi_n_plus_k',
+      extraSquidsK: 3, // N+3 = 6 squids
+      bountyUnit: 'chips',
+      bountyValue: 20,
+      baseMultiplier: 1,
+    },
+  });
+  startNewHand(state, () => 0.3, 1000);
+  state.phase = 'showdown';
+  state.winners = [
+    { playerId: 'p1', playerName: 'Player1', amount: 100, handName: '顺子', bestCards: [], netChange: 0 },
+    { playerId: 'p2', playerName: 'Player2', amount: 100, handName: '顺子', bestCards: [], netChange: 0 },
+  ];
+  processSquidGameOnHandEnd(state, 1500);
+  assert.equal(state.squidGame?.squidsDealt, 0);
+  assert.equal(state.squidGame?.carryoverSquids, 1);
+
+  playHandToSoleWinner(state, 'p1', 2000);
+  assert.equal(state.squidGame?.counts.p1, 3);
+  assert.equal(state.squidGame?.lastAward?.firstPotDouble, true);
+  assert.equal(state.squidGame?.lastAward?.awardedCount, 3);
+  assert.equal(state.squidGame?.lastAward?.tierMultiplier, 2);
+  assert.equal(state.squidGame?.lastAward?.forcedReveal, true);
+  assert.equal(state.players.find((p) => p.id === 'p1')!.revealed, true);
 });
 
 test('Classic N-1 split pot awards NO squid and does not exceed max 1 squid per player', () => {
@@ -483,12 +602,12 @@ test('rebindPlayerIdInTable migrates Squid Game participantIds, counts, and sett
     },
   });
   playHandToSoleWinner(state, 'p1', 1000);
-  assert.equal(state.squidGame?.counts.p1, 1);
+  assert.equal(state.squidGame?.counts.p1, 2);
 
   const ok = rebindPlayerIdInTable(state, 'p1', 'p1_reconnected');
   assert.equal(ok, true);
   assert.equal(state.squidGame?.counts.p1, undefined);
-  assert.equal(state.squidGame?.counts.p1_reconnected, 1);
+  assert.equal(state.squidGame?.counts.p1_reconnected, 2);
   assert.equal(state.squidGame?.participantIds.includes('p1_reconnected'), true);
   assert.equal(state.squidGame?.lastAward?.awardedPlayerId, 'p1_reconnected');
 });
@@ -556,7 +675,7 @@ test('Deadlock guard settles/cancels round when all original participants bust w
   });
   playHandToSoleWinner(state, 'p1', 1000);
   assert.equal(state.squidGame?.roundActive, true);
-  assert.equal(state.squidGame?.counts.p1, 1);
+  assert.equal(state.squidGame?.counts.p1, 2); // N+3 first pot double
 
   // Two newcomers join mid-round; original participants p1 and p2 both bust to 0 chips
   addPlayerToTable(state, { id: 'p3', name: 'Newcomer3' });
@@ -619,6 +738,29 @@ test('Multi-Squid N+k with default endOnAllSafe=true settles immediately once al
   assert.equal(state.squidGame?.lastSettlement?.totalTransferred, 0);
 });
 
+test('N+4 early all-safe wash does NOT grant fake last-squid bonus when remaining squids were not dealt', () => {
+  const state = createSeatedTable(3, {
+    squidGame: {
+      enabled: true,
+      mode: 'multi_n_plus_k',
+      extraSquidsK: 4, // N+4 = 7 squids
+      bountyUnit: 'chips',
+      bountyValue: 50,
+      baseMultiplier: 1,
+      endOnAllSafe: true,
+    },
+  });
+  playHandToSoleWinner(state, 'p1', 1000); // 1st squid bonus
+  playHandToSoleWinner(state, 'p2', 2000);
+  playHandToSoleWinner(state, 'p3', 3000); // triggers early wash with 4 undealt
+  const report = state.squidGame?.lastSettlement;
+  assert.ok(report);
+  assert.equal(report.allSafe, true);
+  assert.equal(report.totalTransferred, 0);
+  assert.equal(report.players.find((p) => p.playerId === 'p1')?.isFirstSquidHolder, true);
+  assert.equal(report.players.find((p) => p.playerId === 'p3')?.isLastSquidHolder, false);
+});
+
 test('Side-pot multi-winner awards squid to the sole Main-Pot strongest-hand winner instead of treating as split pot', () => {
   const state = createSeatedTable(3, {
     squidGame: {
@@ -664,9 +806,10 @@ test('Side-pot multi-winner awards squid to the sole Main-Pot strongest-hand win
     },
   ];
   processSquidGameOnHandEnd(state, 1500);
-  assert.equal(state.squidGame?.counts.p1, 1);
+  assert.equal(state.squidGame?.counts.p1, 2); // N+3 first pot double -> 2 squids
   assert.equal(state.squidGame?.counts.p2, 0);
   assert.equal(state.squidGame?.carryoverSquids, 0);
   assert.equal(state.squidGame?.lastAward?.awarded, true);
   assert.equal(state.squidGame?.lastAward?.awardedPlayerId, 'p1');
+  assert.equal(state.squidGame?.lastAward?.firstPotDouble, true);
 });

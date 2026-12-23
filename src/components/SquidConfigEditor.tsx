@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import {
-  DEFAULT_SQUID_TIERS,
+  DEFAULT_SQUID_TIERS_N3,
+  DEFAULT_SQUID_TIERS_N4,
   SQUID_EXTRA_K_OPTIONS,
+  areSquidTiersEqual,
   computeSquidUnitChipValue,
+  getDefaultSquidTiersForK,
 } from '../shared/squidGame';
 import type { SquidGameConfig, SquidTierRule } from '../shared/types';
 
@@ -142,9 +145,9 @@ export function SquidConfigEditor({
         });
       }
     }
-    // If rows exist but all are left empty, fall back to default 3/5/7 presets on config value
+    // If rows exist but all are left empty, fall back to active mode's default presets on config value
     if (rows.length > 0 && validTiers.length === 0) {
-      patch({ tiers: DEFAULT_SQUID_TIERS.map((t) => ({ ...t })) });
+      patch({ tiers: getDefaultSquidTiersForK(value.extraSquidsK) });
     } else {
       patch({ tiers: validTiers });
     }
@@ -173,7 +176,7 @@ export function SquidConfigEditor({
     if (disabled) return;
     setEditingTiers(true);
     setTierDrafts([{ minText: '', multText: '' }]);
-    patch({ tiers: DEFAULT_SQUID_TIERS.map((t) => ({ ...t })) });
+    patch({ tiers: getDefaultSquidTiersForK(value.extraSquidsK) });
   };
 
   const handleRemoveTier = (idx: number) => {
@@ -187,9 +190,24 @@ export function SquidConfigEditor({
   const handleResetTiers = () => {
     if (disabled) return;
     setEditingTiers(false);
-    const defaults = DEFAULT_SQUID_TIERS.map((t) => ({ ...t }));
+    const defaults = getDefaultSquidTiersForK(value.extraSquidsK);
     setTierDrafts(tiersToDrafts(defaults));
     patch({ tiers: defaults });
+  };
+
+  const handleSelectExtraK = (nextK: 3 | 4) => {
+    if (disabled) return;
+    const isUsingPreset =
+      areSquidTiersEqual(value.tiers, DEFAULT_SQUID_TIERS_N3) ||
+      areSquidTiersEqual(value.tiers, DEFAULT_SQUID_TIERS_N4);
+    if (isUsingPreset) {
+      const nextDefaults = getDefaultSquidTiersForK(nextK);
+      setEditingTiers(false);
+      setTierDrafts(tiersToDrafts(nextDefaults));
+      patch({ extraSquidsK: nextK, tiers: nextDefaults });
+    } else {
+      patch({ extraSquidsK: nextK });
+    }
   };
 
   const hasIncompleteTier = tierDrafts.some(
@@ -272,46 +290,49 @@ export function SquidConfigEditor({
                     : 'border-white/[0.1] bg-[#0B0E10] text-[#9BA5A0] hover:text-white'
                 }`}
               >
-                <div className="text-xs font-semibold">实战 N+k 多鱿鱼阶梯</div>
+                <div className="text-xs font-semibold">多鱿鱼阶梯版</div>
                 <div className="mt-0.5 text-[10px] opacity-80">
-                  可拿多条 · 3/5/7 全量翻倍
+                  N+3 无限 / N+4 十六倍
                 </div>
               </button>
             </div>
           </div>
 
-          {/* N+k Selector */}
+          {/* N+3 / N+4 Selector */}
           {value.mode === 'multi_n_plus_k' && (
             <div>
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1">
                 <span className="text-[11px] font-medium text-[#A1ABA6]">
-                  总鱿鱼数公式（N = 参与人数）
+                  选择版本（N = 参与人数）
                 </span>
                 <span className="font-mono-num text-[11px] text-[#FBCFE8]">
-                  N+{value.extraSquidsK}
-                  {value.extraSquidsK === 3 || value.extraSquidsK === 4 ? '（实战常用）' : ''}
+                  {value.extraSquidsK === 4 ? '16倍全新鱿鱼 (N+4)' : '经典无限鱿鱼 (N+3)'}
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 {SQUID_EXTRA_K_OPTIONS.map((k) => {
                   const active = value.extraSquidsK === k;
-                  const isHot = k === 3 || k === 4;
                   return (
                     <button
                       key={k}
                       type="button"
                       data-testid={`squid-k-${k}`}
                       disabled={disabled}
-                      onClick={() => patch({ extraSquidsK: k })}
-                      className={`touch-manipulation font-mono-num h-8 rounded border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                      onClick={() => handleSelectExtraK(k)}
+                      className={`touch-manipulation rounded border px-2.5 py-2 text-left transition-colors cursor-pointer disabled:opacity-50 ${
                         active
-                          ? 'border-[#F472B6] bg-[#F472B6]/20 text-[#FCE7F3] shadow-[0_0_8px_rgba(244,114,182,0.22)]'
-                          : isHot
-                            ? 'border-white/[0.14] bg-[#0F1114] text-[#D8CFC0] hover:border-white/[0.28] hover:text-white'
-                            : 'border-white/[0.1] bg-[#0B0E10] text-[#949E99] hover:text-white'
+                          ? 'border-[#F472B6] bg-[#F472B6]/18 text-[#FCE7F3] shadow-[0_0_8px_rgba(244,114,182,0.22)]'
+                          : 'border-white/[0.1] bg-[#0B0E10] text-[#9BA5A0] hover:border-white/[0.22] hover:text-white'
                       }`}
                     >
-                      N+{k}
+                      <div className="text-xs font-semibold">
+                        {k === 3 ? 'N+3 · 经典无限' : 'N+4 · 16倍进阶'}
+                      </div>
+                      <div className="mt-0.5 text-[10px] leading-snug opacity-80">
+                        {k === 3
+                          ? '首局得2条 · 3/5/7翻倍 · 1/3强制亮牌'
+                          : '首尾×2价值 · 3/5/7/9最高16x · 1/3亮牌'}
+                      </div>
                     </button>
                   );
                 })}
@@ -467,7 +488,11 @@ export function SquidConfigEditor({
                       <button
                         type="button"
                         onClick={handleResetTiers}
-                        title="恢复默认 3/5/7 → 2x/4x/8x"
+                        title={
+                          value.extraSquidsK === 4
+                            ? '恢复默认 3/5/7/9 → 2x/4x/8x/16x'
+                            : '恢复默认 3/5/7 → 2x/4x/8x'
+                        }
                         className="touch-manipulation inline-flex items-center gap-1 rounded border border-white/[0.1] px-1.5 py-0.5 text-[10px] text-[#9AA5A0] hover:text-white cursor-pointer"
                       >
                         <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
@@ -551,13 +576,19 @@ export function SquidConfigEditor({
                 >
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>
-                    存在未填写的阶梯节点：请手动输入条数与倍率；若留空保存，将自动按默认阶梯（3条→2x / 5条→4x / 7条→8x）执行。
+                    存在未填写的阶梯节点：请手动输入条数与倍率；若留空保存，将自动按默认阶梯（
+                    {value.extraSquidsK === 4
+                      ? '3条→2x / 5条→4x / 7条→8x / 9条→16x'
+                      : '3条→2x / 5条→4x / 7条→8x'}
+                    ）执行。
                   </span>
                 </div>
               )}
 
               <p className="text-[10px] leading-relaxed text-[#7E8984]">
-                全量翻倍口径：例如满 3 条时，手上全部 3 条均按 2x 结算（等价 6 条基础价值）；筹码不足时按应收占比截断分配，严格保证全桌筹码守恒。
+                {value.extraSquidsK === 4
+                  ? '叠加口径：首鱼/尾鱼各额外计 +1 等效基础条，先与实得条数相加再乘个人阶梯倍率（例如首鱼+2普通=4等效条，触发 2x 即 8 倍单价）；拿到第 1 条与第 3 条鱿鱼须强制亮牌。'
+                  : '全量翻倍口径：例如满 3 条时，手上全部 3 条均按 2x 结算；每轮首局独赢主池得 2 条（若此前平分顺延则叠加），拿到第 1 条与第 3 条鱿鱼须强制亮牌。'}
               </p>
             </div>
           )}

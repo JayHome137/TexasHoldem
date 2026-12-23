@@ -121,7 +121,7 @@ export interface SquidTierRule {
 export interface SquidGameConfig {
   enabled: boolean;
   mode: SquidGameMode;
-  extraSquidsK: number; // 3..6 for multi_n_plus_k
+  extraSquidsK: number; // 3 (classic infinite) or 4 (16x advanced) for multi_n_plus_k
   bountyUnit: SquidBountyUnit;
   bountyValue: number;
   baseMultiplier: number;
@@ -143,6 +143,10 @@ export interface SquidLastAward {
   newCount?: number;
   tierMultiplier?: number;
   tierUnlocked?: boolean;
+  firstPotDouble?: boolean;
+  firstSquidBonus?: boolean;
+  lastSquidBonus?: boolean;
+  forcedReveal?: boolean;
 }
 
 export interface SquidSettlementTransfer {
@@ -151,6 +155,8 @@ export interface SquidSettlementTransfer {
   toPlayerId: string;
   toPlayerName: string;
   squidCount: number;
+  bonusUnits?: number;
+  effectiveUnits?: number;
   tierMultiplier: number;
   owedAmount: number;
   paidAmount: number;
@@ -162,6 +168,10 @@ export interface SquidSettlementPlayerSummary {
   playerName: string;
   seatIndex: number;
   squidCount: number;
+  bonusUnits?: number;
+  effectiveUnits?: number;
+  isFirstSquidHolder?: boolean;
+  isLastSquidHolder?: boolean;
   tierMultiplier: number;
   role: 'winner' | 'loser' | 'safe';
   expectedNet: number;
@@ -177,6 +187,7 @@ export interface SquidSettlementReport {
   settledAtHandNumber: number;
   timestamp: number;
   mode: SquidGameMode;
+  extraSquidsK?: number;
   totalSquids: number;
   unitChipValue: number;
   bountyUnit: SquidBountyUnit;
@@ -198,6 +209,10 @@ export interface SquidGameState {
   roundActive: boolean;
   participantIds: string[];
   counts: Record<string, number>;
+  /** N+4 bonus value units from holding the 1st and/or last dealt squid (+1 equivalent base unit each). */
+  bonusUnits?: Record<string, number>;
+  firstSquidHolderId?: string | null;
+  lastSquidHolderId?: string | null;
   totalSquids: number;
   squidsDealt: number;
   remainingSquids: number;

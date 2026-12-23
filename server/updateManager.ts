@@ -191,10 +191,17 @@ export class UpdateManager {
       const tagName = typeof raw.tagName === 'string' ? raw.tagName.trim() : '';
       const latestVersion = normalizeSemver(tagName);
       if (!tagName || !latestVersion) return null;
-      const checkedAt =
+      let checkedAt =
         typeof raw.checkedAt === 'number' && Number.isFinite(raw.checkedAt)
           ? raw.checkedAt
-          : Date.now();
+          : 0;
+      if (!checkedAt) {
+        try {
+          checkedAt = fs.statSync(this.remoteCacheFilePath).mtimeMs;
+        } catch {
+          checkedAt = 0;
+        }
+      }
       const hasUpdate = isVersionNewer(this.buildInfo.version, latestVersion);
       return {
         status: hasUpdate ? 'update_available' : 'up_to_date',
@@ -209,6 +216,41 @@ export class UpdateManager {
       };
     } catch {
       return null;
+    }
+  }
+
+  private resolveHostFallbackCache(
+    forceRefresh: boolean,
+    now: number
+  ): RemoteVersionCheck | null {
+    const cached = this.readHostReleaseCache();
+    if (!cached) return null;
+    // Always trust a cached entry that proves a newer release already exists.
+    if (cached.status === 'update_available') {
+      return cached;
+    }
+    // Never let a potentially stale host `up_to_date` cache mask a forced refresh
+    // or an expired TTL — returning null causes `offline`/`error` so the browser
+    // can verify directly against GitHub / jsDelivr.
+    if (forceRefresh) return null;
+    if (now - cached.checkedAt >= CHECK_CACHE_TTL_MS) return null;
+    return cached;
+  }
+
+  private async fetchWithTimeout(
+    url: string,
+    init: RequestInit,
+    timeoutMs = 4000
+  ): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await this.fetchImpl(url, {
+        ...init,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -229,19 +271,20 @@ export class UpdateManager {
     const webLatestUrl = `https://github.com/${safeOwner}/${safeRepo}/releases/latest`;
     const apiLatestUrl = `https://api.github.com/repos/${safeOwner}/${safeRepo}/releases/latest`;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
     try {
       // Primary: GitHub web redirect (ZERO API rate limit, strictly tracks published Releases)
       try {
-        const webRes = await this.fetchImpl(webLatestUrl, {
-          method: 'GET',
-          redirect: 'manual',
-          headers: {
-            'User-Agent': `velvet-holdem/${this.buildInfo.version}`,
+        const webRes = await this.fetchWithTimeout(
+          webLatestUrl,
+          {
+            method: 'GET',
+            redirect: 'manual',
+            headers: {
+              'User-Agent': `velvet-holdem/${this.buildInfo.version}`,
+            },
           },
-          signal: controller.signal,
-        });
+          4000
+        );
         const location = webRes.headers.get('location') || '';
         const tagMatch = /\/releases\/tag\/([^/?#]+)/.exec(location);
         if (tagMatch?.[1]) {
@@ -310,13 +353,16 @@ export class UpdateManager {
       }
 
       // Secondary: GitHub Releases REST API
-      const res = await this.fetchImpl(apiLatestUrl, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `velvet-holdem/${this.buildInfo.version}`,
+      const res = await this.fetchWithTimeout(
+        apiLatestUrl,
+        {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `velvet-holdem/${this.buildInfo.version}`,
+          },
         },
-        signal: controller.signal,
-      });
+        4000
+      );
       if (res.status === 404) {
         const result: RemoteVersionCheck = {
           status: 'up_to_date',
@@ -328,7 +374,7 @@ export class UpdateManager {
         return result;
       }
       if (!res.ok) {
-        const cachedFromHost = this.readHostReleaseCache();
+        const cachedFromHost = this.resolveHostFallbackCache(forceRefresh, now);
         if (cachedFromHost) {
           this.cachedRemote = cachedFromHost;
           return cachedFromHost;
@@ -380,7 +426,7 @@ export class UpdateManager {
       this.cachedRemote = result;
       return result;
     } catch {
-      const cachedFromHost = this.readHostReleaseCache();
+      const cachedFromHost = this.resolveHostFallbackCache(forceRefresh, now);
       if (cachedFromHost) {
         this.cachedRemote = cachedFromHost;
         return cachedFromHost;
@@ -393,8 +439,6 @@ export class UpdateManager {
       };
       this.cachedRemote = result;
       return result;
-    } finally {
-      clearTimeout(timer);
     }
   }
 

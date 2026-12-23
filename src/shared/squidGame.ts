@@ -14,14 +14,55 @@ import type {
 } from './types';
 
 export const SQUID_EXTRA_K_MIN = 3;
-export const SQUID_EXTRA_K_MAX = 6;
-export const SQUID_EXTRA_K_OPTIONS = [3, 4, 5, 6] as const;
+export const SQUID_EXTRA_K_MAX = 4;
+export const SQUID_EXTRA_K_OPTIONS = [3, 4] as const;
 
 export const DEFAULT_SQUID_TIERS: readonly SquidTierRule[] = [
   { minSquids: 3, multiplier: 2 },
   { minSquids: 5, multiplier: 4 },
   { minSquids: 7, multiplier: 8 },
 ];
+
+export const DEFAULT_SQUID_TIERS_N3: readonly SquidTierRule[] = DEFAULT_SQUID_TIERS;
+
+export const DEFAULT_SQUID_TIERS_N4: readonly SquidTierRule[] = [
+  { minSquids: 3, multiplier: 2 },
+  { minSquids: 5, multiplier: 4 },
+  { minSquids: 7, multiplier: 8 },
+  { minSquids: 9, multiplier: 16 },
+];
+
+export function getDefaultSquidTiersForK(extraSquidsK: number): SquidTierRule[] {
+  const src = extraSquidsK === 4 ? DEFAULT_SQUID_TIERS_N4 : DEFAULT_SQUID_TIERS_N3;
+  return src.map((t) => ({ ...t }));
+}
+
+export function areSquidTiersEqual(
+  a: readonly SquidTierRule[],
+  b: readonly SquidTierRule[]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].minSquids !== b[i].minSquids || a[i].multiplier !== b[i].multiplier) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Computes how many squids the NEXT sole main-pot winner will receive in the active round.
+ * In N+3 (classic infinite), the first awarded pot of each round grants 2 squids (+ any split carryover).
+ */
+export function getNextHandSquidStake(
+  sg: Pick<SquidGameState, 'config' | 'squidsDealt' | 'remainingSquids' | 'carryoverSquids'>
+): number {
+  if (sg.remainingSquids <= 0) return 0;
+  if (sg.config.mode === 'classic_n_minus_1') return 1;
+  const baseAward = sg.config.extraSquidsK === 3 && sg.squidsDealt === 0 ? 2 : 1;
+  const carry = Math.max(0, Math.floor(sg.carryoverSquids ?? 0));
+  return Math.min(sg.remainingSquids, baseAward + carry);
+}
 
 export const DEFAULT_SQUID_GAME_CONFIG: SquidGameConfig = {
   enabled: false,
@@ -118,8 +159,10 @@ export function sanitizeSquidGameConfig(
 
   const tiers =
     raw.tiers !== undefined
-      ? sanitizeSquidTiers(raw.tiers, fallback.tiers)
-      : fallback.tiers.map((t) => ({ ...t }));
+      ? sanitizeSquidTiers(raw.tiers, getDefaultSquidTiersForK(extraSquidsK))
+      : mode === 'multi_n_plus_k' && extraSquidsK !== fallback.extraSquidsK && areSquidTiersEqual(fallback.tiers, getDefaultSquidTiersForK(fallback.extraSquidsK))
+        ? getDefaultSquidTiersForK(extraSquidsK)
+        : fallback.tiers.map((t) => ({ ...t }));
 
   const endOnAllSafe =
     typeof raw.endOnAllSafe === 'boolean'
@@ -211,7 +254,9 @@ export function formatSquidConfigSummary(
   const modeLabel =
     config.mode === 'classic_n_minus_1'
       ? '经典 N-1'
-      : `多鱿鱼 N+${config.extraSquidsK}`;
+      : config.extraSquidsK === 4
+        ? '16倍 N+4'
+        : '经典无限 N+3';
   const unitVal = computeSquidUnitChipValue(config, bigBlind);
   const bountyText =
     config.bountyUnit === 'bb'
@@ -234,6 +279,9 @@ export function createInitialSquidGameState(
     roundActive: false,
     participantIds: [],
     counts: {},
+    bonusUnits: {},
+    firstSquidHolderId: null,
+    lastSquidHolderId: null,
     totalSquids: 0,
     squidsDealt: 0,
     remainingSquids: 0,
@@ -273,6 +321,9 @@ export function updateSquidGameSettings(
       roundActive: false,
       participantIds: [],
       counts: {},
+      bonusUnits: {},
+      firstSquidHolderId: null,
+      lastSquidHolderId: null,
       totalSquids: 0,
       squidsDealt: 0,
       remainingSquids: 0,
@@ -361,6 +412,9 @@ export function startSquidRoundIfNeeded(
         sg.roundActive = false;
         sg.participantIds = [];
         sg.counts = {};
+        sg.bonusUnits = {};
+        sg.firstSquidHolderId = null;
+        sg.lastSquidHolderId = null;
         sg.totalSquids = 0;
         sg.squidsDealt = 0;
         sg.remainingSquids = 0;
@@ -403,6 +457,9 @@ export function startSquidRoundIfNeeded(
   sg.roundActive = true;
   sg.participantIds = participantIds;
   sg.counts = counts;
+  sg.bonusUnits = {};
+  sg.firstSquidHolderId = null;
+  sg.lastSquidHolderId = null;
   sg.totalSquids = totalSquids;
   sg.squidsDealt = 0;
   sg.remainingSquids = totalSquids;
@@ -413,7 +470,9 @@ export function startSquidRoundIfNeeded(
   const modeLabel =
     sg.config.mode === 'classic_n_minus_1'
       ? `经典 ${n - 1} 条`
-      : `多鱿鱼 N+${sg.config.extraSquidsK} (${totalSquids} 条)`;
+      : sg.config.extraSquidsK === 4
+        ? `16倍 N+4 (${totalSquids} 条 · 首尾×2)`
+        : `经典无限 N+3 (${totalSquids} 条 · 首局2条)`;
   pushSquidLog(
     state,
     `🦑 第 ${sg.roundNumber} 轮鱿鱼游戏开始（${modeLabel} · 单条 ${unitChipValue}）`
@@ -463,9 +522,15 @@ export function settleSquidRound(
 
   const winnerOwedPerLoser = winners.map((w) => {
     const count = sg.counts[w.id] ?? 0;
+    const bonusUnits =
+      sg.config.mode === 'multi_n_plus_k' && sg.config.extraSquidsK === 4
+        ? Math.max(0, sg.bonusUnits?.[w.id] ?? 0)
+        : 0;
+    // Option A: add first/last bonus units into base units first, then multiply by player's tier multiplier
+    const effectiveUnits = count + bonusUnits;
     const mult = getSquidTierMultiplier(count, sg.config);
-    const owed = Math.max(1, Math.round(count * mult * sg.unitChipValue));
-    return { player: w, count, mult, owed };
+    const owed = Math.max(1, Math.round(effectiveUnits * mult * sg.unitChipValue));
+    return { player: w, count, bonusUnits, effectiveUnits, mult, owed };
   });
 
   const expectedNetMap = new Map<string, number>();
@@ -544,6 +609,8 @@ export function settleSquidRound(
           toPlayerId: w.player.id,
           toPlayerName: w.player.name,
           squidCount: w.count,
+          bonusUnits: w.bonusUnits > 0 ? w.bonusUnits : undefined,
+          effectiveUnits: w.effectiveUnits,
           tierMultiplier: w.mult,
           owedAmount: w.owed,
           paidAmount: paid,
@@ -568,6 +635,11 @@ export function settleSquidRound(
   const playerSummaries: SquidSettlementPlayerSummary[] = seatedParticipants
     .map((p) => {
       const squidCount = sg.counts[p.id] ?? 0;
+      const bonusUnits =
+        sg.config.mode === 'multi_n_plus_k' && sg.config.extraSquidsK === 4
+          ? Math.max(0, sg.bonusUnits?.[p.id] ?? 0)
+          : 0;
+      const effectiveUnits = squidCount + bonusUnits;
       const tierMultiplier = getSquidTierMultiplier(squidCount, sg.config);
       const expectedNet = expectedNetMap.get(p.id) ?? 0;
       const actualNet = actualNetMap.get(p.id) ?? 0;
@@ -593,6 +665,10 @@ export function settleSquidRound(
         playerName: p.name,
         seatIndex: p.seatIndex,
         squidCount,
+        bonusUnits: bonusUnits > 0 ? bonusUnits : undefined,
+        effectiveUnits: squidCount > 0 ? effectiveUnits : 0,
+        isFirstSquidHolder: sg.firstSquidHolderId === p.id,
+        isLastSquidHolder: sg.lastSquidHolderId === p.id,
         tierMultiplier,
         role,
         expectedNet,
@@ -614,6 +690,7 @@ export function settleSquidRound(
     settledAtHandNumber: state.handNumber,
     timestamp: now,
     mode: sg.config.mode,
+    extraSquidsK: sg.config.mode === 'multi_n_plus_k' ? sg.config.extraSquidsK : undefined,
     totalSquids: sg.totalSquids,
     unitChipValue: sg.unitChipValue,
     bountyUnit: sg.config.bountyUnit,
@@ -632,6 +709,9 @@ export function settleSquidRound(
   sg.roundActive = false;
   sg.participantIds = [];
   sg.counts = {};
+  sg.bonusUnits = {};
+  sg.firstSquidHolderId = null;
+  sg.lastSquidHolderId = null;
   sg.totalSquids = 0;
   sg.squidsDealt = 0;
   sg.remainingSquids = 0;
@@ -718,7 +798,7 @@ export function processSquidGameOnHandEnd(
       const maxCarryover = Math.max(0, sg.remainingSquids - 1);
       const nextCarryover = Math.min(maxCarryover, prevCarryover + 1);
       sg.carryoverSquids = nextCarryover;
-      const nextHandStake = Math.min(sg.remainingSquids, 1 + nextCarryover);
+      const nextHandStake = getNextHandSquidStake(sg);
       sg.lastAward = {
         handNumber: state.handNumber,
         awarded: false,
@@ -798,11 +878,16 @@ export function processSquidGameOnHandEnd(
           `🦑 ${soleWinner.playerName} 已有鱿鱼（安全），本手不发新鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
         );
       } else {
-        const pendingCarry =
-          sg.config.mode === 'multi_n_plus_k'
-            ? Math.max(0, Math.floor(sg.carryoverSquids ?? 0))
-            : 0;
-        const awardCount = Math.min(sg.remainingSquids, 1 + pendingCarry);
+        const isMulti = sg.config.mode === 'multi_n_plus_k';
+        const isN3 = isMulti && sg.config.extraSquidsK === 3;
+        const isN4 = isMulti && sg.config.extraSquidsK === 4;
+        const prevDealt = sg.squidsDealt;
+        const pendingCarry = isMulti
+          ? Math.max(0, Math.floor(sg.carryoverSquids ?? 0))
+          : 0;
+        const firstPotDouble = isN3 && prevDealt === 0;
+        const baseAward = firstPotDouble ? 2 : 1;
+        const awardCount = Math.min(sg.remainingSquids, baseAward + pendingCarry);
         const newCount = prevCount + awardCount;
         const prevMult = getSquidTierMultiplier(prevCount, sg.config);
         const newMult = getSquidTierMultiplier(newCount, sg.config);
@@ -812,6 +897,43 @@ export function processSquidGameOnHandEnd(
         sg.squidsDealt += awardCount;
         sg.remainingSquids = Math.max(0, sg.totalSquids - sg.squidsDealt);
         sg.carryoverSquids = 0;
+
+        // N+4 First & Last Squid 2x value bonus (+1 equivalent base unit each, Option A)
+        let firstSquidBonus = false;
+        let lastSquidBonus = false;
+        if (isN4) {
+          if (!sg.bonusUnits) sg.bonusUnits = {};
+          if (prevDealt === 0) {
+            firstSquidBonus = true;
+            sg.firstSquidHolderId = soleWinner.playerId;
+            sg.bonusUnits[soleWinner.playerId] =
+              (sg.bonusUnits[soleWinner.playerId] ?? 0) + 1;
+          }
+          if (sg.squidsDealt >= sg.totalSquids) {
+            lastSquidBonus = true;
+            sg.lastSquidHolderId = soleWinner.playerId;
+            sg.bonusUnits[soleWinner.playerId] =
+              (sg.bonusUnits[soleWinner.playerId] ?? 0) + 1;
+          }
+        }
+
+        // Mandatory show cards on acquiring player's 1st and 3rd squid of the round (N+3 & N+4)
+        const forcedReveal =
+          isMulti && ((prevCount < 1 && newCount >= 1) || (prevCount < 3 && newCount >= 3));
+        if (forcedReveal) {
+          const winnerSeat = state.players.find((p) => p.id === soleWinner.playerId);
+          if (winnerSeat && !winnerSeat.revealed) {
+            winnerSeat.revealed = true;
+          }
+          for (let i = state.handHistory.length - 1; i >= 0; i--) {
+            const rec = state.handHistory[i];
+            if (rec.handNumber !== state.handNumber) continue;
+            const snap = rec.players.find((p) => p.id === soleWinner.playerId);
+            if (snap) snap.revealed = true;
+            break;
+          }
+        }
+
         sg.lastAward = {
           handNumber: state.handNumber,
           awarded: true,
@@ -825,17 +947,29 @@ export function processSquidGameOnHandEnd(
           newCount,
           tierMultiplier: newMult,
           tierUnlocked,
+          firstPotDouble: firstPotDouble || undefined,
+          firstSquidBonus: firstSquidBonus || undefined,
+          lastSquidBonus: lastSquidBonus || undefined,
+          forcedReveal: forcedReveal || undefined,
         };
 
         const multBadge = newMult > 1 ? ` · ${newMult}x` : '';
         const tierAlert = tierUnlocked ? ` 🔥 全量 ${newMult}x 翻倍！` : '';
-        const gainText =
-          awardCount > 1
-            ? `独揽 ${awardCount} 条鱿鱼（含滚存`
+        const bonusTags: string[] = [];
+        if (firstSquidBonus) bonusTags.push('首鱼×2');
+        if (lastSquidBonus) bonusTags.push('尾鱼×2');
+        const bonusText = bonusTags.length > 0 ? ` · ${bonusTags.join('+')}` : '';
+        const revealText = forcedReveal ? ' · 须强制亮牌' : '';
+        const gainText = firstPotDouble
+          ? pendingCarry > 0
+            ? `首局双倍+滚存独揽 ${awardCount} 条鱿鱼（`
+            : `首局双倍获 ${awardCount} 条鱿鱼（`
+          : awardCount > 1
+            ? `独揽 ${awardCount} 条鱿鱼（含滚存，`
             : `获 1 条鱿鱼（`;
         pushSquidLog(
           state,
-          `🦑 ${soleWinner.playerName} ${gainText}${awardCount > 1 ? '，' : ''}共 ${newCount} 条${multBadge}，剩余 ${sg.remainingSquids}/${sg.totalSquids}）${tierAlert}`
+          `🦑 ${soleWinner.playerName} ${gainText}共 ${newCount} 条${multBadge}${bonusText}，剩余 ${sg.remainingSquids}/${sg.totalSquids}）${revealText}${tierAlert}`
         );
       }
     }
@@ -850,6 +984,9 @@ export function processSquidGameOnHandEnd(
     sg.roundActive = false;
     sg.participantIds = [];
     sg.counts = {};
+    sg.bonusUnits = {};
+    sg.firstSquidHolderId = null;
+    sg.lastSquidHolderId = null;
     sg.totalSquids = 0;
     sg.squidsDealt = 0;
     sg.remainingSquids = 0;
@@ -888,6 +1025,9 @@ export function processSquidGameOnHandEnd(
       sg.roundActive = false;
       sg.participantIds = [];
       sg.counts = {};
+      sg.bonusUnits = {};
+      sg.firstSquidHolderId = null;
+      sg.lastSquidHolderId = null;
       sg.totalSquids = 0;
       sg.squidsDealt = 0;
       sg.remainingSquids = 0;
@@ -927,6 +1067,9 @@ export function detachSquidParticipantBeforeLeave(
 
   sg.participantIds = sg.participantIds.filter((id) => id !== playerId);
   delete sg.counts[playerId];
+  if (sg.bonusUnits) delete sg.bonusUnits[playerId];
+  if (sg.firstSquidHolderId === playerId) sg.firstSquidHolderId = null;
+  if (sg.lastSquidHolderId === playerId) sg.lastSquidHolderId = null;
 
   const remainingSeatedCount = sg.participantIds.filter(
     (id) => id !== playerId && state.players.some((p) => p.id === id)
@@ -936,6 +1079,9 @@ export function detachSquidParticipantBeforeLeave(
     sg.roundActive = false;
     sg.participantIds = [];
     sg.counts = {};
+    sg.bonusUnits = {};
+    sg.firstSquidHolderId = null;
+    sg.lastSquidHolderId = null;
     sg.totalSquids = 0;
     sg.squidsDealt = 0;
     sg.remainingSquids = 0;
@@ -1000,6 +1146,12 @@ export function rebindSquidPlayerId(
     sg.counts[newId] = sg.counts[oldId];
     delete sg.counts[oldId];
   }
+  if (sg.bonusUnits && Object.prototype.hasOwnProperty.call(sg.bonusUnits, oldId)) {
+    sg.bonusUnits[newId] = sg.bonusUnits[oldId];
+    delete sg.bonusUnits[oldId];
+  }
+  if (sg.firstSquidHolderId === oldId) sg.firstSquidHolderId = newId;
+  if (sg.lastSquidHolderId === oldId) sg.lastSquidHolderId = newId;
   if (sg.lastAward) {
     sg.lastAward.winnerIds = sg.lastAward.winnerIds.map((id) =>
       id === oldId ? newId : id

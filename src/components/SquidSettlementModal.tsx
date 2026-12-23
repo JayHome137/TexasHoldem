@@ -32,7 +32,11 @@ export function SquidSettlementModal({
   if (!open || !report) return null;
 
   const modeLabel =
-    report.mode === 'classic_n_minus_1' ? '经典 N-1 单鱿鱼' : '实战 N+k 多鱿鱼阶梯';
+    report.mode === 'classic_n_minus_1'
+      ? '经典 N-1 单鱿鱼'
+      : report.extraSquidsK === 4
+        ? '16倍全新鱿鱼 (N+4)'
+        : '经典无限鱿鱼 (N+3)';
 
   return (
     <div
@@ -145,8 +149,19 @@ export function SquidSettlementModal({
                           }`}
                         >
                           🦑 ×{p.squidCount}
+                          {(p.bonusUnits ?? 0) > 0 ? `+${p.bonusUnits}奖` : ''}
                           {p.tierMultiplier > 1 ? ` · ${p.tierMultiplier}x` : ''}
                         </span>
+                        {p.isFirstSquidHolder && (
+                          <span className="rounded border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-1 py-0.5 text-[9.5px] font-semibold text-[#FDE68A]">
+                            首鱼×2
+                          </span>
+                        )}
+                        {p.isLastSquidHolder && (
+                          <span className="rounded border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-1 py-0.5 text-[9.5px] font-semibold text-[#FDE68A]">
+                            尾鱼×2
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 font-mono-num text-[10.5px] text-[#7F8A85]">
                         筹码 {p.chipsBefore.toLocaleString()} → {p.chipsAfter.toLocaleString()}
@@ -203,7 +218,7 @@ export function SquidSettlementModal({
                       <span className="mx-1.5 text-[#6D7772]">→</span>
                       <span className="font-medium text-[#A7F3D0]">{t.toPlayerName}</span>
                       <span className="ml-1.5 font-mono-num text-[10px] text-[#838D88]">
-                        ({t.squidCount}条{t.tierMultiplier > 1 ? `×${t.tierMultiplier}x` : ''})
+                        ({t.squidCount}条{(t.bonusUnits ?? 0) > 0 ? `+${t.bonusUnits}奖` : ''}{t.tierMultiplier > 1 ? `×${t.tierMultiplier}x` : ''})
                       </span>
                     </div>
                     <div className="font-mono-num shrink-0 text-right">

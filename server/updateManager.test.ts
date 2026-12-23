@@ -186,3 +186,174 @@ test('UpdateManager tracks GitHub Releases, handles 404/same-version/offline, an
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('UpdateManager never lets stale or forced-refresh host up_to_date cache mask browser fallback', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'holdem-update-cache-'));
+  const triggerFile = path.join(tmpDir, 'update-request.json');
+  const statusFile = path.join(tmpDir, 'update-status.json');
+  const cacheFile = path.join(tmpDir, 'latest-release.json');
+
+  const buildInfo = {
+    version: '1.4.4',
+    commitSha: '2cdbadf00000000000000',
+    shortSha: '2cdbadf',
+    commitSubject: 'v1.4.4',
+    committedAt: '2026-12-22T00:00:00Z',
+    builtAt: '2026-12-22T00:05:00Z',
+    repo: 'JayHome137/TexasHoldem',
+    branch: 'main',
+  };
+
+  try {
+    // 1. Fresh host up_to_date cache:
+    //    - non-refresh returns up_to_date
+    //    - forced refresh returns offline so browser verifies live against GitHub
+    fs.writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        tagName: 'v1.4.4',
+        checkedAt: Date.now(),
+        releaseUrl: 'https://github.com/JayHome137/TexasHoldem/releases/tag/v1.4.4',
+      })
+    );
+    const offlineManager = new UpdateManager({
+      buildInfo,
+      dataDir: tmpDir,
+      triggerFilePath: triggerFile,
+      statusFilePath: statusFile,
+      fetchImpl: (async () => {
+        throw new Error('EHOSTUNREACH');
+      }) as typeof fetch,
+    });
+    const bgPayload = await offlineManager.getVersionPayload({
+      refresh: false,
+      activeTablesCount: 0,
+    });
+    assert.equal(bgPayload.remote.status, 'up_to_date');
+
+    const forcedPayload = await offlineManager.getVersionPayload({
+      refresh: true,
+      activeTablesCount: 0,
+    });
+    assert.equal(forcedPayload.remote.status, 'offline');
+
+    // 2. Stale host up_to_date cache (older than 5 min):
+    //    - even non-refresh returns offline so client fallback runs
+    fs.writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        tagName: 'v1.4.4',
+        checkedAt: Date.now() - 10 * 60 * 1000,
+        releaseUrl: 'https://github.com/JayHome137/TexasHoldem/releases/tag/v1.4.4',
+      })
+    );
+    const staleManager = new UpdateManager({
+      buildInfo,
+      dataDir: tmpDir,
+      triggerFilePath: triggerFile,
+      statusFilePath: statusFile,
+      fetchImpl: (async () => {
+        throw new Error('EHOSTUNREACH');
+      }) as typeof fetch,
+    });
+    const staleBgPayload = await staleManager.getVersionPayload({
+      refresh: false,
+      activeTablesCount: 0,
+    });
+    assert.equal(staleBgPayload.remote.status, 'offline');
+
+    // 3. Stale host cache on HTTP 403/500 also returns error (triggers browser fallback)
+    const rateLimitedManager = new UpdateManager({
+      buildInfo,
+      dataDir: tmpDir,
+      triggerFilePath: triggerFile,
+      statusFilePath: statusFile,
+      fetchImpl: (async () => new Response('Rate limited', { status: 403 })) as typeof fetch,
+    });
+    const rateLimitedPayload = await rateLimitedManager.getVersionPayload({
+      refresh: true,
+      activeTablesCount: 0,
+    });
+    assert.equal(rateLimitedPayload.remote.status, 'error');
+
+    // 4. Stale host cache that still shows a newer release (update_available) IS preserved
+    fs.writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        tagName: 'v1.4.5',
+        checkedAt: Date.now() - 10 * 60 * 1000,
+        releaseUrl: 'https://github.com/JayHome137/TexasHoldem/releases/tag/v1.4.5',
+      })
+    );
+    const newerCachedPayload = await staleManager.getVersionPayload({
+      refresh: true,
+      activeTablesCount: 0,
+    });
+    assert.equal(newerCachedPayload.remote.status, 'update_available');
+    assert.equal(newerCachedPayload.remote.latestVersion, '1.4.5');
+    assert.equal(newerCachedPayload.remote.latestTag, 'v1.4.5');
+
+    // 5. Missing checkedAt falls back to file mtime (old mtime => stale => offline)
+    fs.writeFileSync(cacheFile, JSON.stringify({ tagName: 'v1.4.4' }));
+    const oldTime = new Date(Date.now() - 10 * 60 * 1000);
+    fs.utimesSync(cacheFile, oldTime, oldTime);
+    const missingTsManager = new UpdateManager({
+      buildInfo,
+      dataDir: tmpDir,
+      triggerFilePath: triggerFile,
+      statusFilePath: statusFile,
+      fetchImpl: (async () => {
+        throw new Error('EHOSTUNREACH');
+      }) as typeof fetch,
+    });
+    const missingTsPayload = await missingTsManager.getVersionPayload({
+      refresh: false,
+      activeTablesCount: 0,
+    });
+    assert.equal(missingTsPayload.remote.status, 'offline');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('UpdateManager gives REST API its own timeout when web redirect times out', async () => {
+  const buildInfo = {
+    version: '1.4.4',
+    commitSha: '2cdbadf00000000000000',
+    shortSha: '2cdbadf',
+    commitSubject: 'v1.4.4',
+    committedAt: '2026-12-22T00:00:00Z',
+    builtAt: '2026-12-22T00:05:00Z',
+    repo: 'JayHome137/TexasHoldem',
+    branch: 'main',
+  };
+
+  let calls = 0;
+  let apiSignalAborted = true;
+  const manager = new UpdateManager({
+    buildInfo,
+    dataDir: os.tmpdir(),
+    fetchImpl: (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      calls += 1;
+      if (calls === 1) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      apiSignalAborted = Boolean(init?.signal?.aborted);
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v1.4.5',
+          html_url: 'https://github.com/JayHome137/TexasHoldem/releases/tag/v1.4.5',
+          draft: false,
+          prerelease: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch,
+  });
+
+  const payload = await manager.getVersionPayload({ refresh: true, activeTablesCount: 0 });
+  assert.equal(calls, 2);
+  assert.equal(apiSignalAborted, false);
+  assert.equal(payload.remote.status, 'update_available');
+  assert.equal(payload.remote.latestTag, 'v1.4.5');
+});
