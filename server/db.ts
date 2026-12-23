@@ -134,6 +134,13 @@ export class HoldemDatabase {
     // Safe idempotent schema migrations for profile tier/avatar/equipped badge & behavioral insight columns
     this.ensureColumn('accounts', 'equipped_achievement', 'TEXT');
     this.ensureColumn('accounts', 'behavior_stats_json', 'TEXT');
+    this.ensureColumn('accounts', 'username', 'TEXT');
+    this.ensureColumn('accounts', 'password_hash', 'TEXT');
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_username
+        ON accounts(username)
+        WHERE username IS NOT NULL;
+    `);
     this.ensureColumn('leaderboard_entries', 'avatar', 'TEXT');
     this.ensureColumn('leaderboard_entries', 'equipped_achievement', 'TEXT');
     this.ensureColumn('leaderboard_entries', 'level', 'INTEGER NOT NULL DEFAULT 1');

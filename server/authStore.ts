@@ -26,6 +26,8 @@ import { getSharedDatabase, resolveDataDir, type HoldemDatabase } from './db';
 export interface EmailAccountProfile {
   uid: string;
   email: string;
+  username?: string;
+  hasPassword?: boolean;
   displayName: string;
   avatar: string;
   points: number;
@@ -61,6 +63,8 @@ export interface LinkedAchievementProfile {
 }
 
 interface InternalAccountRecord extends EmailAccountProfile {
+  usernameKey?: string;
+  passwordHash?: string | null;
   tokenVersion: number;
   stats: PlayerAchievementStats;
 }
@@ -96,7 +100,66 @@ const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MIN_PASSWORD_LENGTH = 6;
+const MAX_PASSWORD_LENGTH = 128;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const USERNAME_MIN_LENGTH = 2;
+const USERNAME_MAX_LENGTH = 24;
+
+export type EmailOtpAvailability = 'email' | 'preview' | 'disabled';
+
+export interface AuthCapabilities {
+  passwordEnabled: boolean;
+  emailOtpEnabled: boolean;
+  emailOtpMode: EmailOtpAvailability;
+}
+
+export function normalizeUsername(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function isValidUsername(raw: string): boolean {
+  const trimmed = raw.trim();
+  const len = Array.from(trimmed).length;
+  if (len < USERNAME_MIN_LENGTH || len > USERNAME_MAX_LENGTH) return false;
+  if (trimmed.includes('@') || /\s/.test(trimmed)) return false;
+  return true;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 32, { N: 16384, r: 8, p: 1 }).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPasswordHash(password: string, stored: string | null | undefined): boolean {
+  if (!stored || typeof stored !== 'string') return false;
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, hashHex] = parts;
+  if (!salt || !hashHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 32, { N: 16384, r: 8, p: 1 });
+    const expected = Buffer.from(hashHex, 'hex');
+    return expected.length === derived.length && crypto.timingSafeEqual(expected, derived);
+  } catch {
+    return false;
+  }
+}
+
+export function getEmailOtpAvailability(): EmailOtpAvailability {
+  const resendKey = process.env.RESEND_API_KEY?.trim();
+  const smtpHost = process.env.SMTP_HOST?.trim();
+  const smtpUser = process.env.SMTP_USER?.trim();
+  const smtpPass = process.env.SMTP_PASS?.trim();
+  if (resendKey || (smtpHost && smtpUser && smtpPass)) {
+    return 'email';
+  }
+  if (process.env.NODE_ENV !== 'production' || process.env.ALLOW_OTP_PREVIEW === 'true') {
+    return 'preview';
+  }
+  return 'disabled';
+}
 
 let cachedSmtpKey: string | null = null;
 let cachedSmtpTransport: Transporter | null = null;
@@ -136,6 +199,8 @@ function toPublicProfile(rec: InternalAccountRecord): EmailAccountProfile {
   return {
     uid: rec.uid,
     email: rec.email,
+    username: rec.username,
+    hasPassword: Boolean(rec.passwordHash),
     displayName: rec.displayName,
     avatar: rec.avatar,
     points: rec.points,
@@ -268,6 +333,7 @@ export interface AuthStoreOptions {
 
 export class EmailAuthStore {
   private accountsByEmail = new Map<string, InternalAccountRecord>();
+  private accountsByUsername = new Map<string, InternalAccountRecord>();
   private accountsByUid = new Map<string, InternalAccountRecord>();
   private pendingOtps = new Map<string, PendingOtpRecord>();
   private readonly holdemDb: HoldemDatabase | null;
@@ -349,10 +415,20 @@ export class EmailAuthStore {
             ? 1000
             : Math.max(0, Math.floor(storedPoints));
 
+        const rawUsername = typeof row.username === 'string' && row.username.trim()
+          ? row.username.trim()
+          : undefined;
+        const passwordHash =
+          typeof row.password_hash === 'string' && row.password_hash.startsWith('scrypt$')
+            ? row.password_hash
+            : null;
         const rec: InternalAccountRecord = {
           uid,
           email,
-          displayName: clampName(String(row.display_name ?? ''), email.split('@')[0] || '牌手'),
+          username: rawUsername,
+          usernameKey: rawUsername ? normalizeUsername(rawUsername) : undefined,
+          passwordHash,
+          displayName: clampName(String(row.display_name ?? ''), rawUsername || email.split('@')[0] || '牌手'),
           avatar: clampAvatar(String(row.avatar ?? 'default')),
           points,
           netChips,
@@ -380,6 +456,9 @@ export class EmailAuthStore {
           updatedAt: Number(row.updated_at) || Date.now(),
         };
         this.accountsByEmail.set(email, rec);
+        if (rec.usernameKey) {
+          this.accountsByUsername.set(rec.usernameKey, rec);
+        }
         this.accountsByUid.set(uid, rec);
       }
     } catch (err) {
@@ -443,13 +522,15 @@ export class EmailAuthStore {
       this.holdemDb.db
         .prepare(
           `INSERT INTO accounts (
-            uid, email, display_name, avatar, points, net_chips,
+            uid, email, username, password_hash, display_name, avatar, points, net_chips,
             hands_played, hands_won, best_hand_name, best_hand_score,
             achievements_json, achievement_dates_json, equipped_achievement,
             current_win_streak, max_win_streak, stats_json, behavior_stats_json, bgm_enabled,
             token_version, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(uid) DO UPDATE SET
+            username = excluded.username,
+            password_hash = excluded.password_hash,
             display_name = excluded.display_name,
             avatar = excluded.avatar,
             points = excluded.points,
@@ -472,6 +553,8 @@ export class EmailAuthStore {
         .run(
           rec.uid,
           rec.email,
+          rec.username ?? null,
+          rec.passwordHash ?? null,
           rec.displayName,
           rec.avatar,
           rec.points,
@@ -505,9 +588,202 @@ export class EmailAuthStore {
     }
   }
 
+  public getCapabilities(): AuthCapabilities {
+    const emailOtpMode = getEmailOtpAvailability();
+    return {
+      passwordEnabled: true,
+      emailOtpEnabled: emailOtpMode !== 'disabled',
+      emailOtpMode,
+    };
+  }
+
   public getProfileByUid(uid: string): EmailAccountProfile | null {
     const rec = this.accountsByUid.get(uid);
     return rec ? toPublicProfile(rec) : null;
+  }
+
+  public registerWithPassword(params: {
+    identifier: string;
+    password: string;
+    displayName?: string;
+    avatar?: string;
+    linkedProfile?: LinkedAchievementProfile;
+    now?: number;
+  }): VerifyOtpResult & { conflict?: boolean } {
+    const now = params.now ?? Date.now();
+    const rawId = typeof params.identifier === 'string' ? params.identifier.trim() : '';
+    const password = typeof params.password === 'string' ? params.password : '';
+
+    if (!rawId) {
+      return { ok: false, error: '请输入账号名或邮箱' };
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      return { ok: false, error: `密码长度至少 ${MIN_PASSWORD_LENGTH} 位` };
+    }
+    if (password.length > MAX_PASSWORD_LENGTH) {
+      return { ok: false, error: '密码长度超出限制' };
+    }
+
+    const isEmail = rawId.includes('@');
+    let emailKey: string;
+    let username: string | undefined;
+    let usernameKey: string | undefined;
+    let fallbackDisplayName: string;
+
+    if (isEmail) {
+      emailKey = normalizeEmail(rawId);
+      if (!isValidEmail(emailKey)) {
+        return { ok: false, error: '请输入有效的邮箱地址' };
+      }
+      if (this.accountsByEmail.has(emailKey)) {
+        return { ok: false, conflict: true, error: '该邮箱已被注册，请直接登录' };
+      }
+      fallbackDisplayName = emailKey.split('@')[0] || '俱乐部牌手';
+    } else {
+      if (!isValidUsername(rawId)) {
+        return {
+          ok: false,
+          error: `账号名需为 ${USERNAME_MIN_LENGTH}~${USERNAME_MAX_LENGTH} 位字符，且不能包含空格或 @`,
+        };
+      }
+      username = rawId;
+      usernameKey = normalizeUsername(rawId);
+      if (this.accountsByUsername.has(usernameKey)) {
+        return { ok: false, conflict: true, error: '该账号名已被注册，请直接登录或换一个名称' };
+      }
+      const slugHash = crypto
+        .createHash('sha256')
+        .update(`user:${usernameKey}`)
+        .digest('hex')
+        .slice(0, 16);
+      emailKey = `${slugHash}@local.velvet`;
+      if (this.accountsByEmail.has(emailKey)) {
+        return { ok: false, conflict: true, error: '该账号名已被注册，请直接登录或换一个名称' };
+      }
+      fallbackDisplayName = username;
+    }
+
+    const uid = `u_${crypto.createHash('sha256').update(emailKey).digest('hex').slice(0, 16)}`;
+    const rec: InternalAccountRecord = {
+      uid,
+      email: emailKey,
+      username,
+      usernameKey,
+      passwordHash: hashPassword(password),
+      displayName: clampName(params.displayName, fallbackDisplayName),
+      avatar: clampAvatar(params.linkedProfile?.avatar ?? params.avatar),
+      points: 1000,
+      netChips: 0,
+      handsPlayed: 0,
+      handsWon: 0,
+      bestHandName: '高牌',
+      bestHandScore: 0,
+      achievements: [],
+      achievementDates: {},
+      currentWinStreak: 0,
+      maxWinStreak: 0,
+      bgmEnabled: true,
+      tokenVersion: 1,
+      stats: createEmptyAchievementStats(),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.accountsByEmail.set(emailKey, rec);
+    if (usernameKey) {
+      this.accountsByUsername.set(usernameKey, rec);
+    }
+    this.accountsByUid.set(uid, rec);
+    this.persistAccount(rec);
+
+    if (params.linkedProfile) {
+      this.mergeLinkedProfile(rec.uid, params.linkedProfile, now);
+    }
+
+    const token = this.signSessionToken(rec.uid, rec.email, rec.tokenVersion, now);
+    return { ok: true, token, profile: toPublicProfile(rec) };
+  }
+
+  public loginWithPassword(params: {
+    identifier: string;
+    password: string;
+    now?: number;
+  }): VerifyOtpResult {
+    const now = params.now ?? Date.now();
+    const rawId = typeof params.identifier === 'string' ? params.identifier.trim() : '';
+    const password = typeof params.password === 'string' ? params.password : '';
+
+    if (!rawId || !password) {
+      return { ok: false, error: '请输入账号名/邮箱和密码' };
+    }
+
+    let rec: InternalAccountRecord | undefined;
+    if (rawId.includes('@')) {
+      const emailKey = normalizeEmail(rawId);
+      rec = this.accountsByEmail.get(emailKey);
+    } else {
+      const userKey = normalizeUsername(rawId);
+      rec = this.accountsByUsername.get(userKey);
+      // Fallback for legacy quick/email accounts without explicit username column
+      if (!rec) {
+        const slugHash = crypto
+          .createHash('sha256')
+          .update(`user:${userKey}`)
+          .digest('hex')
+          .slice(0, 16);
+        rec = this.accountsByEmail.get(`${slugHash}@local.velvet`);
+      }
+    }
+
+    if (!rec) {
+      return { ok: false, error: '账号或密码不正确' };
+    }
+    if (!rec.passwordHash) {
+      return {
+        ok: false,
+        error: '该账号此前未使用密码登录，请先通过验证码登录并设置密码，或注册新账号',
+      };
+    }
+    if (!verifyPasswordHash(password, rec.passwordHash)) {
+      return { ok: false, error: '账号或密码不正确' };
+    }
+
+    rec.updatedAt = now;
+    this.persistAccount(rec);
+
+    const token = this.signSessionToken(rec.uid, rec.email, rec.tokenVersion, now);
+    return { ok: true, token, profile: toPublicProfile(rec) };
+  }
+
+  public changePassword(
+    uid: string,
+    params: { currentPassword?: string; newPassword: string; now?: number }
+  ): VerifyOtpResult {
+    const now = params.now ?? Date.now();
+    const rec = this.accountsByUid.get(uid);
+    if (!rec) {
+      return { ok: false, error: '账号不存在' };
+    }
+    const nextPassword = typeof params.newPassword === 'string' ? params.newPassword : '';
+    if (nextPassword.length < MIN_PASSWORD_LENGTH) {
+      return { ok: false, error: `新密码长度至少 ${MIN_PASSWORD_LENGTH} 位` };
+    }
+    if (nextPassword.length > MAX_PASSWORD_LENGTH) {
+      return { ok: false, error: '新密码长度超出限制' };
+    }
+    if (rec.passwordHash) {
+      const current = typeof params.currentPassword === 'string' ? params.currentPassword : '';
+      if (!current || !verifyPasswordHash(current, rec.passwordHash)) {
+        return { ok: false, error: '当前密码不正确' };
+      }
+    }
+    rec.passwordHash = hashPassword(nextPassword);
+    rec.tokenVersion += 1;
+    rec.updatedAt = now;
+    this.persistAccount(rec);
+
+    const token = this.signSessionToken(rec.uid, rec.email, rec.tokenVersion, now);
+    return { ok: true, token, profile: toPublicProfile(rec) };
   }
 
   public async requestOtp(rawEmail: string, now: number = Date.now()): Promise<RequestOtpResult> {

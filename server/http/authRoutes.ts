@@ -10,6 +10,7 @@ export interface RegisterAuthRoutesDeps {
   extractBearerToken: (req: express.Request) => string | null;
   otpSendLimiter: SlidingWindowRateLimiter;
   otpVerifyLimiter: SlidingWindowRateLimiter;
+  passwordAuthLimiter?: SlidingWindowRateLimiter;
   authStore: EmailAuthStore;
   leaderboard: LeaderboardStore;
   onRateLimitRejected: () => void;
@@ -22,10 +23,12 @@ export function registerAuthRoutes(deps: RegisterAuthRoutesDeps): void {
     extractBearerToken,
     otpSendLimiter,
     otpVerifyLimiter,
+    passwordAuthLimiter,
     authStore,
     leaderboard,
     onRateLimitRejected,
   } = deps;
+  const pwdLimiter = passwordAuthLimiter ?? otpVerifyLimiter;
 
   /**
    * Resolves authoritative leaderboard stats strictly by verified account UID
@@ -54,10 +57,95 @@ export function registerAuthRoutes(deps: RegisterAuthRoutesDeps): void {
     };
   };
 
+  app.get('/api/auth/config', (_req, res) => {
+    res.json(authStore.getCapabilities());
+  });
+
+  app.post('/api/auth/register', (req, res) => {
+    const ip = getClientIp(req);
+    const rate = pwdLimiter.consume(ip);
+    if (!rate.allowed) {
+      onRateLimitRejected();
+      res.status(429).json({
+        ok: false,
+        error: `操作过于频繁，请 ${rate.retryAfterSec} 秒后再试`,
+        retryAfterSec: rate.retryAfterSec,
+      });
+      return;
+    }
+    const { identifier, password, displayName, avatar } = req.body ?? {};
+    const result = authStore.registerWithPassword({
+      identifier: typeof identifier === 'string' ? identifier : '',
+      password: typeof password === 'string' ? password : '',
+      displayName: typeof displayName === 'string' ? displayName : undefined,
+      avatar: typeof avatar === 'string' ? avatar : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.conflict ? 409 : 400).json({ ok: false, error: result.error });
+      return;
+    }
+    if (result.profile) {
+      const linked = buildLinkedProfileByUid(result.profile.uid);
+      if (linked) {
+        result.profile = authStore.mergeLinkedProfile(result.profile.uid, linked) ?? result.profile;
+      }
+    }
+    res.status(201).json(result);
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const ip = getClientIp(req);
+    const rate = pwdLimiter.consume(ip);
+    if (!rate.allowed) {
+      onRateLimitRejected();
+      res.status(429).json({
+        ok: false,
+        error: `登录尝试过于频繁，请 ${rate.retryAfterSec} 秒后再试`,
+        retryAfterSec: rate.retryAfterSec,
+      });
+      return;
+    }
+    const { identifier, password } = req.body ?? {};
+    const result = authStore.loginWithPassword({
+      identifier: typeof identifier === 'string' ? identifier : '',
+      password: typeof password === 'string' ? password : '',
+    });
+    if (!result.ok) {
+      res.status(401).json(result);
+      return;
+    }
+    if (result.profile) {
+      const linked = buildLinkedProfileByUid(result.profile.uid);
+      if (linked) {
+        result.profile = authStore.mergeLinkedProfile(result.profile.uid, linked) ?? result.profile;
+      }
+    }
+    res.json(result);
+  });
+
+  app.post('/api/auth/change-password', (req, res) => {
+    const token = extractBearerToken(req);
+    const existing = authStore.verifySessionToken(token);
+    if (!existing) {
+      res.status(401).json({ ok: false, error: '请先登录账号' });
+      return;
+    }
+    const { currentPassword, newPassword } = req.body ?? {};
+    const result = authStore.changePassword(existing.uid, {
+      currentPassword: typeof currentPassword === 'string' ? currentPassword : undefined,
+      newPassword: typeof newPassword === 'string' ? newPassword : '',
+    });
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
   app.post('/api/auth/quick-login', (_req, res) => {
     res.status(410).json({
       ok: false,
-      error: '已启用纯邮箱验证码登录，请使用邮箱验证码完成登录',
+      error: '已升级为账号密码登录，请使用账号名/邮箱与密码完成登录',
     });
   });
 

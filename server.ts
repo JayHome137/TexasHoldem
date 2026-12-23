@@ -275,6 +275,10 @@ const otpVerifyLimiter = new SlidingWindowRateLimiter({
   maxRequests: 15,
   windowMs: 10 * 60 * 1000,
 });
+const passwordAuthLimiter = new SlidingWindowRateLimiter({
+  maxRequests: 25,
+  windowMs: 10 * 60 * 1000,
+});
 const roomCreateLimiter = new SlidingWindowRateLimiter({
   maxRequests: 10,
   windowMs: 10 * 60 * 1000,
@@ -2031,6 +2035,7 @@ async function startServer() {
     extractBearerToken,
     otpSendLimiter,
     otpVerifyLimiter,
+    passwordAuthLimiter,
     authStore,
     leaderboard,
     onRateLimitRejected: () => {

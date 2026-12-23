@@ -149,9 +149,14 @@ export function PersonalCenterModal({
   onRequestEmailLogin,
   onClose,
 }: PersonalCenterModalProps) {
-  const { profile, authToken, signOutUser } = useAuth();
+  const { profile, authToken, signOutUser, changePassword } = useAuth();
   const [activeTab, setActiveTab] = useState<PersonalCenterTab>(initialTab);
   const [category, setCategory] = useState<"all" | AchievementCategory>("all");
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState("");
+  const [nextPwd, setNextPwd] = useState("");
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdFeedback, setPwdFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [draftName, setDraftName] = useState(playerName);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AiPersonaAnalysis | null>(null);
@@ -378,8 +383,15 @@ export function PersonalCenterModal({
   );
 
   const showRealEmail = Boolean(
-    profile?.email && !profile.email.endsWith("@club.velvet"),
+    profile?.email &&
+      !profile.email.endsWith("@club.velvet") &&
+      !profile.email.endsWith("@local.velvet"),
   );
+  const accountLabel = showRealEmail
+    ? profile?.email
+    : profile?.username
+      ? `@${profile.username}`
+      : null;
 
   const commitName = () => {
     const clean = draftName.trim().slice(0, 18);
@@ -506,9 +518,9 @@ export function PersonalCenterModal({
                 )}
               </div>
 
-              {showRealEmail && (
+              {accountLabel && (
                 <p className="mt-1 max-w-full truncate text-[11px] text-[#7D8782]">
-                  {profile?.email}
+                  {accountLabel}
                 </p>
               )}
             </div>
@@ -558,17 +570,100 @@ export function PersonalCenterModal({
           </div>
 
           {/* Quiet Account Action */}
-          <div className="mt-6 pt-4 border-t border-white/[0.08]">
+          <div className="mt-6 pt-4 border-t border-white/[0.08] space-y-2">
             {profile ? (
-              <button
-                type="button"
-                data-testid="pc-signout-btn"
-                onClick={() => void handleSignOut()}
-                className="touch-manipulation inline-flex h-9 w-full items-center justify-center gap-1.5 rounded border border-white/[0.12] bg-transparent text-xs text-[#9AA5A0] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
-              >
-                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>退出登录</span>
-              </button>
+              <>
+                {pwdOpen && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setPwdFeedback(null);
+                      if (nextPwd.length < 6) {
+                        setPwdFeedback({ ok: false, text: "新密码至少 6 位" });
+                        return;
+                      }
+                      setPwdBusy(true);
+                      const res = await changePassword({
+                        currentPassword: profile.hasPassword ? currentPwd : undefined,
+                        newPassword: nextPwd,
+                      });
+                      setPwdBusy(false);
+                      if (res.ok) {
+                        setCurrentPwd("");
+                        setNextPwd("");
+                        setPwdFeedback({ ok: true, text: "密码已更新" });
+                      } else {
+                        setPwdFeedback({ ok: false, text: res.error ?? "修改失败" });
+                      }
+                    }}
+                    className="space-y-2 rounded border border-white/[0.09] bg-[#080A0B] p-2.5"
+                  >
+                    {profile.hasPassword && (
+                      <input
+                        type="password"
+                        autoComplete="current-password"
+                        placeholder="当前密码"
+                        value={currentPwd}
+                        onChange={(e) => setCurrentPwd(e.target.value)}
+                        className="h-8 w-full rounded border border-white/[0.1] bg-[#0D1012] px-2.5 text-xs text-[#F3F1EC] placeholder:text-[#58625D] focus:border-[#D4A853] focus:outline-none"
+                      />
+                    )}
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder="新密码（至少 6 位）"
+                      value={nextPwd}
+                      onChange={(e) => setNextPwd(e.target.value)}
+                      className="h-8 w-full rounded border border-white/[0.1] bg-[#0D1012] px-2.5 text-xs text-[#F3F1EC] placeholder:text-[#58625D] focus:border-[#D4A853] focus:outline-none"
+                    />
+                    {pwdFeedback && (
+                      <p className={`text-[10.5px] ${pwdFeedback.ok ? "text-[#6EE7B7]" : "text-[#F87171]"}`}>
+                        {pwdFeedback.text}
+                      </p>
+                    )}
+                    <div className="flex gap-1.5">
+                      <button
+                        type="submit"
+                        disabled={pwdBusy}
+                        className="h-7 flex-1 rounded bg-[#D4A853] text-[11px] font-bold text-[#0F1210] hover:bg-[#E1B968] disabled:opacity-50 cursor-pointer"
+                      >
+                        {pwdBusy ? "保存中…" : "保存"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPwdOpen(false);
+                          setPwdFeedback(null);
+                        }}
+                        className="h-7 px-2.5 rounded border border-white/[0.1] text-[11px] text-[#9AA5A0] hover:text-white cursor-pointer"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </form>
+                )}
+                <button
+                  type="button"
+                  data-testid="pc-password-btn"
+                  onClick={() => {
+                    setPwdOpen((v) => !v);
+                    setPwdFeedback(null);
+                  }}
+                  className="touch-manipulation inline-flex h-8 w-full items-center justify-center gap-1.5 rounded border border-white/[0.1] bg-white/[0.03] text-[11.5px] text-[#C8D0CC] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
+                >
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  <span>{profile.hasPassword ? "修改密码" : "设置登录密码"}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="pc-signout-btn"
+                  onClick={() => void handleSignOut()}
+                  className="touch-manipulation inline-flex h-9 w-full items-center justify-center gap-1.5 rounded border border-white/[0.12] bg-transparent text-xs text-[#9AA5A0] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
+                >
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>退出登录</span>
+                </button>
+              </>
             ) : onRequestEmailLogin ? (
               <button
                 type="button"

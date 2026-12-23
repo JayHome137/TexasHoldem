@@ -217,3 +217,158 @@ test('verifyOtp auto-links local achievements and stats into verified email acco
   assert.ok(verified.profile?.achievements.includes('mega_pot'));
 });
 
+test('password auth supports username & email registration, SQLite persistence, password change, and legacy OTP migration', async () => {
+  const { HoldemDatabase } = await import('./db');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'holdem-pwd-auth-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+
+  try {
+    const db1 = new HoldemDatabase({ dbPath });
+    const store1 = new EmailAuthStore({
+      database: db1,
+      sessionSecret: 'test-session-secret-0123456789abcdef',
+      emailSender: async () => ({ delivered: false, mode: 'preview' }),
+    });
+
+    // Rejects short password
+    const shortRes = store1.registerWithPassword({ identifier: 'jayboy', password: '123' });
+    assert.equal(shortRes.ok, false);
+
+    // Register with username + password
+    const regUser = store1.registerWithPassword({
+      identifier: 'JayBoy',
+      password: 'secretPassword1',
+      displayName: '老王',
+      avatar: 'crown',
+    });
+    assert.equal(regUser.ok, true);
+    assert.ok(regUser.token);
+    assert.equal(regUser.profile?.username, 'JayBoy');
+    assert.equal(regUser.profile?.hasPassword, true);
+    assert.equal(regUser.profile?.displayName, '老王');
+    assert.equal('passwordHash' in (regUser.profile ?? {}), false);
+
+    // Duplicate username (case-insensitive) is rejected with conflict=true
+    const dupUser = store1.registerWithPassword({
+      identifier: 'jayboy',
+      password: 'anotherPassword',
+    });
+    assert.equal(dupUser.ok, false);
+    assert.equal(dupUser.conflict, true);
+
+    // Register with email + password
+    const regEmail = store1.registerWithPassword({
+      identifier: 'Alice@Example.com',
+      password: 'alicePassword',
+    });
+    assert.equal(regEmail.ok, true);
+    assert.equal(regEmail.profile?.email, 'alice@example.com');
+    assert.equal(regEmail.profile?.hasPassword, true);
+
+    // Legacy OTP-only account (no password yet)
+    const otpReq = await store1.requestOtp('legacy@club.dev', 1_700_000_000_000);
+    assert.equal(otpReq.ok, true);
+    const otpVerified = store1.verifyOtp('legacy@club.dev', otpReq.previewCode!, undefined, 1_700_000_001_000);
+    assert.equal(otpVerified.ok, true);
+    assert.equal(otpVerified.profile?.hasPassword, false);
+    const legacyPwdAttempt = store1.loginWithPassword({
+      identifier: 'legacy@club.dev',
+      password: 'somePassword',
+    });
+    assert.equal(legacyPwdAttempt.ok, false);
+    // Authenticated legacy OTP user can set password directly
+    const setLegacy = store1.changePassword(otpVerified.profile!.uid, {
+      newPassword: 'newLegacyPassword',
+    });
+    assert.equal(setLegacy.ok, true);
+    assert.equal(setLegacy.profile?.hasPassword, true);
+
+    db1.close();
+
+    // Reload from SQLite and verify password auth persists cleanly
+    const db2 = new HoldemDatabase({ dbPath });
+    const store2 = new EmailAuthStore({
+      database: db2,
+      sessionSecret: 'test-session-secret-0123456789abcdef',
+    });
+
+    const badLogin = store2.loginWithPassword({ identifier: 'jayboy', password: 'wrongPassword' });
+    assert.equal(badLogin.ok, false);
+
+    const okLogin = store2.loginWithPassword({ identifier: 'jayboy', password: 'secretPassword1' });
+    assert.equal(okLogin.ok, true);
+    assert.equal(okLogin.profile?.uid, regUser.profile?.uid);
+
+    const legacyLogin = store2.loginWithPassword({
+      identifier: 'legacy@club.dev',
+      password: 'newLegacyPassword',
+    });
+    assert.equal(legacyLogin.ok, true);
+
+    // Change password requires correct current password and revokes previous token
+    const badChange = store2.changePassword(okLogin.profile!.uid, {
+      currentPassword: 'wrong',
+      newPassword: 'updatedPassword2',
+    });
+    assert.equal(badChange.ok, false);
+
+    const goodChange = store2.changePassword(okLogin.profile!.uid, {
+      currentPassword: 'secretPassword1',
+      newPassword: 'updatedPassword2',
+    });
+    assert.equal(goodChange.ok, true);
+    assert.ok(goodChange.token);
+    assert.equal(store2.verifySessionToken(okLogin.token!), null);
+    assert.ok(store2.verifySessionToken(goodChange.token!));
+
+    const reLogin = store2.loginWithPassword({ identifier: 'JayBoy', password: 'updatedPassword2' });
+    assert.equal(reLogin.ok, true);
+
+    db2.close();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('getCapabilities reports emailOtpMode accurately for disabled, preview, and email environments', () => {
+  const prevEnv = process.env.NODE_ENV;
+  const prevPreview = process.env.ALLOW_OTP_PREVIEW;
+  const prevResend = process.env.RESEND_API_KEY;
+  const prevSmtp = process.env.SMTP_HOST;
+  const store = new EmailAuthStore({
+    disableDiskPersistence: true,
+    sessionSecret: 'test-session-secret-0123456789abcdef',
+  });
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.ALLOW_OTP_PREVIEW;
+    delete process.env.RESEND_API_KEY;
+    delete process.env.SMTP_HOST;
+    assert.deepEqual(store.getCapabilities(), {
+      passwordEnabled: true,
+      emailOtpEnabled: false,
+      emailOtpMode: 'disabled',
+    });
+
+    process.env.ALLOW_OTP_PREVIEW = 'true';
+    assert.equal(store.getCapabilities().emailOtpMode, 'preview');
+    assert.equal(store.getCapabilities().emailOtpEnabled, true);
+
+    process.env.RESEND_API_KEY = 're_test_key';
+    assert.equal(store.getCapabilities().emailOtpMode, 'email');
+    assert.equal(store.getCapabilities().emailOtpEnabled, true);
+  } finally {
+    if (prevEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevEnv;
+    if (prevPreview === undefined) delete process.env.ALLOW_OTP_PREVIEW;
+    else process.env.ALLOW_OTP_PREVIEW = prevPreview;
+    if (prevResend === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = prevResend;
+    if (prevSmtp === undefined) delete process.env.SMTP_HOST;
+    else process.env.SMTP_HOST = prevSmtp;
+  }
+});
+
