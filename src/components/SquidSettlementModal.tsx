@@ -154,12 +154,12 @@ export function SquidSettlementModal({
                         </span>
                         {p.isFirstSquidHolder && (
                           <span className="rounded border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-1 py-0.5 text-[9.5px] font-semibold text-[#FDE68A]">
-                            首鱼×2
+                            首局2条
                           </span>
                         )}
                         {p.isLastSquidHolder && (
                           <span className="rounded border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-1 py-0.5 text-[9.5px] font-semibold text-[#FDE68A]">
-                            尾鱼×2
+                            尾局2条
                           </span>
                         )}
                       </div>

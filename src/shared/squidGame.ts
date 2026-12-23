@@ -52,14 +52,18 @@ export function areSquidTiersEqual(
 
 /**
  * Computes how many squids the NEXT sole main-pot winner will receive in the active round.
- * In N+3 (classic infinite), the first awarded pot of each round grants 2 squids (+ any split carryover).
+ * In N+3 and N+4, the first awarded pot of each round grants 2 squids (+ any split carryover).
+ * In N+4, the closing pot (remaining === 2) also grants 2 squids.
  */
 export function getNextHandSquidStake(
   sg: Pick<SquidGameState, 'config' | 'squidsDealt' | 'remainingSquids' | 'carryoverSquids'>
 ): number {
   if (sg.remainingSquids <= 0) return 0;
   if (sg.config.mode === 'classic_n_minus_1') return 1;
-  const baseAward = sg.config.extraSquidsK === 3 && sg.squidsDealt === 0 ? 2 : 1;
+  const isFirstPot = sg.squidsDealt === 0;
+  const isN4LastPot =
+    sg.config.extraSquidsK === 4 && sg.squidsDealt > 0 && sg.remainingSquids <= 2;
+  const baseAward = isFirstPot || isN4LastPot ? 2 : 1;
   const carry = Math.max(0, Math.floor(sg.carryoverSquids ?? 0));
   return Math.min(sg.remainingSquids, baseAward + carry);
 }
@@ -471,7 +475,7 @@ export function startSquidRoundIfNeeded(
     sg.config.mode === 'classic_n_minus_1'
       ? `经典 ${n - 1} 条`
       : sg.config.extraSquidsK === 4
-        ? `16倍 N+4 (${totalSquids} 条 · 首尾×2)`
+        ? `16倍 N+4 (${totalSquids} 条 · 首尾各2条)`
         : `经典无限 N+3 (${totalSquids} 条 · 首局2条)`;
   pushSquidLog(
     state,
@@ -522,12 +526,9 @@ export function settleSquidRound(
 
   const winnerOwedPerLoser = winners.map((w) => {
     const count = sg.counts[w.id] ?? 0;
-    const bonusUnits =
-      sg.config.mode === 'multi_n_plus_k' && sg.config.extraSquidsK === 4
-        ? Math.max(0, sg.bonusUnits?.[w.id] ?? 0)
-        : 0;
-    // Option A: add first/last bonus units into base units first, then multiply by player's tier multiplier
-    const effectiveUnits = count + bonusUnits;
+    // Quantity-double rule (both N+3 & N+4): badge count IS the exact billable squid count.
+    const bonusUnits = 0;
+    const effectiveUnits = count;
     const mult = getSquidTierMultiplier(count, sg.config);
     const owed = Math.max(1, Math.round(effectiveUnits * mult * sg.unitChipValue));
     return { player: w, count, bonusUnits, effectiveUnits, mult, owed };
@@ -635,11 +636,8 @@ export function settleSquidRound(
   const playerSummaries: SquidSettlementPlayerSummary[] = seatedParticipants
     .map((p) => {
       const squidCount = sg.counts[p.id] ?? 0;
-      const bonusUnits =
-        sg.config.mode === 'multi_n_plus_k' && sg.config.extraSquidsK === 4
-          ? Math.max(0, sg.bonusUnits?.[p.id] ?? 0)
-          : 0;
-      const effectiveUnits = squidCount + bonusUnits;
+      const bonusUnits = 0;
+      const effectiveUnits = squidCount;
       const tierMultiplier = getSquidTierMultiplier(squidCount, sg.config);
       const expectedNet = expectedNetMap.get(p.id) ?? 0;
       const actualNet = actualNetMap.get(p.id) ?? 0;
@@ -794,8 +792,15 @@ export function processSquidGameOnHandEnd(
   if (!soleMainPotWinner) {
     // True multi-way split pot on the Main Pot: awards NO squid (rolls over in multi_n_plus_k).
     const prevCarryover = Math.max(0, Math.floor(sg.carryoverSquids ?? 0));
-    if (sg.config.mode === 'multi_n_plus_k' && sg.remainingSquids > 1) {
-      const maxCarryover = Math.max(0, sg.remainingSquids - 1);
+    const isMulti = sg.config.mode === 'multi_n_plus_k';
+    const isN4 = isMulti && sg.config.extraSquidsK === 4;
+    if (isMulti && sg.remainingSquids > (isN4 ? 2 : 1)) {
+      // N+4 protects the closing 2-squid tail pack as indivisible:
+      // remaining - (baseAward + carryover) >= 2 always holds so the tail pot is ALWAYS 2 squids.
+      const baseAwardNow = sg.squidsDealt === 0 ? 2 : 1;
+      const maxCarryover = isN4
+        ? Math.max(0, sg.remainingSquids - baseAwardNow - 2)
+        : Math.max(0, sg.remainingSquids - 1);
       const nextCarryover = Math.min(maxCarryover, prevCarryover + 1);
       sg.carryoverSquids = nextCarryover;
       const nextHandStake = getNextHandSquidStake(sg);
@@ -808,10 +813,17 @@ export function processSquidGameOnHandEnd(
         awardedCount: 0,
         carryoverAfter: nextCarryover,
       };
-      pushSquidLog(
-        state,
-        `🦑 主池平分，本手不发鱿鱼，顺延滚存！下局可赢 ${nextHandStake} 条（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
-      );
+      if (isN4 && nextCarryover === 0 && sg.remainingSquids <= 3) {
+        pushSquidLog(
+          state,
+          `🦑 主池平分，本手不发鱿鱼（保留尾局 2 条包，剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+        );
+      } else {
+        pushSquidLog(
+          state,
+          `🦑 主池平分，本手不发鱿鱼，顺延滚存！下局可赢 ${nextHandStake} 条（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+        );
+      }
     } else {
       sg.carryoverSquids = 0;
       sg.lastAward = {
@@ -825,7 +837,9 @@ export function processSquidGameOnHandEnd(
       };
       pushSquidLog(
         state,
-        `🦑 主池平分，本手不发鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+        isN4
+          ? `🦑 主池平分，本手不发鱿鱼（尾局仍保留完整 2 条，剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+          : `🦑 主池平分，本手不发鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
       );
     }
   } else {
@@ -879,15 +893,18 @@ export function processSquidGameOnHandEnd(
         );
       } else {
         const isMulti = sg.config.mode === 'multi_n_plus_k';
-        const isN3 = isMulti && sg.config.extraSquidsK === 3;
         const isN4 = isMulti && sg.config.extraSquidsK === 4;
         const prevDealt = sg.squidsDealt;
+        const prevRemaining = sg.remainingSquids;
         const pendingCarry = isMulti
           ? Math.max(0, Math.floor(sg.carryoverSquids ?? 0))
           : 0;
-        const firstPotDouble = isN3 && prevDealt === 0;
-        const baseAward = firstPotDouble ? 2 : 1;
-        const awardCount = Math.min(sg.remainingSquids, baseAward + pendingCarry);
+        // Both N+3 and N+4: first awarded pot directly grants 2 squids.
+        // N+4 only: closing pot when 2 squids remain also directly grants 2 squids.
+        const firstPotDouble = isMulti && prevDealt === 0;
+        const lastPotDouble = isN4 && prevDealt > 0 && prevRemaining === 2;
+        const baseAward = firstPotDouble || lastPotDouble ? 2 : 1;
+        const awardCount = Math.min(prevRemaining, baseAward + pendingCarry);
         const newCount = prevCount + awardCount;
         const prevMult = getSquidTierMultiplier(prevCount, sg.config);
         const newMult = getSquidTierMultiplier(newCount, sg.config);
@@ -898,22 +915,13 @@ export function processSquidGameOnHandEnd(
         sg.remainingSquids = Math.max(0, sg.totalSquids - sg.squidsDealt);
         sg.carryoverSquids = 0;
 
-        // N+4 First & Last Squid 2x value bonus (+1 equivalent base unit each, Option A)
-        let firstSquidBonus = false;
-        let lastSquidBonus = false;
-        if (isN4) {
-          if (!sg.bonusUnits) sg.bonusUnits = {};
-          if (prevDealt === 0) {
-            firstSquidBonus = true;
+        // Track first/last pot holders for HUD & settlement report labels (quantity already counted in squidCount)
+        if (isMulti) {
+          if (firstPotDouble) {
             sg.firstSquidHolderId = soleWinner.playerId;
-            sg.bonusUnits[soleWinner.playerId] =
-              (sg.bonusUnits[soleWinner.playerId] ?? 0) + 1;
           }
-          if (sg.squidsDealt >= sg.totalSquids) {
-            lastSquidBonus = true;
+          if (isN4 && sg.squidsDealt >= sg.totalSquids) {
             sg.lastSquidHolderId = soleWinner.playerId;
-            sg.bonusUnits[soleWinner.playerId] =
-              (sg.bonusUnits[soleWinner.playerId] ?? 0) + 1;
           }
         }
 
@@ -948,28 +956,25 @@ export function processSquidGameOnHandEnd(
           tierMultiplier: newMult,
           tierUnlocked,
           firstPotDouble: firstPotDouble || undefined,
-          firstSquidBonus: firstSquidBonus || undefined,
-          lastSquidBonus: lastSquidBonus || undefined,
+          lastPotDouble: lastPotDouble || undefined,
           forcedReveal: forcedReveal || undefined,
         };
 
         const multBadge = newMult > 1 ? ` · ${newMult}x` : '';
         const tierAlert = tierUnlocked ? ` 🔥 全量 ${newMult}x 翻倍！` : '';
-        const bonusTags: string[] = [];
-        if (firstSquidBonus) bonusTags.push('首鱼×2');
-        if (lastSquidBonus) bonusTags.push('尾鱼×2');
-        const bonusText = bonusTags.length > 0 ? ` · ${bonusTags.join('+')}` : '';
         const revealText = forcedReveal ? ' · 须强制亮牌' : '';
         const gainText = firstPotDouble
           ? pendingCarry > 0
             ? `首局双倍+滚存独揽 ${awardCount} 条鱿鱼（`
             : `首局双倍获 ${awardCount} 条鱿鱼（`
-          : awardCount > 1
-            ? `独揽 ${awardCount} 条鱿鱼（含滚存，`
-            : `获 1 条鱿鱼（`;
+          : lastPotDouble
+            ? `尾局双倍获 ${awardCount} 条鱿鱼（`
+            : awardCount > 1
+              ? `独揽 ${awardCount} 条鱿鱼（含滚存，`
+              : `获 1 条鱿鱼（`;
         pushSquidLog(
           state,
-          `🦑 ${soleWinner.playerName} ${gainText}共 ${newCount} 条${multBadge}${bonusText}，剩余 ${sg.remainingSquids}/${sg.totalSquids}）${revealText}${tierAlert}`
+          `🦑 ${soleWinner.playerName} ${gainText}共 ${newCount} 条${multBadge}，剩余 ${sg.remainingSquids}/${sg.totalSquids}）${revealText}${tierAlert}`
         );
       }
     }

@@ -144,6 +144,7 @@ export interface SquidLastAward {
   tierMultiplier?: number;
   tierUnlocked?: boolean;
   firstPotDouble?: boolean;
+  lastPotDouble?: boolean;
   firstSquidBonus?: boolean;
   lastSquidBonus?: boolean;
   forcedReveal?: boolean;

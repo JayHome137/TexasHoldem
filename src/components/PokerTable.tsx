@@ -1377,18 +1377,13 @@ export function PokerTable({
             const showFirstPotDouble =
               isRoundActive &&
               displayConfig.mode === 'multi_n_plus_k' &&
-              displayConfig.extraSquidsK === 3 &&
               sg.squidsDealt === 0;
-            const showLastSquidBonus =
+            const showLastPotDouble =
               isRoundActive &&
               displayConfig.mode === 'multi_n_plus_k' &&
               displayConfig.extraSquidsK === 4 &&
-              sg.remainingSquids === 1;
-            const showFirstSquidBonus =
-              isRoundActive &&
-              displayConfig.mode === 'multi_n_plus_k' &&
-              displayConfig.extraSquidsK === 4 &&
-              sg.squidsDealt === 0;
+              sg.squidsDealt > 0 &&
+              sg.remainingSquids === 2;
             const urgent = isRoundActive && sg.remainingSquids <= 2;
             const showLastAward =
               isRoundActive &&
@@ -1448,7 +1443,7 @@ export function PokerTable({
                     >
                       剩余 {sg.remainingSquids}/{sg.totalSquids} 条
                     </span>
-                    {(sg.carryoverSquids > 0 || showFirstPotDouble || showFirstSquidBonus || showLastSquidBonus) && (
+                    {(sg.carryoverSquids > 0 || showFirstPotDouble || showLastPotDouble) && (
                       <>
                         <span aria-hidden="true" className="h-3 w-px bg-white/[0.12]" />
                         <span
@@ -1456,23 +1451,17 @@ export function PokerTable({
                           title={
                             showFirstPotDouble
                               ? '本轮首局赢下主池直接获得 2 条鱿鱼（若之前平分顺延则叠加）'
-                              : showFirstSquidBonus
-                                ? '本轮首条鱿鱼按 ×2 价值结算'
-                                : showLastSquidBonus
-                                  ? '本轮最后一条鱿鱼按 ×2 价值结算'
-                                  : '上一手平分/分池未发鱿鱼，已滚存累积至本手'
+                              : showLastPotDouble
+                                ? '本轮尾局剩余 2 条鱿鱼，赢下主池直接获得全部 2 条'
+                                : '上一手平分/分池未发鱿鱼，已滚存累积至本手'
                           }
                           className="rounded border border-[#F59E0B]/60 bg-[#F59E0B]/18 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-[#FDE68A] whitespace-nowrap"
                         >
                           {showFirstPotDouble
                             ? `🔥 首局 ${nextHandStake} 条`
-                            : showFirstSquidBonus
-                              ? sg.carryoverSquids > 0
-                                ? `🔥 首鱼×2 · 本手 ${nextHandStake} 条`
-                                : '🔥 首鱼×2'
-                              : showLastSquidBonus
-                                ? '🔥 尾鱼×2'
-                                : `🔥 本手 ${nextHandStake} 条`}
+                            : showLastPotDouble
+                              ? `🔥 尾局 ${nextHandStake} 条`
+                              : `🔥 本手 ${nextHandStake} 条`}
                         </span>
                       </>
                     )}
@@ -1512,8 +1501,12 @@ export function PokerTable({
                     >
                       {sg.lastAward.awarded
                         ? `+${sg.lastAward.awardedCount ?? 1}🦑 ${sg.lastAward.awardedPlayerName}${
-                            sg.lastAward.firstSquidBonus ? ' 首鱼×2' : ''
-                          }${sg.lastAward.lastSquidBonus ? ' 尾鱼×2' : ''}${
+                            sg.lastAward.firstPotDouble
+                              ? ' (首局×2)'
+                              : sg.lastAward.lastPotDouble
+                                ? ' (尾局×2)'
+                                : ''
+                          }${
                             sg.lastAward.tierUnlocked
                               ? ` (${sg.lastAward.tierMultiplier}x!)`
                               : ''
