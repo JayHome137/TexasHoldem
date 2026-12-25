@@ -76,6 +76,32 @@ input[type='range'].poker-slider::-moz-range-thumb:hover {
   transform: scale(1.14);
 }
 
+/* Transparent-track variant when custom layered fill & tick marks sit underneath */
+input[type='range'].poker-slider-layered::-webkit-slider-runnable-track {
+  height: 5px;
+  background: transparent;
+}
+
+input[type='range'].poker-slider-layered::-webkit-slider-thumb {
+  width: 18px;
+  height: 18px;
+  margin-top: -6.5px;
+  border: 2px solid #090B0C;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(245, 228, 184, 0.35);
+}
+
+input[type='range'].poker-slider-layered::-moz-range-track {
+  height: 5px;
+  background: transparent;
+}
+
+input[type='range'].poker-slider-layered::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: 2px solid #090B0C;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(245, 228, 184, 0.35);
+}
+
 @keyframes dealCard {
   0% {
     opacity: 0;

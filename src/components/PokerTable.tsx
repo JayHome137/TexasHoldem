@@ -1617,11 +1617,11 @@ export function PokerTable({
                   <aside
                     data-testid="opponent-rail-left"
                     aria-label="左侧对手座位"
-                    className={`pointer-events-auto fixed left-2.5 xl:left-4 top-[76px] bottom-16 z-20 flex flex-col ${
-                      leftOpponents.length > 5 ? 'overflow-y-auto pr-1' : 'overflow-visible'
+                    className={`pointer-events-none fixed left-2.5 xl:left-4 top-[76px] bottom-16 z-20 flex flex-col ${
+                      leftOpponents.length > 5 ? 'pointer-events-auto overflow-y-auto pr-1' : 'overflow-visible'
                     }`}
                   >
-                    <div className="my-auto flex flex-col-reverse gap-2 py-2">
+                    <div className="pointer-events-auto my-auto flex flex-col-reverse gap-2 py-2">
                       {leftOpponents.map((opp) => renderEdgeOpponent(opp, 'left'))}
                     </div>
                   </aside>
@@ -1630,11 +1630,11 @@ export function PokerTable({
                     <aside
                       data-testid="opponent-rail-right"
                       aria-label="右侧对手座位"
-                      className={`pointer-events-auto fixed right-2.5 xl:right-4 top-[76px] bottom-16 z-20 flex flex-col ${
-                        rightOpponents.length > 5 ? 'overflow-y-auto pl-1' : 'overflow-visible'
+                      className={`pointer-events-none fixed right-2.5 xl:right-4 top-[76px] bottom-16 z-20 flex flex-col ${
+                        rightOpponents.length > 5 ? 'pointer-events-auto overflow-y-auto pl-1' : 'overflow-visible'
                       }`}
                     >
-                      <div className="my-auto flex flex-col gap-2 py-2">
+                      <div className="pointer-events-auto my-auto flex flex-col gap-2 py-2">
                         {rightOpponents.map((opp) => renderEdgeOpponent(opp, 'right'))}
                       </div>
                     </aside>
@@ -2177,7 +2177,7 @@ export function PokerTable({
         {/* Bottom Zone: Local Player Seat + Action Dock */}
         <section
           aria-label="我的手牌与操作区"
-          className="pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2"
+          className="pointer-events-auto relative z-30 mx-auto flex w-full max-w-[808px] flex-col gap-2"
         >
           {selfPlayer && (
             <SeatNode
@@ -2218,6 +2218,7 @@ export function PokerTable({
             pot={table.pot}
             bigBlind={table.bigBlind}
             myCurrentBet={selfPlayer?.currentBet ?? 0}
+            phase={table.phase}
             handEvaluationName={table.myHandEvaluation?.categoryName ?? null}
             statusMessage={isReconnecting ? '网络重连中，恢复后可继续操作…' : statusText}
             disabled={isReconnecting || table.isPaused}

@@ -116,7 +116,7 @@ export function TableChatPanel({
         open
           ? 'inset-x-2.5 bottom-3 items-start'
           : 'right-2.5 top-[52px] items-end'
-      } sm:top-auto sm:right-auto sm:inset-x-auto sm:left-4 sm:bottom-[124px] sm:items-start 2xl:bottom-4`}
+      } sm:top-auto sm:right-auto sm:inset-x-auto sm:left-4 sm:bottom-[198px] sm:items-start 2xl:bottom-4`}
     >
       {/* Whisper feed while collapsed */}
       {!open && whisperMessages.length > 0 && (
