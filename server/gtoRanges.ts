@@ -428,10 +428,17 @@ export function comboWeight(board: Card[], line: OpponentLine | undefined, villa
   const suitCounts = [0, 0, 0, 0];
   if (tilt) for (const card of board) suitCounts[SUIT_INDEX[card.suit]]++;
   const topRank = Math.max(...board.map(c => Number(c.rank))) - 2;
+  // When villain is a proven maniac bluffer (tilt.air > 1.15), soften strict GTO preflop
+  // off-chart lock-in so their 3B/4B/overbet range retains realistic junk & off-chart bluffs.
+  const maniacLoose =
+    tilt && (tilt.air ?? 1) > 1.15 ? Math.min(0.42, ((tilt.air ?? 1) - 1.15) * 0.55) : 0;
   // Approximate the betting range using only cards visible on this street.
   const history = line && lineWeight(line, board);
   return (c1: number, c2: number, cat: number) => {
     let prior = history?.(c1, c2) ?? 1;
+    if (maniacLoose > 0) {
+      prior = prior * (1 - maniacLoose) + maniacLoose * 0.55;
+    }
     const r1 = c1 % 13;
     const r2 = c2 % 13;
     const topPair = r1 === topRank || r2 === topRank || (r1 === r2 && r1 > topRank);
@@ -448,7 +455,8 @@ export function comboWeight(board: Card[], line: OpponentLine | undefined, villa
     if (cat >= 2) return prior * (1 + 4.4 * t * t);
     if (topPair) return prior * (1 + t * (t >= 0.65 ? 0.85 : 1));
     if (cat === 1) return prior * Math.max(0.18, 1 - t * (t >= 0.65 ? 0.72 : 0.6));
-    return prior * Math.max(0.05, 1 - t * (suited || Math.max(r1, r2) >= 11 ? 0.92 : 1.08));
+    const airFloor = 0.05 + maniacLoose * 0.45;
+    return prior * Math.max(airFloor, 1 - t * (suited || Math.max(r1, r2) >= 11 ? 0.92 : 1.08));
   };
 }
 
@@ -502,8 +510,27 @@ export function estimatePostflopEquity(params: {
   if (remLen < neededCards) return 0.5;
 
   const histories = params.opponentLines;
-  const weights = Array.from({ length: opponents }, (_, o) =>
-    comboWeight(board, histories?.[o], villainTightness, opponents === 1 ? params.tilt : undefined));
+  // In multiway pots, only the actual current-street bettor/raiser warrants full bet tightness
+  // and primary-villain range tilt; passive checkers / unacted players keep a normal baseline
+  // range so bots never hallucinate 3 simultaneous top-15% monsters and fold AA on the flop!
+  const hasKnownStreetBettor =
+    opponents > 1 && Boolean(histories?.some((h) => h?.currentStreetAction === 'bet'));
+  const weights = Array.from({ length: opponents }, (_, o) => {
+    if (opponents === 1) {
+      return comboWeight(board, histories?.[0], villainTightness, params.tilt);
+    }
+    const streetAct = histories?.[o]?.currentStreetAction;
+    if (streetAct === 'bet') {
+      return comboWeight(board, histories?.[o], villainTightness, params.tilt);
+    }
+    if (streetAct === 'call') {
+      return comboWeight(board, histories?.[o], Math.min(villainTightness, 0.38), undefined);
+    }
+    if (hasKnownStreetBettor) {
+      return comboWeight(board, histories?.[o], Math.min(villainTightness, 0.14), undefined);
+    }
+    return comboWeight(board, histories?.[o], villainTightness, undefined);
+  });
   const rangeWeight = weights[0];
   let equitySum = 0;
   let totalWeight = 0;

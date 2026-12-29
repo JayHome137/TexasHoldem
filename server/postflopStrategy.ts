@@ -167,6 +167,7 @@ export interface PostflopSpot extends DecisionContext {
   tilt?: import('./gtoRanges').RangeTilt;
   bigBlind?: number;
   rawBetFrac?: number; // Original bettor's wager relative to pot before callers inflated pot-to-call
+  overbetFearDiscount?: number; // [0..0.55] Discount on overbet/re-raise caution against proven maniac bluffers
   holeCards: Card[];
   board: Card[];
   pot: number;
@@ -207,18 +208,46 @@ export function postflopStrategy(spot: PostflopSpot) {
   // Scale re-raise tightness & tilt continuously by actual raise size so tiny 20% Min-Clicks
   // never falsely trigger massive range contraction and cause 6:1 pot-odds folds with pairs.
   const raiseSizeScale = raises > 1 ? Math.min(1, Math.max(0.18, size / 0.65)) : 1;
+  const fearDiscount = Math.max(0, Math.min(0.55, spot.overbetFearDiscount ?? 0));
+  const effectiveSizeTightWeight = 0.29 * (1 - fearDiscount * 0.55);
+  const effectiveRaiseTightWeight = 0.16 * (1 - fearDiscount * 0.45);
   const tightness = facing
-    ? Math.min(0.85, 0.29 + size * 0.29 + Math.max(0, raises - 1) * 0.16 * raiseSizeScale + barrels * 0.14) : 0.24;
+    ? Math.min(
+        0.85,
+        0.29 + size * effectiveSizeTightWeight + Math.max(0, raises - 1) * effectiveRaiseTightWeight * raiseSizeScale + barrels * 0.14 * (1 - fearDiscount * 0.35)
+      )
+    : 0.24;
   // After a substantial re-raise, downweight unpaired hands on the current street.
-  const tilt = spot.tilt ?? (facing && !multiway && raises > 1
-    ? {
-        air: Number((1 - 0.72 * raiseSizeScale).toFixed(2)),
-        pair: Number((1 - 0.55 * raiseSizeScale).toFixed(2)),
-        topPair: Number((1 - 0.15 * raiseSizeScale).toFixed(2)),
-        strong: Number((1 + 0.5 * raiseSizeScale).toFixed(2)),
-        draws: river ? Number((1 - 0.65 * raiseSizeScale).toFixed(2)) : 1,
-      }
-    : undefined);
+  // Multiply with any incoming opponent/squid tilt instead of letting `??` overwrite re-raise polarization!
+  const reRaiseTilt: import('./gtoRanges').RangeTilt | undefined =
+    facing && raises > 1
+      ? (() => {
+          const mwScale = multiway ? 0.55 : 1.0;
+          const s = raiseSizeScale * mwScale;
+          return {
+            air: Number((1 - 0.72 * s).toFixed(2)),
+            pair: Number((1 - 0.55 * s).toFixed(2)),
+            topPair: Number((1 - 0.15 * s).toFixed(2)),
+            strong: Number((1 + 0.5 * s).toFixed(2)),
+            draws: river ? Number((1 - 0.65 * s).toFixed(2)) : 1,
+          };
+        })()
+      : undefined;
+  const tilt: import('./gtoRanges').RangeTilt | undefined = (() => {
+    if (!spot.tilt && !reRaiseTilt) return undefined;
+    if (!spot.tilt) return reRaiseTilt;
+    if (!reRaiseTilt) return spot.tilt;
+    const keys = new Set([
+      ...Object.keys(spot.tilt),
+      ...Object.keys(reRaiseTilt),
+    ]) as Set<keyof import('./gtoRanges').RangeTilt>;
+    const merged: import('./gtoRanges').RangeTilt = {};
+    for (const k of keys) {
+      const prod = (spot.tilt[k] ?? 1) * (reRaiseTilt[k] ?? 1);
+      merged[k] = Number(Math.max(0.18, Math.min(2.2, prod)).toFixed(3));
+    }
+    return merged;
+  })();
   const checkToRaiser = flop && spot.isDonkSpot && !facing;
   const cfr = !checkToRaiser && !multiway && canRaise && raises <= 1 && guarantee !== 'split'
     ? (river ? solveRiver : flop ? solveFlop : solveTurn)({ ...spot, board: iso.canonicalBoard, holeCards: iso.canonicalHoleCards,
@@ -319,22 +348,6 @@ export function postflopStrategy(spot: PostflopSpot) {
     const realization = future
       ? (inPosition ? 0.02 : 0.055) + (multiway && !strongDraw ? 0.02 : 0)
       : 0;
-    const pressure = Math.min(
-      0.21,
-      Math.max(0, size - 0.5) * 0.11 + Math.max(0, raises - 1) * 0.075 * raiseSizeScale
-    );
-    const isTinyMinRaise = raises > 1 && size <= 0.42 && potOdds <= 0.22;
-    let caution = strongMade
-      ? 0
-      : (weakPair && !strongDraw ? (isTinyMinRaise ? 0.02 : 0.055 + 0.035 * barrels) : 0) +
-        (multiway && !strongDraw ? 0.02 : 0) +
-        pressure * (strongDraw ? 0.2 : 1);
-    if (isTinyMinRaise && (paired || strongDraw)) {
-      caution = Math.min(caution, 0.035);
-    }
-    const margin = equity + drawImpliedOdds - potOdds - realization - caution;
-    const semi = strongDraw && (draws.hasComboDraw || draws.hasNutFlushDraw || draws.hasTwoOvercards);
-    const playersBehind = spot.playersLeftToActBehind ?? 0;
     const holeHigh = Math.max(Number(holeCards[0].rank), Number(holeCards[1].rank));
     const holeLow = Math.min(Number(holeCards[0].rank), Number(holeCards[1].rank));
     const isOverpair = !strongMade && holeCards[0].rank === holeCards[1].rank && holeHigh > texture.highRank;
@@ -343,6 +356,42 @@ export function postflopStrategy(spot: PostflopSpot) {
       !strongMade &&
       ((holeHigh === texture.highRank && holeLow >= 11) ||
         (holeLow === texture.highRank && holeHigh >= 11));
+    const rawPressure = Math.min(
+      0.21,
+      Math.max(0, size - 0.5) * 0.11 + Math.max(0, raises - 1) * 0.075 * raiseSizeScale
+    );
+    // Against proven chronic maniac bluffers, paired hands & strong draws discount overbet fear
+    // (never discount pure unpaired air so bots still fold trash cleanly).
+    const pairFearMult = paired || strongDraw ? 1 - fearDiscount : 1;
+    const pressure = rawPressure * pairFearMult;
+    const isTinyMinRaise = raises > 1 && size <= 0.42 && potOdds <= 0.22;
+    const isFlopVsManiac = flop && barrels === 0 && fearDiscount >= 0.3;
+    const pressureScale = strongDraw
+      ? 0.2
+      : isOverpair
+        ? 0.25
+        : isTptk
+          ? 0.5
+          : paired && !weakPair
+            ? 0.7
+            : paired && isFlopVsManiac
+              ? 0.62
+              : 1;
+    let caution = strongMade
+      ? 0
+      : (weakPair && !strongDraw
+          ? (isTinyMinRaise
+              ? 0.02
+              : ((isFlopVsManiac ? 0.028 : 0.055) + 0.035 * barrels) * pairFearMult)
+          : 0) +
+        (multiway && !strongDraw ? 0.02 : 0) +
+        pressure * pressureScale;
+    if (isTinyMinRaise && (paired || strongDraw)) {
+      caution = Math.min(caution, 0.035);
+    }
+    const margin = equity + drawImpliedOdds - potOdds - realization - caution;
+    const semi = strongDraw && (draws.hasComboDraw || draws.hasNutFlushDraw || draws.hasTwoOvercards);
+    const playersBehind = spot.playersLeftToActBehind ?? 0;
     const isWetOrDrawy = texture.wetness >= 0.35 || texture.isTwoTone || texture.connectedness >= 0.45;
     const effectiveBetFrac = spot.rawBetFrac ?? size;
     const isTinyBlockingBet = raises === 1 && effectiveBetFrac <= 0.38 && size <= 0.38;

@@ -131,4 +131,61 @@ test('default CLUB01 snapshot remains restorable even past idle TTL and malforme
   assert.ok(club);
   assert.equal(isRestorableRoomSnapshot(club, Date.now()), true);
   assert.equal(parseRoomSnapshot('{not-json'), null);
+
+  // Opponent profiler snapshot survives PersistedRoomSnapshot serialize/parse round-trip
+  const withProfiler = parseRoomSnapshot(
+    JSON.stringify({
+      version: 1,
+      roomId: 'PROF01',
+      tableName: '读牌持久化测试',
+      createdAt: 1000,
+      lastActivityAt: 2000,
+      isDefault: false,
+      state: createTableState('PROF01', 10, 20, 2000),
+      opponentProfiler: {
+        stats: {
+          hero: {
+            playerId: 'hero',
+            handsObserved: 12,
+            vpipHands: 7,
+            pfrHands: 4,
+            limpHands: 1,
+            threeBetOpps: 5,
+            threeBetCount: 2,
+            foldTo3BetOpps: 1,
+            foldTo3BetCount: 0,
+            cbetOpps: 4,
+            cbetCount: 4,
+            foldToCbetOpps: 0,
+            foldToCbetCount: 0,
+            foldToBetOpps: 2,
+            foldToBetCount: 0,
+            postflopBetsRaises: 10,
+            postflopCalls: 2,
+            checkRaises: 1,
+            overbets: 5,
+            riverBets: 3,
+            riverFaceBetOpps: 1,
+            riverCallCount: 1,
+            riverFoldCount: 0,
+            riverBigBetFaceOpps: 0,
+            riverBigBetCallCount: 0,
+            showdownHeroCalls: 0,
+            botBluffsCaughtByPlayer: 0,
+            sawFlopHands: 7,
+            showdownBluffsCaught: 0,
+            showdownValueBets: 1,
+            showdownHands: 2,
+            wonAtShowdownHands: 1,
+            turnBarrelOpps: 2,
+            turnBarrelCount: 2,
+            nonShowdownWins: 5,
+          },
+        },
+        recentWindows: {},
+      },
+    })
+  );
+  assert.ok(withProfiler?.opponentProfiler);
+  assert.equal(withProfiler?.opponentProfiler?.stats.hero.nonShowdownWins, 5);
 });

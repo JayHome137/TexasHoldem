@@ -400,3 +400,175 @@ test('SessionOpponentProfiler counts Top Pair river bets as value (not 100% bluf
     `Turn all-in air bluffs caught at showdown must register in bluffCaughtRate, got ${readTurnBluff.bluffCaughtRate}`
   );
 });
+
+test('Non-showdown fold-bully is detected as maniac_bluffer without ever showing cards, and survives export/import snapshot', () => {
+  const profiler = new SessionOpponentProfiler();
+  for (let i = 0; i < 10; i++) {
+    const state = createTableState(`BULLY_${i}`, 10, 20, 4000);
+    addPlayerToTable(state, { id: 'hero', name: 'Hero', chips: 4000 });
+    addPlayerToTable(state, { id: 'bot', name: '林澈', chips: 4000, isBot: true });
+    state.handNumber = i + 1;
+    startNewHand(state, () => 0.4, 1000 + i * 100);
+
+    const act = (actorId: string, action: PlayerAction) => {
+      profiler.observeAction(state, actorId, action);
+      const res = applyPlayerAction(state, actorId, action, 1100 + i * 100);
+      assert.equal(res.ok, true, `Action failed: ${res.error}`);
+    };
+
+    // Hero relentlessly forces folds with 3-bets & postflop overbets (ZERO showdowns!)
+    if (i % 2 === 0) {
+      act('hero', { type: 'raise', amount: 60 });
+      act('bot', { type: 'call' });
+      // Flop: bot checks, hero 1.5x overbets, bot folds!
+      act('bot', { type: 'check' });
+      act('hero', { type: 'raise', amount: 180 });
+      act('bot', { type: 'fold' });
+    } else {
+      // Bot opens (hero calls? no, bot on BTN opens when odd if dealer rotates; let's handle dynamically)
+      const first = state.currentTurnPlayerId!;
+      if (first === 'hero') {
+        act('hero', { type: 'call' });
+        act('bot', { type: 'raise', amount: 60 });
+        act('hero', { type: 'raise', amount: 220 });
+        act('bot', { type: 'fold' });
+      } else {
+        act('bot', { type: 'raise', amount: 60 });
+        act('hero', { type: 'raise', amount: 220 });
+        act('bot', { type: 'fold' });
+      }
+    }
+    profiler.observeHandEnd(state);
+  }
+
+  const read = profiler.getOpponentRead('hero');
+  assert.equal(read.archetype, 'maniac_bluffer', `Expected non-showdown bully to be detected as maniac_bluffer, got ${read.archetype}`);
+  const plan = profiler.buildExploitPlan('hero');
+  assert.ok((plan.preflopDefendVsAggroDelta ?? 0) >= 0.1, `Expected preflopDefendVsAggroDelta >= 0.1, got ${plan.preflopDefendVsAggroDelta}`);
+  assert.ok((plan.overbetFearDiscount ?? 0) >= 0.2, `Expected overbetFearDiscount >= 0.2, got ${plan.overbetFearDiscount}`);
+
+  // Round-trip persistence through exportSnapshot / importSnapshot
+  const exported = profiler.exportSnapshot();
+  const restored = new SessionOpponentProfiler();
+  restored.importSnapshot(exported);
+  const restoredRead = restored.getOpponentRead('hero');
+  assert.equal(restoredRead.archetype, 'maniac_bluffer');
+  assert.equal(restoredRead.handsObserved, read.handsObserved);
+  assert.deepEqual(restored.buildExploitPlan('hero'), plan);
+});
+
+test('Postflop re-raise merges spot.tilt multiplicatively and overbetFearDiscount widens pair defense vs maniacs only', async () => {
+  const { postflopStrategy } = await import('./postflopStrategy');
+  const board = [
+    { suit: 'spades' as const, rank: 13 as const },
+    { suit: 'diamonds' as const, rank: 8 as const },
+    { suit: 'clubs' as const, rank: 4 as const },
+    { suit: 'hearts' as const, rank: 2 as const },
+  ];
+  const topPair = [
+    { suit: 'hearts' as const, rank: 13 as const },
+    { suit: 'clubs' as const, rank: 10 as const },
+  ];
+
+  // Facing a 1.5x overbet re-raise on the turn:
+  // 1) With tight villain tilt (nit): re-raise tilt multiplies with nit tilt -> low equity & heavy fold!
+  const vsNit = postflopStrategy({
+    holeCards: topPair,
+    board,
+    pot: 3000,
+    toCall: 1800,
+    raises: 2,
+    heroIsPfa: false,
+    stackBehind: 15000,
+    activeOpponents: 1,
+    inPosition: true,
+    bigBlind: 20,
+    tilt: { air: 0.6, strong: 1.3 },
+    overbetFearDiscount: 0,
+  });
+
+  // 2) With maniac villain tilt + overbetFearDiscount: top pair has noticeably higher equity & continue rate!
+  const vsManiac = postflopStrategy({
+    holeCards: topPair,
+    board,
+    pot: 3000,
+    toCall: 1800,
+    raises: 2,
+    heroIsPfa: false,
+    stackBehind: 15000,
+    activeOpponents: 1,
+    inPosition: true,
+    bigBlind: 20,
+    tilt: { air: 1.55, draws: 1.25, strong: 0.8 },
+    overbetFearDiscount: 0.45,
+  });
+
+  assert.ok(
+    vsManiac.equity > vsNit.equity + 0.08,
+    `Expected higher equity vs maniac re-raise (${vsManiac.equity.toFixed(3)}) than nit (${vsNit.equity.toFixed(3)})`
+  );
+  assert.ok(
+    vsManiac.mix.call + vsManiac.mix.raise > vsNit.mix.call + vsNit.mix.raise + 15,
+    `Expected substantially wider top-pair defense vs maniac overbet re-raise (${vsManiac.mix.call + vsManiac.mix.raise}%) than nit (${vsNit.mix.call + vsNit.mix.raise}%)`
+  );
+
+  // Pure air (7c 5d) must STILL fold 100% even with overbetFearDiscount!
+  const airVsManiac = postflopStrategy({
+    holeCards: [
+      { suit: 'clubs' as const, rank: 7 as const },
+      { suit: 'diamonds' as const, rank: 5 as const },
+    ],
+    board,
+    pot: 3000,
+    toCall: 1800,
+    raises: 2,
+    heroIsPfa: false,
+    stackBehind: 15000,
+    activeOpponents: 1,
+    inPosition: true,
+    bigBlind: 20,
+    tilt: { air: 1.55, draws: 1.25, strong: 0.8 },
+    overbetFearDiscount: 0.45,
+  });
+  assert.equal(airVsManiac.mix.fold, 100);
+});
+
+test('Multiway overbet equity keeps passive/unacted opponents at baseline range so AA does not fold on flop', async () => {
+  const { postflopStrategy } = await import('./postflopStrategy');
+  const board = [
+    { suit: 'clubs' as const, rank: 13 as const },
+    { suit: 'clubs' as const, rank: 9 as const },
+    { suit: 'spades' as const, rank: 4 as const },
+  ];
+  const aa = [
+    { suit: 'hearts' as const, rank: 14 as const },
+    { suit: 'diamonds' as const, rank: 14 as const },
+  ];
+  const res = postflopStrategy({
+    holeCards: aa,
+    board,
+    pot: 5200, // 2000 pot before + 3200 overbet (1.6x)
+    toCall: 3200,
+    raises: 1,
+    heroIsPfa: false,
+    stackBehind: 180000,
+    activeOpponents: 3,
+    inPosition: true,
+    bigBlind: 200,
+    tilt: { air: 1.55, draws: 1.25, strong: 0.8 },
+    overbetFearDiscount: 0.4,
+    opponentLines: [
+      { position: 'BTN', preflop: ['open'], currentStreetAction: 'bet' },
+      { position: 'SB', preflop: ['flat'], currentStreetAction: 'check' },
+      { position: 'BB', preflop: ['flat'], currentStreetAction: 'check' },
+    ],
+  });
+  assert.ok(
+    res.equity >= 0.48,
+    `Expected AA on Kc 9c 4s vs 1 maniac overbet + 2 passive checkers to retain >=48% equity, got ${(res.equity * 100).toFixed(1)}%`
+  );
+  assert.ok(
+    res.mix.call + res.mix.raise >= 80,
+    `Expected AA to strongly continue (>=80%), got call=${res.mix.call}% raise=${res.mix.raise}% fold=${res.mix.fold}%`
+  );
+});

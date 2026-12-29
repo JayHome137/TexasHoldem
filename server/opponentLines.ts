@@ -74,6 +74,14 @@ export function opponentLines(
       } else if (action === 'call' || action === 'check') {
         line[round] = action;
       }
+    } else if (line && round === street) {
+      if (action === 'bet' || action === 'raise' || action === 'allin') {
+        line.currentStreetAction = 'bet';
+      } else if (action === 'call') {
+        if (line.currentStreetAction !== 'bet') line.currentStreetAction = 'call';
+      } else if (action === 'check') {
+        if (!line.currentStreetAction) line.currentStreetAction = 'check';
+      }
     }
   }
   for (const line of lines.values()) line.opener = opener;
@@ -101,5 +109,6 @@ export function parseOpponentLines(raw: unknown, street: StreetPhase): OpponentL
       a === 'open' || a === 'threeBet' || a === 'fourBet' || a === 'flat' || a === 'call3' || a === 'call4') : [],
     flop: street === 'turn' || street === 'river' ? action(line?.flop) : undefined,
     turn: street === 'river' ? action(line?.turn) : undefined,
+    currentStreetAction: street !== 'preflop' ? action(line?.currentStreetAction) : undefined,
   }));
 }

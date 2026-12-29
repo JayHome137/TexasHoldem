@@ -353,6 +353,7 @@ function buildRoomSnapshot(ctx: RoomContext): PersistedRoomSnapshot {
     botStats: Object.fromEntries(ctx.botStats.entries()),
     handRecordedForHandNumber: ctx.handRecordedForHandNumber,
     seatPins: deviceHandoff.exportRoomPins(roomId),
+    opponentProfiler: ctx.opponentProfiler.exportSnapshot(),
   };
 }
 
@@ -455,6 +456,8 @@ function restoreRoomsFromDatabase(): void {
 
     const hasServerKey = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
     const state = prepareRestoredTableState(snapshot.state, now);
+    const restoredProfiler = new SessionOpponentProfiler();
+    restoredProfiler.importSnapshot(snapshot.opponentProfiler);
     const ctx: RoomContext = {
       tableName: snapshot.tableName,
       createdAt: snapshot.createdAt,
@@ -480,7 +483,7 @@ function restoreRoomsFromDatabase(): void {
       lastBotChatSpeakerId: null,
       botChatInFlight: false,
       handRecordedForHandNumber: snapshot.handRecordedForHandNumber,
-      opponentProfiler: new SessionOpponentProfiler(),
+      opponentProfiler: restoredProfiler,
       botPsychology: new SessionBotPsychology(),
       instanceId: ++nextRoomInstanceId,
     };

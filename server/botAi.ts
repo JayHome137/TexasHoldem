@@ -806,6 +806,8 @@ export interface SquidBotPressure {
   bubbleRivalFolded?: boolean;
   /** True in Multi N+k when an active opponent is 1 hand from 3/5/7x tier doubling */
   denialUrgency?: boolean;
+  /** [0..1] Urgency to deny a runaway high-squid leader in Multi N+k from stealing free pots */
+  denialIntensity?: number;
 }
 
 const NEUTRAL_SQUID_PRESSURE: SquidBotPressure = {
@@ -883,6 +885,28 @@ export function computeSquidBotPressure(
   const expectedPenaltyChips = Math.min(myStackChips, Math.round(rawExpectedPenalty));
 
   const activeOpps = state.players.filter((p) => p.inHand && !p.folded && p.id !== botId);
+  const isParticipant = (id: string | null) => Boolean(id && sg.participantIds.includes(id));
+  const oppSquids = isParticipant(primaryOpponentId) ? (sg.counts[primaryOpponentId!] ?? 0) : null;
+  const oppIsZero = oppSquids === 0;
+  const oppNextTier = oppSquids !== null ? getNextSquidTier(oppSquids, sg.config) : null;
+  const oppIsSprinting = Boolean(
+    sg.config.mode === 'multi_n_plus_k' &&
+      oppSquids !== null &&
+      oppSquids > 0 &&
+      oppNextTier &&
+      oppNextTier.minSquids - oppSquids <= handSquidStake &&
+      zeroSquidCount > 0
+  );
+  // Runaway-leader denial intensity: prevents a single high-squid maniac (3-8 squids)
+  // from stealing uncontested small pots and locking in 4x/8x/16x round sweeps!
+  const denialIntensity =
+    sg.config.mode === 'multi_n_plus_k' && zeroSquidCount > 0 && oppSquids !== null
+      ? oppSquids >= 5 || (oppSquids >= 4 && oppIsSprinting)
+        ? 0.9
+        : oppSquids >= 3 || (oppSquids >= 2 && oppIsSprinting)
+          ? 0.55
+          : 0
+      : 0;
   const anyOppSprinting = activeOpps.some((p) => {
     const cnt = sg.counts[p.id] ?? 0;
     const nt = cnt > 0 ? getNextSquidTier(cnt, sg.config) : null;
@@ -908,7 +932,7 @@ export function computeSquidBotPressure(
         : remaining <= Math.max(2, zeroSquidCount)
           ? 0.68 + 0.24 * (1 - (remaining - 1) / Math.max(1, zeroSquidCount))
           : Math.max(0.32, 0.56 - (remaining - zeroSquidCount) * 0.06);
-    const bubbleMult = bubbleRivalFolded ? 1.25 : anyOppSprinting ? 1.12 : 1.0;
+    const bubbleMult = bubbleRivalFolded ? 1.25 : anyOppSprinting || denialIntensity > 0 ? 1.15 : 1.0;
     const intensity = Math.min(1.5, urgency * stakeScale * carryoverBoost * bubbleMult);
     const marginalSquidEvChips = Math.round(
       Math.max(unitChips * handSquidStake, expectedPenaltyChips * (0.35 + 0.65 * urgency))
@@ -920,15 +944,16 @@ export function computeSquidBotPressure(
       remainingSquids: remaining,
       zeroSquidCount,
       preflopRaiseDelta: Math.min(0.4, 0.27 * intensity),
-      preflopCallDelta: Math.min(0.22, 0.14 * intensity),
+      preflopCallDelta: Math.min(0.24, 0.14 * intensity + denialIntensity * 0.05),
       bluffFreqMult: Math.min(1.9, 1 + 0.62 * intensity),
-      bluffCatchDelta: Math.min(0.14, 0.09 * intensity),
+      bluffCatchDelta: Math.min(0.18, 0.09 * intensity + denialIntensity * 0.07),
       trapBonus: -Math.min(0.24, 0.17 * intensity),
       valueThresholdDelta: -Math.min(0.08, 0.06 * intensity),
       marginalSquidEvChips,
       expectedPenaltyChips,
       bubbleRivalFolded,
-      denialUrgency: anyOppSprinting,
+      denialUrgency: anyOppSprinting || denialIntensity >= 0.5,
+      denialIntensity,
     };
   }
 
@@ -970,29 +995,19 @@ export function computeSquidBotPressure(
       remainingSquids: remaining,
       zeroSquidCount,
       preflopRaiseDelta: Math.min(0.34, 0.23 * intensity),
-      preflopCallDelta: Math.min(0.18, 0.11 * intensity),
+      preflopCallDelta: Math.min(0.2, 0.11 * intensity + denialIntensity * 0.04),
       bluffFreqMult: Math.min(1.7, 1 + 0.5 * intensity),
-      bluffCatchDelta: Math.min(0.1, 0.06 * intensity),
+      bluffCatchDelta: Math.min(0.14, 0.06 * intensity + denialIntensity * 0.05),
       trapBonus: -Math.min(0.18, 0.14 * intensity),
       valueThresholdDelta: -Math.min(0.06, 0.05 * intensity),
       marginalSquidEvChips: Math.round(realizableJumpChips),
       expectedPenaltyChips: 0,
-      denialUrgency: anyOppSprinting,
+      denialUrgency: anyOppSprinting || denialIntensity >= 0.5,
+      denialIntensity,
     };
   }
 
   // Regime 3: Already safe -> catch desperate/sprinting opponents' bluffs & trap
-  const isParticipant = (id: string | null) => Boolean(id && sg.participantIds.includes(id));
-  const oppSquids = isParticipant(primaryOpponentId) ? (sg.counts[primaryOpponentId!] ?? 0) : null;
-  const oppIsZero = oppSquids === 0;
-  const oppNextTier = oppSquids !== null ? getNextSquidTier(oppSquids, sg.config) : null;
-  const oppIsSprinting = Boolean(
-    oppSquids !== null &&
-      oppSquids > 0 &&
-      oppNextTier &&
-      oppNextTier.minSquids - oppSquids <= handSquidStake &&
-      zeroSquidCount > 0
-  );
   const anyDesperateOpp = activeOpps.some(
     (p) => sg.participantIds.includes(p.id) && (sg.counts[p.id] ?? 0) === 0
   );
@@ -1063,7 +1078,8 @@ export function computeSquidBotPressure(
         : undefined,
     marginalSquidEvChips: isClassicSafe ? 0 : Math.round(realizableUnitChips),
     expectedPenaltyChips: 0,
-    denialUrgency: anyOppSprinting,
+    denialUrgency: anyOppSprinting || denialIntensity >= 0.5,
+    denialIntensity,
   };
 }
 
@@ -1120,6 +1136,8 @@ export function chooseBotAction(
         riverCallBonus: Math.max(-0.24, Math.min(0.32, rawExploit.riverCallBonus * exploitScale)),
         trapSlowplayBonus: Math.min(0.45, rawExploit.trapSlowplayBonus * exploitScale),
         floatCheckRaiseBonus: Math.min(0.38, rawExploit.floatCheckRaiseBonus * exploitScale),
+        preflopDefendVsAggroDelta: Math.min(0.3, (rawExploit.preflopDefendVsAggroDelta ?? 0) * exploitScale),
+        overbetFearDiscount: Math.min(0.55, (rawExploit.overbetFearDiscount ?? 0) * exploitScale),
       };
 
   // Personality-gated emotional momentum & pairwise beef (subtle, disciplined, zero effect on pure GTO)
@@ -1357,6 +1375,14 @@ export function chooseBotAction(
         (holeHigh === 12 && holeLow >= 6) ||
         (holeHigh === 11 && holeLow >= 7));
     const isPlayableSpec = holePair || isSuitedHighLow || isSuitedConnector || isOffsuitHighLow;
+    // Preflop steal structure: realistic loose opens/steals require real structure
+    // (pair, suited high/connector, connected cards, Ax, or broadway/high-card) rather than 72o/Q4o trash.
+    const hasStealStructure =
+      holePair ||
+      (holeSuited && (holeHigh >= 10 || holeGap <= 2)) ||
+      (holeGap <= 2 && holeHigh >= 7) ||
+      holeHigh === 14 ||
+      (holeHigh >= 12 && holeLow >= 8);
     const stackCallPct = callAmt / Math.max(1, bot.chips);
 
     if (raiseFreq > 0 && raiseFreq < 1) {
@@ -1392,11 +1418,12 @@ export function chooseBotAction(
           raiseFreq = Math.max(0, raiseFreq * (preStrength < 0.4 ? 0.45 : 0.72));
         }
         // LAG / Maniac widen unopened steals & opens beyond strict 0% GTO boundary
-        if (personality.looseness >= 0.07 && raiseFreq === 0) {
-          const minOpen = personality.looseness >= 0.13 ? 0.25 : 0.34;
+        // only with structured hands (pairs, suited connectors, Ax, broadways) — never blind 72o/Q4o trash.
+        if (personality.looseness >= 0.07 && raiseFreq === 0 && hasStealStructure) {
+          const minOpen = personality.looseness >= 0.13 ? 0.3 : 0.36;
           if (preStrength >= minOpen || (isPlayableSpec && (position === 'BTN' || position === 'CO' || position === 'SB'))) {
-            const posBoost = position === 'BTN' || position === 'CO' || position === 'SB' ? 1.25 : 0.75;
-            raiseFreq = Math.min(0.65, (personality.looseness * 2.4 + Math.max(0, personality.aggression) * 1.1) * posBoost);
+            const posBoost = position === 'BTN' || position === 'CO' || position === 'SB' ? 1.2 : 0.72;
+            raiseFreq = Math.min(0.6, (personality.looseness * 2.2 + Math.max(0, personality.aggression) * 1.0) * posBoost);
           }
         }
         // Calling station limps playable speculative/medium hands instead of playing 12% nit-tight!
@@ -1566,12 +1593,12 @@ export function chooseBotAction(
 
       if (squidPressure.preflopRaiseDelta > 0) {
         const allowSquidRaise =
-          (facingRaises === 0 && (preStrength >= 0.24 || isPlayableSpec || squidPressure.bubbleRivalFolded)) ||
-          (facingRaises === 1 && (facingBetBB <= 5.5 || stackCallPct <= 0.06) && (preStrength >= 0.46 || holePair || isLastChanceDesperate));
+          (facingRaises === 0 && (hasStealStructure || squidPressure.bubbleRivalFolded || isLastChanceDesperate)) ||
+          (facingRaises === 1 && (facingBetBB <= 5.5 || stackCallPct <= 0.06) && ((preStrength >= 0.46 && hasStealStructure) || holePair || isLastChanceDesperate));
         if (allowSquidRaise) {
           const strengthScale =
             facingRaises === 0
-              ? (preStrength >= 0.48 || squidPressure.bubbleRivalFolded ? 1.15 : isPlayableSpec ? 0.9 : 0.68)
+              ? (preStrength >= 0.48 || squidPressure.bubbleRivalFolded ? 1.15 : isPlayableSpec ? 0.9 : 0.65)
               : (preStrength >= 0.56 || isLastChanceDesperate ? 0.85 : 0.48);
           raiseFreq = Math.min(
             0.96,
@@ -1739,6 +1766,147 @@ export function chooseBotAction(
       if ((key === 'AKs' || key === 'AKo' || key === 'QQ' || key === 'A5s') && callersCount > 0) {
         raiseFreq = Math.min(1, raiseFreq + 0.15);
       }
+      // Anti-bully preflop 3-bet defense: when facing a known high-3B / maniac bully,
+      // stand ground with playable pairs & broadways even against 14-30BB over-sized 3-bets
+      // (and punish via cold-4B / cold-call behind when the maniac is relentlessly 3-betting!).
+      const antiBullyDelta = !isPureGto ? (exploit.preflopDefendVsAggroDelta ?? 0) : 0;
+      const isProvenManiac = exploit.targetArchetype === 'maniac_bluffer' && antiBullyDelta >= 0.09;
+      const squidDenialBoost = 1 + 0.35 * (squidPressure.denialIntensity ?? 0);
+      if (antiBullyDelta > 0.02 && (facingBetBB <= 30 || stackCallPct <= 0.24)) {
+        const persStandScale =
+          (personality.name === 'nit'
+            ? 0.28
+            : personality.name === 'hero_caller' || personality.name === 'calling_station'
+              ? 1.25
+              : personality.name === 'lag' || personality.name === 'maniac'
+                ? 1.2
+                : 1.0) * squidDenialBoost;
+        const sizeDamp = facingBetBB <= 14 ? 1.0 : Math.max(0.48, 1 - (facingBetBB - 14) * 0.028);
+
+        if (coldFacingThreeBet) {
+          if (isProvenManiac && stackCallPct <= 0.14) {
+            const isColdPremium =
+              key === 'QQ' || key === 'JJ' || key === 'AKs' || key === 'AKo' || key === 'AQs';
+            const isColdStrong =
+              isColdPremium || key === 'TT' || key === '99' || key === 'AQo' || key === 'KQs' || key === 'AJs';
+            const isColdStructCall =
+              !isColdStrong &&
+              stackCallPct <= 0.08 &&
+              (key === '88' || key === '77' || key === 'ATs' || key === 'KJs' || key === 'QJs' || key === 'AJo' || key === 'KQo');
+            if (isColdStrong || isColdStructCall) {
+              const coldScale = (isColdPremium ? 1.0 : isColdStrong ? 0.72 : 0.48) * persStandScale * sizeDamp;
+              if (isColdStrong && (personality.aggression >= -0.02 || isColdPremium)) {
+                raiseFreq = Math.min(0.92, raiseFreq + antiBullyDelta * 1.5 * coldScale);
+              }
+              callFreq = Math.min(
+                Math.max(0, 1 - raiseFreq),
+                callFreq + antiBullyDelta * (isColdPremium ? 1.4 : 1.25) * coldScale
+              );
+            }
+          }
+        } else {
+          const isCounter4BetHand =
+            key === 'QQ' ||
+            key === 'JJ' ||
+            key === 'TT' ||
+            key === '99' ||
+            key === 'AKo' ||
+            key === 'AQs' ||
+            key === 'AJs' ||
+            key === 'AQo' ||
+            key === 'KQs';
+          const isStandGroundHand =
+            isCounter4BetHand ||
+            (holePair && holeHigh >= 6) ||
+            (holeSuited && holeHigh >= 12 && holeLow >= 9) ||
+            key === 'AJo' ||
+            key === 'KQo' ||
+            key === 'ATs' ||
+            key === 'JTs';
+          const isStructuredOpenerDefend =
+            !isStandGroundHand &&
+            isProvenManiac &&
+            stackCallPct <= 0.14 &&
+            (holePair ||
+              (holeSuited && (holeHigh === 14 || (holeHigh >= 11 && holeLow >= 8) || (holeGap <= 2 && holeHigh >= 7))) ||
+              key === 'ATo' ||
+              key === 'KJo' ||
+              key === 'QJo');
+          if (isStandGroundHand || isStructuredOpenerDefend) {
+            const aggLift = isProvenManiac ? 1.3 : 0.7;
+            const callLift = isStructuredOpenerDefend ? 1.45 : isProvenManiac ? 1.95 : 1.15;
+            if (
+              isCounter4BetHand &&
+              (personality.aggression >= 0 || personality.name === 'gto_pro' || personality.name === 'tag')
+            ) {
+              raiseFreq = Math.min(0.88, raiseFreq + antiBullyDelta * aggLift * persStandScale * sizeDamp);
+            }
+            callFreq = Math.min(
+              Math.max(0, 1 - raiseFreq),
+              callFreq + antiBullyDelta * callLift * persStandScale * sizeDamp
+            );
+            if (isProvenManiac && isCounter4BetHand && personality.name !== 'nit' && stackCallPct <= 0.14) {
+              const minTotal = Math.min(0.92, 0.58 + antiBullyDelta * 1.25 * sizeDamp);
+              if (raiseFreq + callFreq < minTotal) {
+                callFreq = Math.min(1 - raiseFreq, minTotal - raiseFreq);
+              }
+            }
+          }
+        }
+      }
+    } else if (facingRaises >= 3) {
+      // Anti-bully preflop 4-bet defense: protect premiums (QQ/AKs never fold vs maniac 4B)
+      // and widen stand-ground defense with structured 3-bet hands against chronic 4B maniacs.
+      const antiBullyDelta = !isPureGto ? (exploit.preflopDefendVsAggroDelta ?? 0) : 0;
+      const isProvenManiac = exploit.targetArchetype === 'maniac_bluffer' && antiBullyDelta >= 0.08;
+      const squidDenialBoost = 1 + 0.35 * (squidPressure.denialIntensity ?? 0);
+      if (isProvenManiac && stackCallPct <= 0.45) {
+        const isEliteStand = key === 'AA' || key === 'KK' || key === 'QQ' || key === 'AKs';
+        const isCoreStand = key === 'JJ' || key === 'TT' || key === 'AQs' || key === 'AKo';
+        const isWideStand =
+          stackCallPct <= 0.22 &&
+          (key === '99' || key === '88' || key === 'AQo' || key === 'KQs' || key === 'AJs' || key === 'KQo');
+        const isDeepStructStand =
+          !isEliteStand &&
+          !isCoreStand &&
+          !isWideStand &&
+          stackCallPct <= 0.12 &&
+          (key === '77' || key === '66' || key === 'ATs' || key === 'KJs' || key === 'QJs' || key === 'AJo' || key === 'A5s');
+        if (isEliteStand) {
+          if (personality.aggression >= 0 && key !== 'QQ') {
+            raiseFreq = Math.max(raiseFreq, 0.65);
+          } else if (key === 'QQ' && personality.aggression >= 0.05) {
+            raiseFreq = Math.max(raiseFreq, 0.45);
+          }
+          const minEliteTotal = 0.96;
+          if (raiseFreq + callFreq < minEliteTotal) {
+            callFreq = Math.min(1 - raiseFreq, minEliteTotal - raiseFreq);
+          }
+        } else if (isCoreStand || isWideStand || isDeepStructStand) {
+          const persStandScale =
+            (personality.name === 'nit'
+              ? 0.25
+              : personality.name === 'hero_caller' || personality.name === 'calling_station'
+                ? 1.25
+                : personality.name === 'lag' || personality.name === 'maniac'
+                  ? 1.2
+                  : 1.0) * squidDenialBoost;
+          if ((isCoreStand || (isWideStand && key === '99')) && personality.aggression >= 0) {
+            raiseFreq = Math.min(0.8, raiseFreq + antiBullyDelta * (isCoreStand ? 1.25 : 0.65) * persStandScale);
+          }
+          const callBoost = isCoreStand ? 1.95 : isWideStand ? 1.7 : 1.3;
+          callFreq = Math.min(
+            Math.max(0, 1 - raiseFreq),
+            callFreq + antiBullyDelta * callBoost * persStandScale
+          );
+          if (isCoreStand && personality.name !== 'nit' && stackCallPct <= 0.22) {
+            const minCoreTotal = Math.min(0.88, 0.56 + antiBullyDelta * 1.25);
+            if (raiseFreq + callFreq < minCoreTotal) {
+              callFreq = Math.min(1 - raiseFreq, minCoreTotal - raiseFreq);
+            }
+          }
+        }
+      }
     }
 
     if (callFreq > 0 && callFreq < 1) {
@@ -1881,6 +2049,7 @@ export function chooseBotAction(
   })();
   const strategy = postflopStrategy({
     tilt: mergedTilt,
+    overbetFearDiscount: isPureGto ? 0 : (exploit.overbetFearDiscount ?? 0),
     holeCards: bot.holeCards, board, pot: contestablePot, toCall: callAmt, rawBetFrac,
     raises: streetRaises, heroIsPfa: isPfa, stackBehind: effectiveStack - bot.currentBet,
     canRaise: available.canRaise, checkedBeforeBet, activeOpponents, playersLeftToActBehind, inPosition, isDonkSpot,
@@ -2052,17 +2221,27 @@ export function chooseBotAction(
         (personality.name === 'calling_station' || personality.name === 'hero_caller') &&
         (strategy.paired || strategy.strongDraw || drawBonusCfr >= 0.04) &&
         callAmt <= potBeforeBet * 0.85;
+      const isAntiManiacPairCatch =
+        exploit.targetArchetype === 'maniac_bluffer' &&
+        exploit.confidence >= 0.4 &&
+        (strategy.paired || strategy.strongDraw) &&
+        !isHighCardAir &&
+        personality.name !== 'nit';
       const maxEqDeficit = isStickyFlopTurn
         ? 0.12
-        : strategy.weakPair && priorBarrelsCount >= 2
-          ? 0.035
-          : 0.075;
+        : isAntiManiacPairCatch
+          ? (strategy.weakPair ? (isRiver ? 0.085 : 0.115) : (isRiver ? 0.115 : 0.14))
+          : strategy.weakPair && priorBarrelsCount >= 2
+            ? 0.035
+            : 0.075;
       if (strategy.equity < potOdds - maxEqDeficit) return false;
       const maxEvLossFrac = isStickyFlopTurn
         ? 0.14
-        : strategy.weakPair && priorBarrelsCount >= 2
-          ? 0.045
-          : Math.min(0.11, 0.045 + clampedBluffCatchShift * 0.18);
+        : isAntiManiacPairCatch
+          ? (strategy.weakPair ? (isRiver ? 0.12 : 0.18) : (isRiver ? 0.17 : 0.22))
+          : strategy.weakPair && priorBarrelsCount >= 2
+            ? 0.045
+            : Math.min(0.11, 0.045 + clampedBluffCatchShift * 0.18);
       return evGap <= maxEvLossFrac * potBeforeBet;
     };
 
@@ -2177,9 +2356,27 @@ export function chooseBotAction(
           const blockerBluffMult = isRiver
             ? (hasRealRiverBluffBlocker ? 1.3 : 0.72) * (missedFlushCardBlocker ? 0.35 : 1)
             : 1;
+          // Real-poker bluff storytelling discipline: distinguish genuine draw / busted-draw / blocker bluffs
+          // from pure zero-equity, zero-draw, storyless air bombing (never inflate storyless pure air!).
+          const hasBluffStory = isRiver
+            ? isBustedDrawRiver || hasRealRiverBluffBlocker
+            : isTurn
+              ? strategy.strongDraw || drawBonusCfr >= 0.04 || isIpFloatTurnSpot || strategy.blockers.bluffScore >= 0.45
+              : strategy.strongDraw ||
+                drawBonusCfr >= 0.04 ||
+                isTwoOvercards ||
+                strategy.blockers.bluffScore >= 0.45 ||
+                (isPfa && strategy.texture.isDryHighBoard && a.amount <= potBeforeBet * 0.55);
+          const storylessAirDamp =
+            !hasBluffStory && !strategy.paired && !strategy.strongDraw
+              ? (isFlop ? 0.3 : 0.22)
+              : 1;
           const maniacOverbetBoost =
-            personality.bluffRate >= 0.22 && a === largestRaiseAction && a.amount >= potBeforeBet * 0.9
-              ? (rawFacingStation && rawExploit.confidence >= 0.5 ? 0.65 : 1.55)
+            hasBluffStory &&
+            personality.bluffRate >= 0.22 &&
+            a === largestRaiseAction &&
+            a.amount >= potBeforeBet * 0.9
+              ? (rawFacingStation && rawExploit.confidence >= 0.5 ? 0.65 : 1.45)
               : 1;
           let w = Math.max(
             0,
@@ -2188,6 +2385,7 @@ export function chooseBotAction(
               personalityBluffScale *
               blockerBluffMult *
               maniacOverbetBoost *
+              storylessAirDamp *
               passiveOverbetDamp *
               coherenceDamp
           );
@@ -2323,10 +2521,20 @@ export function chooseBotAction(
             (personality.name === 'calling_station' || personality.name === 'hero_caller') &&
             (strategy.paired || strategy.strongDraw || drawBonusCfr >= 0.04) &&
             callAmt <= potBeforeBet * 0.85;
-          if (w > 0 && strategy.equity >= potOdds - (isStickyStation ? 0.12 : 0.08) && evGap <= (isStickyStation ? 0.14 : 0.09) * potBeforeBet) {
-            w = w * (1 + clampedBluffCatchShift * (isStickyStation ? 2.4 : 1.9));
+          const isAntiManiacFlopTurn =
+            !isRiver &&
+            exploit.targetArchetype === 'maniac_bluffer' &&
+            exploit.confidence >= 0.45 &&
+            (strategy.paired || strategy.strongDraw) &&
+            !isHighCardAir &&
+            personality.name !== 'nit';
+          const boostEqTol = isStickyStation || isAntiManiacFlopTurn ? 0.13 : 0.08;
+          const boostEvTol = isAntiManiacFlopTurn ? 0.18 : isStickyStation ? 0.14 : 0.09;
+          if (w > 0 && strategy.equity >= potOdds - boostEqTol && evGap <= boostEvTol * potBeforeBet) {
+            w = w * (1 + clampedBluffCatchShift * (isStickyStation || isAntiManiacFlopTurn ? 2.5 : 1.9));
           } else if (w === 0 && canWakeupBluffCatch(evGap)) {
-            w = Math.min(isStickyStation ? 56 : 48, clampedBluffCatchShift * (isStickyStation ? 140 : 115));
+            const wakeCap = isAntiManiacFlopTurn ? 62 : isStickyStation ? 56 : 48;
+            w = Math.min(wakeCap, clampedBluffCatchShift * (isStickyStation || isAntiManiacFlopTurn ? 160 : 115));
           }
         } else if (clampedBluffCatchShift < -0.04 && strategy.equity < 0.65 && !strategy.strongMade) {
           w = w * Math.max(0.12, 1 + clampedBluffCatchShift * 2.8);
@@ -2517,7 +2725,17 @@ export function chooseBotAction(
         )
       : 0;
     const scale = valueBet ? 1 - effectiveValueThresholdDelta : effectiveBluffMult;
-    let chance = Math.min(0.98, mix.raise / 100 * (1 + personality.aggression) * scale - trap);
+    const isStorylessHeurAir =
+      !valueBet &&
+      !strategy.paired &&
+      !strategy.strongDraw &&
+      drawBonus < 0.04 &&
+      !isBustedDrawRiver &&
+      blockers.bluffScore < 0.42 &&
+      !(isFlop && isPfa && texture.isDryHighBoard);
+    let chance =
+      Math.min(0.98, mix.raise / 100 * (1 + personality.aggression) * scale - trap) *
+      (isStorylessHeurAir ? 0.3 : 1);
     // Break multiway 0 * 1.85 = 0 Squid Game check-down deadlock with additive stab floor for desperate/sprinting players
     if (
       squidPressure.active &&
@@ -2616,12 +2834,21 @@ export function chooseBotAction(
   if (strategy.guarantee) return { type: 'call' };
   const isHeurHighCardAir = !strategy.paired && !strategy.strongMade && !strategy.strongDraw;
   const heurPotOdds = callAmt / Math.max(1, contestablePot + callAmt);
+  const isHeurAntiManiacPair =
+    !isPureGto &&
+    exploit.targetArchetype === 'maniac_bluffer' &&
+    exploit.confidence >= 0.4 &&
+    (strategy.paired || strategy.strongDraw) &&
+    !isHeurHighCardAir &&
+    personality.name !== 'nit';
+  const heurEqTolerance = isHeurAntiManiacPair ? (isRiver ? 0.09 : 0.12) : 0.055;
+  const heurWakeupCap = isHeurAntiManiacPair ? (isRiver ? 0.44 : 0.64) : 0.25;
   const adjusted =
     continueChance === 0 &&
     !isHeurHighCardAir &&
-    adjustment > 0.1 &&
-    effectiveEquity >= heurPotOdds - 0.055
-      ? Math.min(0.25, adjustment)
+    adjustment > (isHeurAntiManiacPair ? 0.05 : 0.1) &&
+    effectiveEquity >= heurPotOdds - heurEqTolerance
+      ? Math.min(heurWakeupCap, isHeurAntiManiacPair ? adjustment * (isRiver ? 1.5 : 2.15) : adjustment)
       : continueChance === 1 && adjustment < -0.1 && !strategy.strongMade && effectiveEquity < 0.62
         ? Math.max(0.2, 1 + adjustment)
         : continueChance === 0 || continueChance === 1

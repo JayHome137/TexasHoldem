@@ -65,6 +65,13 @@ export interface SessionOpponentStats {
   flopDonkOpps?: number;
   flopDonkCount?: number;
   slowplayTraps?: number;
+  nonShowdownWins?: number;
+  fourBetCount?: number;
+}
+
+export interface PersistedOpponentProfilerSnapshot {
+  stats: Record<string, SessionOpponentStats>;
+  recentWindows: Record<string, RecentHandSummary[]>;
 }
 
 export interface BayesianPosteriorMetrics {
@@ -138,6 +145,10 @@ export interface ExploitPlan {
   trapSlowplayBonus: number;
   /** Extra float / check-raise counter frequency against C-Bet spammers [0 .. +0.28] */
   floatCheckRaiseBonus: number;
+  /** Extra preflop defense (call + 4B/5B stand-ground) against high-3B / maniac bullies [0 .. +0.26] */
+  preflopDefendVsAggroDelta?: number;
+  /** Discount on postflop overbet/re-raise caution penalty against proven maniac bullies [0 .. 0.55] */
+  overbetFearDiscount?: number;
   /** Optional Bayesian range tilt fed directly into postflop CFR+ */
   villainRangeTilt?: RangeTilt;
   /** Human-readable counter-strategy note for AI chat/coach integration */
@@ -159,6 +170,8 @@ export const NEUTRAL_EXPLOIT_PLAN: ExploitPlan = {
   riverCallBonus: 0,
   trapSlowplayBonus: 0,
   floatCheckRaiseBonus: 0,
+  preflopDefendVsAggroDelta: 0,
+  overbetFearDiscount: 0,
   counterSummary: '样本尚浅，维持纯 GTO 均衡基线策略。',
 };
 
@@ -350,10 +363,10 @@ export class SessionOpponentProfiler {
     let w = 1.0;
     if (sg && sg.roundActive && sg.remainingSquids > 0 && sg.participantIds.includes(playerId)) {
       const cnt = sg.counts[playerId] ?? 0;
-      // Downweight desperate 0-squid / sprint Squid Game hands so temporary bounty madness
-      // does not permanently poison the player's normal cash-game archetype.
-      if (cnt === 0) w = 0.25;
-      else if (sg.config.mode === 'multi_n_plus_k') w = 0.55;
+      // Downweight desperate 0-squid hands so temporary bounty survival jams do not
+      // poison a tight player's archetype, while keeping multi-squid N+k learning responsive.
+      if (cnt === 0) w = sg.config.mode === 'multi_n_plus_k' ? 0.48 : 0.3;
+      else if (sg.config.mode === 'multi_n_plus_k') w = 0.78;
     }
     scratch.squidWeightByPlayer.set(playerId, w);
     return w;
@@ -470,6 +483,8 @@ export class SessionOpponentProfiler {
         } else if (streetRaises === 1 && !scratch.threeBetIds.has(playerId)) {
           scratch.threeBetIds.add(playerId);
           stats.threeBetCount += w;
+        } else if (streetRaises >= 2) {
+          stats.fourBetCount = (stats.fourBetCount ?? 0) + w;
         }
       } else if (action.type === 'call') {
         const alreadyEntered = scratch.vpipIds.has(playerId);
@@ -727,9 +742,14 @@ export class SessionOpponentProfiler {
         if (stats.flopDonkOpps) stats.flopDonkOpps *= d;
         if (stats.flopDonkCount) stats.flopDonkCount *= d;
         if (stats.slowplayTraps) stats.slowplayTraps *= d;
+        if (stats.nonShowdownWins) stats.nonShowdownWins *= d;
+        if (stats.fourBetCount) stats.fourBetCount *= d;
       }
 
       stats.handsObserved += w;
+      if (!actualShowdown && nonFolded.length === 1 && winnerIds.has(p.id)) {
+        stats.nonShowdownWins = (stats.nonShowdownWins ?? 0) + w;
+      }
       if (scratch.vpipIds.has(p.id)) {
         stats.vpipHands += w;
         delta.vpip = 1;
@@ -846,6 +866,34 @@ export class SessionOpponentProfiler {
 
   public getRawStats(playerId: string): SessionOpponentStats | null {
     return this.statsMap.get(playerId) ?? null;
+  }
+
+  public exportSnapshot(): PersistedOpponentProfilerSnapshot {
+    const stats: Record<string, SessionOpponentStats> = {};
+    for (const [id, rec] of this.statsMap.entries()) {
+      stats[id] = { ...rec };
+    }
+    const recentWindows: Record<string, RecentHandSummary[]> = {};
+    for (const [id, win] of this.recentWindows.entries()) {
+      recentWindows[id] = win.map((d) => ({ ...d }));
+    }
+    return { stats, recentWindows };
+  }
+
+  public importSnapshot(snapshot?: PersistedOpponentProfilerSnapshot | null): void {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    if (snapshot.stats && typeof snapshot.stats === 'object') {
+      for (const [id, rec] of Object.entries(snapshot.stats)) {
+        if (!rec || typeof rec !== 'object' || typeof rec.handsObserved !== 'number') continue;
+        this.statsMap.set(id, { ...rec, playerId: id });
+      }
+    }
+    if (snapshot.recentWindows && typeof snapshot.recentWindows === 'object') {
+      for (const [id, win] of Object.entries(snapshot.recentWindows)) {
+        if (!Array.isArray(win)) continue;
+        this.recentWindows.set(id, win.slice(-16).map((d) => ({ ...d })));
+      }
+    }
   }
 
   public resetPlayer(playerId: string): void {
@@ -1007,10 +1055,29 @@ export class SessionOpponentProfiler {
         (s.overbets >= 4 && aggressionFactor >= 1.75));
     const looseHyperAggro =
       vpipRate >= 0.42 && pfrRate >= 0.28 && aggressionFactor >= 1.95;
+    // Non-showdown bully detector: catches chronic fold-bullying (forcing folds on 24%+ of all hands
+    // with loose entry & high 3B/overbet/AF pressure) even when villains fold before showdown!
+    const nonShowdownWinRate = hands >= 8 ? (s.nonShowdownWins ?? 0) / hands : 0;
+    const highThreeBetAggro = s.threeBetOpps >= 4 && threeBetRate >= 0.22;
+    const nonShowdownBully =
+      hands >= 8 &&
+      vpipRate >= 0.36 &&
+      nonShowdownWinRate >= 0.24 &&
+      (aggressionFactor >= 1.65 || s.overbets >= 2 || highThreeBetAggro);
+    const frequentThreeBetManiac =
+      hands >= 8 &&
+      vpipRate >= 0.38 &&
+      highThreeBetAggro &&
+      (s.postflopBetsRaises >= 5 || (s.fourBetCount ?? 0) >= 2);
 
     if (
-      hands >= 5 && s.postflopBetsRaises >= 4 &&
-      (looseHyperAggro || verifiedShowdownBluffer || heavyOverbetManiac)
+      hands >= 5 &&
+      (s.postflopBetsRaises >= 4 || (s.fourBetCount ?? 0) >= 2 || highThreeBetAggro) &&
+      (looseHyperAggro ||
+        verifiedShowdownBluffer ||
+        heavyOverbetManiac ||
+        nonShowdownBully ||
+        frequentThreeBetManiac)
     ) {
       archetype = 'maniac_bluffer';
       label = '高频诈唬/疯狂施压';
@@ -1072,7 +1139,15 @@ export class SessionOpponentProfiler {
       : archetype === 'calling_station'
         ? Math.min(metricConfidence.vpip, metricConfidence.foldToBet)
       : archetype === 'maniac_bluffer'
-        ? Math.min(metricConfidence.pfr, metricConfidence.wtsd)
+        ? (() => {
+            const aggSamples =
+              s.sawFlopHands +
+              s.threeBetCount * 1.5 +
+              (s.fourBetCount ?? 0) * 2 +
+              (s.nonShowdownWins ?? 0);
+            const aggConfidence = aggSamples / (aggSamples + 6);
+            return Math.min(metricConfidence.pfr, Math.max(metricConfidence.wtsd, aggConfidence));
+          })()
       : metricConfidence.vpip;
 
     const leakTags: string[] = [];
@@ -1150,6 +1225,8 @@ export class SessionOpponentProfiler {
     let riverCallBonus = 0;
     let trapSlowplayBonus = 0;
     let floatCheckRaiseBonus = 0;
+    let preflopDefendVsAggroDelta = 0;
+    let overbetFearDiscount = 0;
     let villainRangeTilt: RangeTilt | undefined;
     let counterSummary = '维持均衡基线并按后验偏差微调频率。';
 
@@ -1214,15 +1291,17 @@ export class SessionOpponentProfiler {
         riverBluffFreqMult = clamp(1 - 0.55 * rnrWeight, 0.38, 1);
         valueThresholdDelta = -0.055 * rnrWeight;
         valueSizeMult = 1 + 0.16 * rnrWeight;
-        callRequiredEquityDelta = -0.095 * rnrWeight;
-        riverCallBonus = 0.2 * rnrWeight;
+        callRequiredEquityDelta = -0.12 * rnrWeight;
+        riverCallBonus = 0.24 * rnrWeight;
         trapSlowplayBonus = 0.34 * rnrWeight;
+        preflopDefendVsAggroDelta = clamp(0.24 * rnrWeight, 0, 0.26);
+        overbetFearDiscount = clamp(0.52 * rnrWeight, 0, 0.52);
         villainRangeTilt = {
-          air: Number((1 + 0.42 * rnrWeight).toFixed(3)),
-          draws: Number((1 + 0.24 * rnrWeight).toFixed(3)),
-          strong: Number(clamp(1 - 0.15 * rnrWeight, 0.75, 1).toFixed(3)),
+          air: Number((1 + 0.62 * rnrWeight).toFixed(3)),
+          draws: Number((1 + 0.32 * rnrWeight).toFixed(3)),
+          strong: Number(clamp(1 - 0.2 * rnrWeight, 0.72, 1).toFixed(3)),
         };
-        counterSummary = '疯狂施压者反制：收窄纯空气诈唬，大幅放宽河牌抓鸡跟注门槛并增加顶层强牌慢打陷阱。';
+        counterSummary = '疯狂施压者反制：翻前放宽抗 3B/4B 反击，翻后降低超池恐惧、扩大对子抓鸡并增加强牌陷阱。';
         break;
 
       case 'cbet_spammer':
@@ -1279,6 +1358,11 @@ export class SessionOpponentProfiler {
         } else if (read.posterior.riverFoldToBetPosterior >= 0.55) {
           riverBluffFreqMult = 1 + 0.32 * riverEv;
         }
+        // Continuous 3-bet bully awareness even before full maniac archetype threshold
+        const threeBetEv = evidence('threeBet');
+        if (read.posterior.threeBetPosterior >= 0.15 && threeBetEv >= 0.25) {
+          preflopDefendVsAggroDelta = clamp((read.posterior.threeBetPosterior - 0.12) * 1.15 * threeBetEv, 0, 0.16);
+        }
         // Continuous check-raise & turn-barrel & bluff-rate defense
         const highCheckRaise = Boolean(
           rawStats && rawStats.checkRaises >= 2 && rawStats.sawFlopHands >= 6 &&
@@ -1289,6 +1373,7 @@ export class SessionOpponentProfiler {
           const boost = Math.min(0.14, (read.bluffCaughtRate >= 0.35 ? 0.1 * rnrWeight : 0) + (highCheckRaise ? 0.05 : 0) + (highTurnBarrel ? 0.04 * turnEv : 0));
           riverCallBonus = boost;
           callRequiredEquityDelta = -Math.min(0.06, boost * 0.55);
+          overbetFearDiscount = clamp(boost * 1.8, 0, 0.24);
           villainRangeTilt = {
             air: Number((1 + Math.min(0.32, boost * 2.1)).toFixed(3)),
             draws: highCheckRaise || highTurnBarrel ? 1.15 : undefined,
@@ -1313,6 +1398,8 @@ export class SessionOpponentProfiler {
       riverCallBonus: Number(riverCallBonus.toFixed(3)),
       trapSlowplayBonus: Number(trapSlowplayBonus.toFixed(3)),
       floatCheckRaiseBonus: Number(floatCheckRaiseBonus.toFixed(3)),
+      preflopDefendVsAggroDelta: Number(preflopDefendVsAggroDelta.toFixed(3)),
+      overbetFearDiscount: Number(overbetFearDiscount.toFixed(3)),
       villainRangeTilt,
       counterSummary,
     };

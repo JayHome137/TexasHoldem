@@ -338,6 +338,7 @@ export interface OpponentLine {
   preflop: ('open' | 'flat' | 'threeBet' | 'call3' | 'fourBet' | 'call4')[];
   flop?: 'check' | 'call' | 'bet';
   turn?: 'check' | 'call' | 'bet';
+  currentStreetAction?: 'check' | 'call' | 'bet';
 }
 
 /** Local postflop CFR+ result. The historical name is retained for replay compatibility. */

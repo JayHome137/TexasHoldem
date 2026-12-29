@@ -7,6 +7,7 @@ import type {
 import type { ChatMessage, TableState } from '../src/shared/types';
 import type { HoldemDatabase } from './db';
 import type { PersistedSeatPinRecord } from './deviceHandoff';
+import type { PersistedOpponentProfilerSnapshot } from './opponentProfiler';
 
 export const DISCONNECT_GRACE_MS = 10 * 60 * 1000; // 10 minutes standard disconnect grace for seats without a PIN
 
@@ -49,6 +50,7 @@ export interface PersistedRoomSnapshot {
   botStats: Record<string, PersistedBotStatsEntry>;
   handRecordedForHandNumber: number;
   seatPins: Record<string, PersistedSeatPinRecord>;
+  opponentProfiler?: PersistedOpponentProfilerSnapshot;
 }
 
 /**
@@ -114,6 +116,10 @@ export function parseRoomSnapshot(rawJson: string): PersistedRoomSnapshot | null
       botStats: parsed.botStats && typeof parsed.botStats === 'object' ? parsed.botStats : {},
       handRecordedForHandNumber: typeof parsed.handRecordedForHandNumber === 'number' ? parsed.handRecordedForHandNumber : 0,
       seatPins: parsed.seatPins && typeof parsed.seatPins === 'object' ? parsed.seatPins : {},
+      opponentProfiler:
+        parsed.opponentProfiler && typeof parsed.opponentProfiler === 'object'
+          ? parsed.opponentProfiler
+          : undefined,
     };
   } catch {
     return null;
