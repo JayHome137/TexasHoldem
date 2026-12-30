@@ -85,10 +85,35 @@ jobs:
         run: |
           TAG="${{ steps.pkg.outputs.tag }}"
           if ! gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            PREV_TAG="$(git tag --list 'v*' --sort=-version:refname | grep -Fxv "${TAG}" | head -n 1 || true)"
+            if git rev-parse "${TAG}^" >/dev/null 2>&1; then
+              DETECTED_PREV="$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)"
+              if [ -n "${DETECTED_PREV}" ]; then
+                PREV_TAG="${DETECTED_PREV}"
+              fi
+            fi
+
+            TAG_NOTE="$(git tag -l --format='%(contents)' "${TAG}" | sed '/^[[:space:]]*$/d' || true)"
+            {
+              echo "## 更新说明 (${TAG})"
+              echo ""
+              if [ -n "${TAG_NOTE}" ] && ! printf '%s\n' "${TAG_NOTE}" | grep -Eq "^(Release[[:space:]]+)?${TAG}$"; then
+                printf '%s\n' "${TAG_NOTE}"
+              elif [ -n "${PREV_TAG}" ]; then
+                git log --no-merges --format='- %s' "${PREV_TAG}..${TAG}"
+              else
+                git log -n 10 --no-merges --format='- %s' "${TAG}"
+              fi
+              if [ -n "${PREV_TAG}" ]; then
+                echo ""
+                echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+              fi
+            } > release-notes.md
+
             gh release create "${TAG}" \
               --repo "${{ github.repository }}" \
               --title "${TAG}" \
-              --generate-notes
+              --notes-file release-notes.md
           fi
           gh release upload "${TAG}" \
             velvet-holdem-dist.tar.gz \
