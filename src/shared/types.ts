@@ -718,6 +718,11 @@ export interface RoomSummary {
   allowCustomRebuy?: boolean;
   botAutoReveal?: boolean;
   hideBotPersonality?: boolean;
+  humanCount?: number;
+  canDelete?: boolean;
+  hasMySeat?: boolean;
+  mySeatName?: string;
+  mySeatChips?: number;
   createdAt: number;
 }
 
@@ -749,6 +754,13 @@ export interface PlayerNudgeEvent {
 // WebSocket protocol messages
 export type ClientWsMessage =
     | {
+        type: 'identify_client';
+        playerId: string;
+        ownerSecret?: string;
+        authToken?: string;
+        roomSeats?: Record<string, { playerId: string; seatSecret: string }>;
+      }
+    | {
         type: 'join_room';
         roomId: string;
         playerId: string;
@@ -756,6 +768,7 @@ export type ClientWsMessage =
         seatSecret?: string;
         seatPin?: string;
         authToken?: string;
+        ownerSecret?: string;
         avatar?: string;
         achievements?: AchievementId[];
         achievementDates?: AchievementDatesMap;
@@ -784,9 +797,11 @@ export type ClientWsMessage =
       botAutoReveal?: boolean;
       hideBotPersonality?: boolean;
       defaultBotStrategyMode?: BotStrategyMode;
+      ownerSecret?: string;
+      authToken?: string;
     }
   | { type: 'delete_room'; roomId: string }
-  | { type: 'leave_room' }
+  | { type: 'leave_room'; mode?: 'sit_out' | 'leave' }
   | { type: 'start_hand' }
   | { type: 'player_action'; action: PlayerAction }
   | { type: 'reveal_cards' }

@@ -104,22 +104,81 @@ function getOrCreatePlayerId(): string {
   return id;
 }
 
+const OWNER_SECRET_STORAGE_KEY = "velvet_holdem_owner_secret";
+const ROOM_SEAT_CREDS_STORAGE_KEY = "velvet_holdem_room_seat_creds";
+
+interface RoomSeatCred {
+  playerId: string;
+  seatSecret: string;
+}
+
+function generateRandomSecretHex(): string {
+  const bytes = new Uint8Array(16);
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.getRandomValues === "function"
+  ) {
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}_${Math.random().toString(36).slice(2)}`;
+}
+
+function getOrCreateOwnerSecret(): string {
+  let secret = localStorage.getItem(OWNER_SECRET_STORAGE_KEY);
+  if (!secret) {
+    secret = generateRandomSecretHex();
+    try {
+      localStorage.setItem(OWNER_SECRET_STORAGE_KEY, secret);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return secret;
+}
+
+function loadRoomSeatCredsMap(): Record<string, RoomSeatCred> {
+  try {
+    const raw = localStorage.getItem(ROOM_SEAT_CREDS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<RoomSeatCred>>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, RoomSeatCred> = {};
+    for (const [roomId, cred] of Object.entries(parsed)) {
+      const cleanRoom = roomId.trim().toUpperCase();
+      if (
+        cleanRoom &&
+        cred &&
+        typeof cred.playerId === "string" &&
+        cred.playerId.trim() &&
+        typeof cred.seatSecret === "string" &&
+        cred.seatSecret.trim()
+      ) {
+        out[cleanRoom] = {
+          playerId: cred.playerId.trim(),
+          seatSecret: cred.seatSecret.trim(),
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistRoomSeatCredsMap(map: Record<string, RoomSeatCred>): void {
+  try {
+    localStorage.setItem(ROOM_SEAT_CREDS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function getOrCreateSeatSecret(): string {
   const key = "velvet_holdem_seat_secret";
   let secret = localStorage.getItem(key) || sessionStorage.getItem(key);
   if (!secret) {
-    const bytes = new Uint8Array(16);
-    if (
-      typeof crypto !== "undefined" &&
-      typeof crypto.getRandomValues === "function"
-    ) {
-      crypto.getRandomValues(bytes);
-      secret = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(
-        "",
-      );
-    } else {
-      secret = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}_${Math.random().toString(36).slice(2)}`;
-    }
+    secret = generateRandomSecretHex();
   }
   try {
     localStorage.setItem(key, secret);
@@ -175,14 +234,75 @@ function clearPersistedActiveRoom(): void {
 }
 
 export default function App() {
-  const [playerId, setPlayerId] = useState<string>(() => getOrCreatePlayerId());
-  const [seatSecret, setSeatSecret] = useState<string>(() =>
-    getOrCreateSeatSecret(),
+  const [playerId] = useState<string>(() => getOrCreatePlayerId());
+  const [seatSecret] = useState<string>(() => getOrCreateSeatSecret());
+  const [ownerSecret] = useState<string>(() => getOrCreateOwnerSecret());
+  const [roomSeatCreds, setRoomSeatCreds] = useState<Record<string, RoomSeatCred>>(
+    () => loadRoomSeatCredsMap(),
   );
   const playerIdRef = useRef(playerId);
   const seatSecretRef = useRef(seatSecret);
+  const ownerSecretRef = useRef(ownerSecret);
+  const roomSeatCredsRef = useRef(roomSeatCreds);
   playerIdRef.current = playerId;
   seatSecretRef.current = seatSecret;
+  ownerSecretRef.current = ownerSecret;
+  roomSeatCredsRef.current = roomSeatCreds;
+
+  const getCredsForRoom = useCallback((roomId?: string | null): RoomSeatCred => {
+    const cleanRoom = (roomId ?? "").trim().toUpperCase();
+    const scoped = cleanRoom ? roomSeatCredsRef.current[cleanRoom] : undefined;
+    if (scoped) return scoped;
+    return {
+      playerId: playerIdRef.current,
+      seatSecret: seatSecretRef.current,
+    };
+  }, []);
+
+  const setCredsForRoom = useCallback((roomId: string, creds: RoomSeatCred) => {
+    const cleanRoom = roomId.trim().toUpperCase();
+    if (!cleanRoom) return;
+    const next = {
+      ...roomSeatCredsRef.current,
+      [cleanRoom]: {
+        playerId: creds.playerId.trim(),
+        seatSecret: creds.seatSecret.trim(),
+      },
+    };
+    roomSeatCredsRef.current = next;
+    setRoomSeatCreds(next);
+    persistRoomSeatCredsMap(next);
+  }, []);
+
+  const removeCredsForRoom = useCallback((roomId: string) => {
+    const cleanRoom = roomId.trim().toUpperCase();
+    if (!cleanRoom || !(cleanRoom in roomSeatCredsRef.current)) return;
+    const next = { ...roomSeatCredsRef.current };
+    delete next[cleanRoom];
+    roomSeatCredsRef.current = next;
+    setRoomSeatCreds(next);
+    persistRoomSeatCredsMap(next);
+  }, []);
+
+  const buildAuthHeaders = useCallback(
+    (roomId?: string | null, includeJson = false): Record<string, string> => {
+      const creds = getCredsForRoom(roomId);
+      const authToken = localStorage.getItem("velvet_holdem_auth_token") ?? "";
+      const headers: Record<string, string> = {
+        "X-Player-Id": creds.playerId,
+        "X-Seat-Secret": creds.seatSecret,
+        "X-Owner-Secret": ownerSecretRef.current,
+      };
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
+      if (includeJson) {
+        headers["Content-Type"] = "application/json";
+      }
+      return headers;
+    },
+    [getCredsForRoom],
+  );
   const [playerName, setPlayerName] = useState<string>(() => {
     return localStorage.getItem("velvet_holdem_name") ?? "";
   });
@@ -478,12 +598,23 @@ export default function App() {
         if (joinedRoomRef.current) {
           const authToken =
             localStorage.getItem("velvet_holdem_auth_token") ?? undefined;
+          const roomCreds = getCredsForRoom(joinedRoomRef.current.roomId);
+          ws.send(
+            JSON.stringify({
+              type: "identify_client",
+              playerId: playerIdRef.current,
+              ownerSecret: ownerSecretRef.current,
+              authToken: authToken ?? "",
+              roomSeats: roomSeatCredsRef.current,
+            } satisfies ClientWsMessage),
+          );
           ws.send(
             JSON.stringify({
               type: "join_room",
               roomId: joinedRoomRef.current.roomId,
-              playerId: playerIdRef.current,
-              seatSecret: seatSecretRef.current,
+              playerId: roomCreds.playerId,
+              seatSecret: roomCreds.seatSecret,
+              ownerSecret: ownerSecretRef.current,
               authToken,
               playerName: joinedRoomRef.current.name,
               avatar: joinedRoomRef.current.avatar,
@@ -491,6 +622,18 @@ export default function App() {
               achievementDates: latestAchievementsRef.current.achievementDates,
               equippedAchievement:
                 latestAchievementsRef.current.equippedAchievement,
+            } satisfies ClientWsMessage),
+          );
+        } else {
+          const authToken =
+            localStorage.getItem("velvet_holdem_auth_token") ?? "";
+          ws.send(
+            JSON.stringify({
+              type: "identify_client",
+              playerId: playerIdRef.current,
+              ownerSecret: ownerSecretRef.current,
+              authToken,
+              roomSeats: roomSeatCredsRef.current,
             } satisfies ClientWsMessage),
           );
         }
@@ -568,8 +711,20 @@ export default function App() {
             setUnlockedToast(sortedUnlocked);
           }
         } else if (msg.type === "room_deleted") {
+          if (msg.roomId) {
+            removeCredsForRoom(msg.roomId);
+          }
           resetLocalRoomState(msg.reason);
         } else if (msg.type === "removed_from_room") {
+          // Ignore stale session_replaced frame targeting a previous room/attempt
+          if (
+            msg.code === "session_replaced" &&
+            joinedRoomRef.current &&
+            msg.roomId &&
+            joinedRoomRef.current.roomId !== msg.roomId
+          ) {
+            return;
+          }
           if (msg.roomId) {
             setActiveRoomId(msg.roomId);
           }
@@ -629,7 +784,9 @@ export default function App() {
       })
       .catch(() => {});
 
-    fetch(getApiUrl("/api/rooms"))
+    fetch(getApiUrl("/api/rooms"), {
+      headers: buildAuthHeaders(null),
+    })
       .then((r) => r.json())
       .then((d) => {
         if (Array.isArray(d.rooms)) setRooms(d.rooms);
@@ -665,11 +822,13 @@ export default function App() {
         name: autoName,
         avatar: playerAvatar,
       };
+      const roomCreds = getCredsForRoom(room);
       sendWs({
         type: "join_room",
         roomId: room,
-        playerId,
-        seatSecret,
+        playerId: roomCreds.playerId,
+        seatSecret: roomCreds.seatSecret,
+        ownerSecret: ownerSecretRef.current,
         playerName: autoName,
         avatar: playerAvatar,
         achievements: latestAchievementsRef.current.achievements,
@@ -828,6 +987,18 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Keep server WS session viewer identity synced whenever login state or room seat creds change
+  useEffect(() => {
+    const authToken = localStorage.getItem("velvet_holdem_auth_token") ?? "";
+    sendWs({
+      type: "identify_client",
+      playerId: playerIdRef.current,
+      ownerSecret: ownerSecretRef.current,
+      authToken,
+      roomSeats: roomSeatCreds,
+    });
+  }, [profile?.uid, roomSeatCreds, sendWs]);
+
   const adoptSeatCredentials = useCallback(
     (creds: {
       roomId: string;
@@ -840,17 +1011,17 @@ export default function App() {
       const cleanName = creds.playerName.trim();
       const cleanAvatar = sanitizeAvatar(creds.avatar);
       try {
-        localStorage.setItem("velvet_holdem_player_id", creds.playerId);
-        localStorage.setItem("velvet_holdem_seat_secret", creds.seatSecret);
         localStorage.setItem("velvet_holdem_name", cleanName);
         localStorage.setItem("velvet_holdem_avatar", cleanAvatar);
       } catch {
         // Ignore storage quota errors
       }
-      playerIdRef.current = creds.playerId;
-      seatSecretRef.current = creds.seatSecret;
-      setPlayerId(creds.playerId);
-      setSeatSecret(creds.seatSecret);
+      // Scope seat credentials strictly to this room so handoffs never overwrite
+      // global playerId, ownerSecret, or credentials for other rooms.
+      setCredsForRoom(cleanRoom, {
+        playerId: creds.playerId,
+        seatSecret: creds.seatSecret,
+      });
       setPlayerName(cleanName);
       setPlayerAvatar(cleanAvatar);
       setActiveRoomId(cleanRoom);
@@ -869,10 +1040,18 @@ export default function App() {
       const authToken =
         localStorage.getItem("velvet_holdem_auth_token") ?? undefined;
       sendWs({
+        type: "identify_client",
+        playerId: playerIdRef.current,
+        ownerSecret: ownerSecretRef.current,
+        authToken: authToken ?? "",
+        roomSeats: roomSeatCredsRef.current,
+      });
+      sendWs({
         type: "join_room",
         roomId: cleanRoom,
         playerId: creds.playerId,
         seatSecret: creds.seatSecret,
+        ownerSecret: ownerSecretRef.current,
         authToken,
         playerName: cleanName,
         avatar: cleanAvatar,
@@ -884,7 +1063,7 @@ export default function App() {
         equippedAchievement: equippedPref ?? profile?.equippedAchievement,
       });
     },
-    [sendWs, profile, equippedPref],
+    [sendWs, setCredsForRoom, profile, equippedPref],
   );
 
   // Auto-rejoin last active room on mobile/desktop refresh (only after verifying room still exists
@@ -913,11 +1092,13 @@ export default function App() {
         if (ws && ws.readyState === WebSocket.OPEN) {
           const authToken =
             localStorage.getItem("velvet_holdem_auth_token") ?? undefined;
+          const roomCreds = getCredsForRoom(saved.roomId);
           sendWs({
             type: "join_room",
             roomId: saved.roomId,
-            playerId: playerIdRef.current,
-            seatSecret: seatSecretRef.current,
+            playerId: roomCreds.playerId,
+            seatSecret: roomCreds.seatSecret,
+            ownerSecret: ownerSecretRef.current,
             authToken,
             playerName: saved.name,
             avatar: saved.avatar,
@@ -989,16 +1170,12 @@ export default function App() {
       getApiUrl(`/api/rooms/${encodeURIComponent(roomId)}/handoff`),
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Player-Id": playerIdRef.current,
-          "X-Seat-Secret": seatSecretRef.current,
-        },
+        headers: buildAuthHeaders(roomId, true),
         body: JSON.stringify({}),
       },
     );
     return (await res.json()) as HandoffTicketResponse;
-  }, [table?.roomId, activeRoomId]);
+  }, [table?.roomId, activeRoomId, buildAuthHeaders]);
 
   const handleSaveSeatPin = useCallback(
     async (
@@ -1010,25 +1187,22 @@ export default function App() {
         getApiUrl(`/api/rooms/${encodeURIComponent(roomId)}/seat-pin`),
         {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Player-Id": playerIdRef.current,
-            "X-Seat-Secret": seatSecretRef.current,
-          },
+          headers: buildAuthHeaders(roomId, true),
           body: JSON.stringify({ pin }),
         },
       );
       return (await res.json()) as { ok: boolean; hasPin?: boolean; error?: string };
     },
-    [table?.roomId, activeRoomId],
+    [table?.roomId, activeRoomId, buildAuthHeaders],
   );
 
   const handleClaimHandoffCode = useCallback(
     async (code: string): Promise<{ ok: boolean; error?: string }> => {
       soundFx.notifyUserInteraction();
+      const targetRoomId = activeRoomId || undefined;
       const res = await fetch(getApiUrl("/api/handoff/claim"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders(targetRoomId, true),
         body: JSON.stringify({ code }),
       });
       const data = (await res.json()) as {
@@ -1059,7 +1233,7 @@ export default function App() {
       });
       return { ok: true };
     },
-    [adoptSeatCredentials],
+    [adoptSeatCredentials, activeRoomId, buildAuthHeaders],
   );
 
   const handleTakeoverByPin = useCallback(
@@ -1074,7 +1248,7 @@ export default function App() {
         getApiUrl(`/api/rooms/${encodeURIComponent(cleanRoom)}/takeover-pin`),
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: buildAuthHeaders(cleanRoom, true),
           body: JSON.stringify({
             playerName: params.playerName.trim(),
             pin: params.pin.trim(),
@@ -1109,7 +1283,7 @@ export default function App() {
       });
       return { ok: true };
     },
-    [adoptSeatCredentials],
+    [adoptSeatCredentials, buildAuthHeaders],
   );
 
   const handleEnterTable = useCallback(
@@ -1140,13 +1314,16 @@ export default function App() {
       if (profile) {
         void updatePreferences({ displayName: cleanName, avatar: cleanAvatar });
       }
+      const roomCreds = getCredsForRoom(cleanRoom);
+      setCredsForRoom(cleanRoom, roomCreds);
       const authToken =
         localStorage.getItem("velvet_holdem_auth_token") ?? undefined;
       sendWs({
         type: "join_room",
         roomId: cleanRoom,
-        playerId: playerIdRef.current,
-        seatSecret: seatSecretRef.current,
+        playerId: roomCreds.playerId,
+        seatSecret: roomCreds.seatSecret,
+        ownerSecret: ownerSecretRef.current,
         seatPin: seatPin && /^\d{4}$/.test(seatPin) ? seatPin : undefined,
         authToken,
         playerName: cleanName,
@@ -1278,11 +1455,7 @@ export default function App() {
       try {
         const res = await fetch(getApiUrl("/api/rooms"), {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Player-Id": playerId,
-            "X-Seat-Secret": seatSecret,
-          },
+          headers: buildAuthHeaders(null, true),
           body: JSON.stringify(params),
         });
         const data = (await res.json()) as {
@@ -1306,20 +1479,17 @@ export default function App() {
         return null;
       }
     },
-    [playerId, seatSecret],
+    [buildAuthHeaders],
   );
 
   const handleDeleteRoom = useCallback(
-    async (roomId: string) => {
+    async (roomId: string): Promise<boolean> => {
       try {
         const res = await fetch(
           getApiUrl(`/api/rooms/${encodeURIComponent(roomId)}`),
           {
             method: "DELETE",
-            headers: {
-              "X-Player-Id": playerId,
-              "X-Seat-Secret": seatSecret,
-            },
+            headers: buildAuthHeaders(roomId),
           },
         );
         if (!res.ok) {
@@ -1327,33 +1497,64 @@ export default function App() {
             error?: string;
           };
           setErrorMsg(data.error ?? "删除牌桌失败");
-          return;
+          return false;
         }
+        removeCredsForRoom(roomId);
         setRooms((prev) => prev.filter((r) => r.roomId !== roomId));
         setErrorMsg(null);
+        return true;
       } catch {
         setErrorMsg("删除牌桌失败，无法连接服务器");
+        return false;
       }
     },
-    [playerId, seatSecret],
+    [buildAuthHeaders, removeCredsForRoom],
   );
 
-  const handleLeaveRoom = useCallback(() => {
-    if (lobbyFadeTimerRef.current !== null) {
-      window.clearTimeout(lobbyFadeTimerRef.current);
-      lobbyFadeTimerRef.current = null;
+  const handleLeaveRoom = useCallback(
+    (mode: "sit_out" | "leave" = "leave") => {
+      if (lobbyFadeTimerRef.current !== null) {
+        window.clearTimeout(lobbyFadeTimerRef.current);
+        lobbyFadeTimerRef.current = null;
+      }
+      setLobbyFadingOut(false);
+      const leavingRoomId = table?.roomId ?? joinedRoomRef.current?.roomId;
+      autoRejoinGenRef.current += 1;
+      joinedRoomRef.current = null;
+      clearPersistedActiveRoom();
+      if (mode === "leave" && leavingRoomId) {
+        removeCredsForRoom(leavingRoomId);
+      }
+      sendWs({ type: "leave_room", mode });
+      setTable(null);
+      setChatMessages([]);
+      setBotChatStatus({ enabled: false, configured: false, source: "none" });
+      setLastNudge(null);
+      setScreen("title");
+    },
+    [sendWs, table?.roomId, removeCredsForRoom],
+  );
+
+  const handleDeleteCurrentRoom = useCallback(async () => {
+    const targetRoomId = table?.roomId ?? joinedRoomRef.current?.roomId;
+    if (!targetRoomId) return;
+    const ok = await handleDeleteRoom(targetRoomId);
+    if (ok) {
+      if (lobbyFadeTimerRef.current !== null) {
+        window.clearTimeout(lobbyFadeTimerRef.current);
+        lobbyFadeTimerRef.current = null;
+      }
+      setLobbyFadingOut(false);
+      autoRejoinGenRef.current += 1;
+      joinedRoomRef.current = null;
+      clearPersistedActiveRoom();
+      setTable(null);
+      setChatMessages([]);
+      setBotChatStatus({ enabled: false, configured: false, source: "none" });
+      setLastNudge(null);
+      setScreen("title");
     }
-    setLobbyFadingOut(false);
-    autoRejoinGenRef.current += 1;
-    joinedRoomRef.current = null;
-    clearPersistedActiveRoom();
-    sendWs({ type: "leave_room" });
-    setTable(null);
-    setChatMessages([]);
-    setBotChatStatus({ enabled: false, configured: false, source: "none" });
-    setLastNudge(null);
-    setScreen("title");
-  }, [sendWs]);
+  }, [table?.roomId, handleDeleteRoom]);
 
   const handleConfigureBotChat = useCallback(
     async (
@@ -1370,11 +1571,7 @@ export default function App() {
           ),
           {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Player-Id": playerId,
-              "X-Seat-Secret": seatSecret,
-            },
+            headers: buildAuthHeaders(targetRoomId, true),
             body: JSON.stringify(params),
           },
         );
@@ -1392,7 +1589,7 @@ export default function App() {
         return { ok: false, error: "无法连接服务器，请稍后重试" };
       }
     },
-    [table?.roomId, playerId, seatSecret],
+    [table?.roomId, buildAuthHeaders],
   );
 
   const handleFetchSessionReview = useCallback(
@@ -1403,6 +1600,7 @@ export default function App() {
       if (!targetRoomId) {
         return { ok: false, error: "当前未加入牌桌" };
       }
+      const creds = getCredsForRoom(targetRoomId);
       try {
         const res = await fetch(
           getApiUrl(
@@ -1410,14 +1608,10 @@ export default function App() {
           ),
           {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Player-Id": playerId,
-              "X-Seat-Secret": seatSecret,
-            },
+            headers: buildAuthHeaders(targetRoomId, true),
             body: JSON.stringify({
-              playerId,
-              seatSecret,
+              playerId: creds.playerId,
+              seatSecret: creds.seatSecret,
               bookmarkedHandNumbers,
             }),
           },
@@ -1433,7 +1627,7 @@ export default function App() {
         return { ok: false, error: "无法连接服务器，请稍后重试" };
       }
     },
-    [table?.roomId, playerId, seatSecret],
+    [table?.roomId, getCredsForRoom, buildAuthHeaders],
   );
 
   const handleAction = useCallback(
@@ -1527,7 +1721,12 @@ export default function App() {
     };
   }, []);
 
-  const selfTablePlayer = table?.players.find((p) => p.id === playerId) ?? null;
+  const activeTablePlayerId = table
+    ? getCredsForRoom(table.roomId).playerId
+    : playerId;
+
+  const selfTablePlayer =
+    table?.players.find((p) => p.id === activeTablePlayerId) ?? null;
 
   const matchedLeaderboardEntry =
     leaderboard.find((e) => e.playerName === playerName.trim()) ?? null;
@@ -1881,7 +2080,7 @@ export default function App() {
         <div className="fixed inset-0 z-0">
           <PokerScene3D
             table={table}
-            myPlayerId={playerId}
+            myPlayerId={activeTablePlayerId}
             cameraPreset={cameraPreset}
             ambientOnly={isLobby}
             nudgePulse={nudgePulse}
@@ -1896,7 +2095,7 @@ export default function App() {
         <div className="pointer-events-none animate-table-enter">
           <PokerTable
             table={table}
-            myPlayerId={playerId}
+            myPlayerId={activeTablePlayerId}
             leaderboard={leaderboard}
             selfProfileFallback={{
               avatar: playerAvatar,
@@ -1933,6 +2132,7 @@ export default function App() {
             onOpenPersonalInsights={() => handleOpenPersonalCenter("insights")}
             onFetchSessionReview={handleFetchSessionReview}
             onLeaveRoom={handleLeaveRoom}
+            onDeleteCurrentRoom={handleDeleteCurrentRoom}
             onStartHand={() => sendWs({ type: "start_hand" })}
             onRevealCards={handleRevealCards}
             onToggleAutoNext={(enabled) =>

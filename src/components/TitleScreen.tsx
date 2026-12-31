@@ -72,7 +72,7 @@ interface TitleScreenProps {
     botAutoReveal?: boolean;
     hideBotPersonality?: boolean;
   }) => Promise<RoomSummary | null>;
-  onDeleteRoom: (roomId: string) => Promise<void> | void;
+  onDeleteRoom: (roomId: string) => Promise<boolean | void> | void;
   onOpenPersonalCenter: (tab?: PersonalCenterTab) => void;
   onOpenEmailLogin: () => void;
   onOpenCardGallery: () => void;
@@ -1031,6 +1031,14 @@ export function TitleScreen({
                         <Users className="h-3 w-3" aria-hidden="true" />
                         {room.playerCount}人
                       </span>
+                      {room.hasMySeat && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="rounded bg-[#D4A853]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#FCE29F]">
+                            保留座位{typeof room.mySeatChips === 'number' ? ` · ${room.mySeatChips.toLocaleString()}` : ''}
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span>{room.phase === 'waiting' ? '等待开局' : '对局中'}</span>
                     </div>
@@ -1040,17 +1048,43 @@ export function TitleScreen({
                     <button
                       type="button"
                       data-testid={`enter-room-btn-${room.roomId}`}
-                      onClick={() => openSeatModalForRoom(room.roomId, room.tableName)}
-                      className="touch-manipulation h-8 rounded border border-[#D4A853]/40 bg-[#14181B]/90 px-3.5 text-xs font-semibold text-[#E8CF96] hover:border-[#D4A853] hover:bg-[#D4A853] hover:text-[#0F1210] transition-colors whitespace-nowrap cursor-pointer"
+                      onClick={() => {
+                        if (room.hasMySeat && room.mySeatName) {
+                          onEnterTable(room.mySeatName, room.roomId, avatar);
+                        } else {
+                          openSeatModalForRoom(room.roomId, room.tableName);
+                        }
+                      }}
+                      className={`touch-manipulation h-8 rounded border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        room.hasMySeat
+                          ? 'border-[#D4A853] bg-[#D4A853] text-[#0F1210] hover:bg-[#E1B968]'
+                          : 'border-[#D4A853]/40 bg-[#14181B]/90 text-[#E8CF96] hover:border-[#D4A853] hover:bg-[#D4A853] hover:text-[#0F1210]'
+                      }`}
                     >
-                      进入
+                      {room.hasMySeat ? '回到座位' : '进入'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteRoom(room.roomId)}
-                      aria-label={`删除牌桌 ${room.tableName}`}
-                      title="删除牌桌"
-                      className="touch-manipulation flex h-8 w-8 items-center justify-center rounded border border-white/[0.08] text-[#8E9893] hover:border-[#DC2626]/50 hover:bg-[#DC2626]/15 hover:text-[#FCA5A5] transition-colors cursor-pointer"
+                      disabled={room.canDelete === false}
+                      onClick={() => {
+                        if (room.canDelete === false) return;
+                        void onDeleteRoom(room.roomId);
+                      }}
+                      aria-label={
+                        room.canDelete === false
+                          ? `无权删除牌桌 ${room.tableName}`
+                          : `删除牌桌 ${room.tableName}`
+                      }
+                      title={
+                        room.canDelete === false
+                          ? '仅房主或创建者可删除牌桌'
+                          : '删除牌桌'
+                      }
+                      className={`touch-manipulation flex h-8 w-8 items-center justify-center rounded border border-white/[0.08] transition-colors ${
+                        room.canDelete === false
+                          ? 'opacity-30 text-[#6F7873] cursor-not-allowed'
+                          : 'text-[#8E9893] hover:border-[#DC2626]/50 hover:bg-[#DC2626]/15 hover:text-[#FCA5A5] cursor-pointer'
+                      }`}
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>

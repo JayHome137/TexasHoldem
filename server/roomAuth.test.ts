@@ -189,3 +189,75 @@ test("evictReplacedSession falls back to terminate immediately if close throws",
   assert.equal(session.playerId, null);
   assert.equal(terminated, true);
 });
+
+test("authorizeRoomDeletion allows verified creatorUid/hostUid even when seatSecret rotates or playerId changes", () => {
+  const emptyWithUid = makeSubject({
+    hostId: null,
+    hasAnyHumanPlayer: false,
+    creatorId: "old-device-p1",
+    creatorSecret: "old-secret-1",
+    creatorUid: "uid_jay_123",
+    seatSecrets: new Map(),
+  });
+  // Different browser / rotated secret, same verified account UID -> allowed
+  assert.equal(
+    authorizeRoomDeletion(emptyWithUid, "new-device-p2", "rotated-secret", true, {
+      uid: "uid_jay_123",
+      ownerSecret: "other-owner",
+    }).ok,
+    true,
+  );
+  // Different account UID and wrong secrets -> rejected
+  assert.equal(
+    authorizeRoomDeletion(emptyWithUid, "old-device-p1", "wrong-secret", true, {
+      uid: "uid_stranger_999",
+      ownerSecret: "wrong-owner",
+    }).ok,
+    false,
+  );
+
+  // Seated table with verified hostUid -> allowed even with new device secret
+  const seatedWithUid = makeSubject({
+    hostId: "p-old",
+    hostUid: "uid_jay_123",
+    hasAnyHumanPlayer: true,
+    seatSecrets: new Map([["p-old", "old-seat-sec"]]),
+  });
+  assert.equal(
+    authorizeRoomDeletion(seatedWithUid, "p-new", "new-sec", true, {
+      uid: "uid_jay_123",
+    }).ok,
+    true,
+  );
+  assert.equal(
+    authorizeRoomDeletion(seatedWithUid, "p-old", "wrong-sec", true, {
+      uid: "uid_other",
+    }).ok,
+    false,
+  );
+});
+
+test("authorizeRoomDeletion accepts non-rotating ownerSecret for empty rooms even after seatSecret rotation", () => {
+  const emptyRoom = makeSubject({
+    hostId: null,
+    hasAnyHumanPlayer: false,
+    creatorId: "creator-A",
+    creatorSecret: "device-owner-secret-A",
+    seatSecrets: new Map(),
+  });
+  // Caller's per-room seatSecret changed after handoff on another room,
+  // but persistent device ownerSecret still matches!
+  assert.equal(
+    authorizeRoomDeletion(emptyRoom, "creator-A", "rotated-seat-secret-X", true, {
+      ownerSecret: "device-owner-secret-A",
+    }).ok,
+    true,
+  );
+  // Neither ownerSecret nor seatSecret matches -> rejected
+  assert.equal(
+    authorizeRoomDeletion(emptyRoom, "creator-A", "rotated-seat-secret-X", true, {
+      ownerSecret: "forged-owner-secret",
+    }).ok,
+    false,
+  );
+});

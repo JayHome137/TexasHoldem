@@ -56,6 +56,7 @@ test('room snapshots and 4-digit seat PINs survive SQLite close & restart with p
       isDefault: false,
       creatorId: 'p_alice',
       creatorSecret: 'sec_creator_123',
+      creatorUid: 'uid_alice',
       state,
       chatHistory: [],
       seatSecrets: { p_alice: 'sec_alice_456' },
@@ -83,6 +84,7 @@ test('room snapshots and 4-digit seat PINs survive SQLite close & restart with p
     assert.equal(restored.roomId, 'Z8K2Q1');
     assert.equal(restored.tableName, '周末私局');
     assert.equal(restored.creatorSecret, 'sec_creator_123');
+    assert.equal(restored.creatorUid, 'uid_alice');
     assert.equal(restored.seatSecrets.p_alice, 'sec_alice_456');
     assert.equal(restored.departedChips.p_old, 900);
     assert.equal(restored.handRecordedForHandNumber, 3);

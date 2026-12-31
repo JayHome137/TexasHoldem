@@ -8,9 +8,11 @@ export interface RoomDeleteAuthSubject {
   isDefault: boolean;
   roomId: string;
   hostId: string | null;
+  hostUid?: string | null;
   hasAnyHumanPlayer: boolean;
   creatorId: string | null;
   creatorSecret: string | null;
+  creatorUid?: string | null;
   seatSecrets: ReadonlyMap<string, string>;
 }
 
@@ -18,6 +20,13 @@ export interface RoomDeleteAuthResult {
   ok: boolean;
   status?: number;
   error?: string;
+}
+
+export interface RoomDeleteRequester {
+  playerId?: string | null;
+  seatSecret?: string | null;
+  ownerSecret?: string | null;
+  uid?: string | null;
 }
 
 /**
@@ -36,22 +45,32 @@ export function secretsMatch(
 
 /**
  * Verifies whether a requester is authorized to delete a room.
- * - When any human player is seated in the room (including during a transient disconnect grace period),
- *   only the room host may delete it; HTTP requests MUST also present the matching X-Seat-Secret.
- * - When a room is empty and bound to a creator secret, only that creator with the matching
- *   X-Player-Id + X-Seat-Secret may delete it.
- * - Empty unbound rooms (including the default CLUB01 lobby table) may be deleted freely.
+ * Precedence:
+ * 1) Verified account ownership (`hostUid` when seated, `creatorUid` when empty)
+ *    survives cache clears, device switches, and seat-secret rotations.
+ * 2) When any human player is seated (including disconnect grace / sit-out),
+ *    only the room host with matching `seatSecret` may delete it.
+ * 3) When empty and bound to a creator credential, matching `creatorId` plus
+ *    either `ownerSecret` (device-level, never rotated by handoff) or `seatSecret`
+ *    (legacy/synced room creator secret) may delete it.
+ * 4) Empty unbound rooms (including default CLUB01) may be deleted freely.
  */
 export function authorizeRoomDeletion(
   subject: RoomDeleteAuthSubject,
   requesterPlayerId: string | null | undefined,
   requesterSeatSecret: string | null | undefined,
   requireSecretCheck = true,
+  requesterExtra?: Pick<RoomDeleteRequester, "ownerSecret" | "uid">,
 ): RoomDeleteAuthResult {
   const cleanRequesterId = requesterPlayerId?.trim() || null;
   const cleanRequesterSecret = requesterSeatSecret?.trim() || null;
+  const cleanOwnerSecret = requesterExtra?.ownerSecret?.trim() || null;
+  const cleanRequesterUid = requesterExtra?.uid?.trim() || null;
 
   if (subject.hasAnyHumanPlayer) {
+    if (subject.hostUid && cleanRequesterUid && cleanRequesterUid === subject.hostUid) {
+      return { ok: true };
+    }
     if (!subject.hostId || cleanRequesterId !== subject.hostId) {
       return { ok: false, status: 403, error: "仅房主本人可删除当前牌桌" };
     }
@@ -68,21 +87,30 @@ export function authorizeRoomDeletion(
     return { ok: true };
   }
 
+  // Empty room with verified account creator ownership
+  if (subject.creatorUid && cleanRequesterUid && cleanRequesterUid === subject.creatorUid) {
+    return { ok: true };
+  }
+
   // Empty custom room: enforce creator ownership if creator credentials were bound on creation
   if (subject.creatorId && subject.creatorSecret) {
     if (cleanRequesterId !== subject.creatorId) {
       return { ok: false, status: 403, error: "仅房间创建者可删除该牌桌" };
     }
-    if (
-      requireSecretCheck &&
-      !secretsMatch(subject.creatorSecret, cleanRequesterSecret)
-    ) {
-      return {
-        ok: false,
-        status: 403,
-        error: "X-Seat-Secret 校验失败，仅创建者可删除牌桌",
-      };
+    if (requireSecretCheck) {
+      const matched =
+        secretsMatch(subject.creatorSecret, cleanOwnerSecret) ||
+        secretsMatch(subject.creatorSecret, cleanRequesterSecret);
+      if (!matched) {
+        return {
+          ok: false,
+          status: 403,
+          error: "X-Seat-Secret 校验失败，仅创建者可删除牌桌",
+        };
+      }
     }
+  } else if (subject.creatorUid) {
+    return { ok: false, status: 403, error: "仅房间创建者可删除该牌桌" };
   }
 
   return { ok: true };

@@ -99,7 +99,8 @@ interface PokerTableProps {
   onOpenAchievements: () => void;
   onOpenPersonalInsights: () => void;
   onFetchSessionReview: (bookmarkedHandNumbers: number[]) => Promise<SessionReviewFetchResult>;
-  onLeaveRoom: () => void;
+  onLeaveRoom: (mode?: 'sit_out' | 'leave') => void;
+  onDeleteCurrentRoom?: () => Promise<void> | void;
   onStartHand: () => void;
   onRevealCards: () => void;
   onToggleAutoNext: (enabled: boolean) => void;
@@ -187,6 +188,7 @@ export function PokerTable({
   onOpenPersonalInsights,
   onFetchSessionReview,
   onLeaveRoom,
+  onDeleteCurrentRoom,
   onStartHand,
   onRevealCards,
   onToggleAutoNext,
@@ -845,11 +847,7 @@ export function PokerTable({
   };
 
   const handleRequestLeave = () => {
-    if (hasCompletedHands) {
-      setLeavePromptOpen(true);
-    } else {
-      onLeaveRoom();
-    }
+    setLeavePromptOpen(true);
   };
 
   const compactOpponents = opponents.length >= 4;
@@ -2301,106 +2299,159 @@ export function PokerTable({
         onClose={() => setSquidSettlementOpen(false)}
       />
 
-      {/* End-of-Session Leave Prompt */}
-      {leavePromptOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="离开牌桌确认"
-          data-testid="leave-session-prompt"
-          className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-sm p-4"
-          onClick={() => setLeavePromptOpen(false)}
-        >
+      {/* End-of-Session Leave Prompt (3-button explicit semantics) */}
+      {leavePromptOpen && (() => {
+        const humanCount = table.players.filter((p) => !p.isBot).length;
+        const canDeleteTableOnLeave = Boolean(
+          onDeleteCurrentRoom && isHost && humanCount <= 1,
+        );
+        const hasPin = Boolean(table.myHasSeatPin);
+        return (
           <div
-            className="w-full max-w-[400px] overflow-hidden rounded-lg border border-white/[0.1] bg-[#0B0D0F] text-[#F3F1EC] shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="离开牌桌确认"
+            data-testid="leave-session-prompt"
+            className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-sm p-3 sm:p-4"
+            onClick={() => setLeavePromptOpen(false)}
           >
-            {/* Editorial Header */}
-            <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3.5">
-              <h2 className="font-display text-base font-bold tracking-tight text-[#F5F2EB]">
-                离开前，要复盘本场吗？
-              </h2>
-              <button
-                type="button"
-                aria-label="留在牌桌"
-                onClick={() => setLeavePromptOpen(false)}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-white/[0.08] text-[#9AA5A0] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            {/* Unboxed Ledger Body */}
-            <div className="px-5 py-4 space-y-3.5">
-              <div className="grid grid-cols-3 divide-x divide-white/[0.08] border-y border-white/[0.08] py-2.5">
-                <div className="pr-2">
-                  <div className="text-[11px] text-[#7E8883]">本场手数</div>
-                  <div className="font-mono-num mt-0.5 text-sm font-semibold text-[#F3F1EC]">
-                    {completedHeroHands} 手
-                  </div>
-                </div>
-                <div className="px-3">
-                  <div className="text-[11px] text-[#7E8883]">本场净盈亏</div>
-                  <div
-                    className={`font-mono-num mt-0.5 text-sm font-semibold ${
-                      myMatchStats
-                        ? myMatchStats.sessionNetChips > 0
-                          ? 'text-[#8CC9AA]'
-                          : myMatchStats.sessionNetChips < 0
-                            ? 'text-[#E07A7A]'
-                            : 'text-[#E8CF96]'
-                        : 'text-[#9AA5A0]'
-                    }`}
-                  >
-                    {myMatchStats
-                      ? myMatchStats.sessionNetChips >= 0
-                        ? `+${myMatchStats.sessionNetChips.toLocaleString()}`
-                        : myMatchStats.sessionNetChips.toLocaleString()
-                      : '—'}
-                  </div>
-                </div>
-                <div className="pl-3">
-                  <div className="text-[11px] text-[#7E8883]">已标记手牌</div>
-                  <div className="font-mono-num mt-0.5 text-sm font-semibold text-[#E8CF96]">
-                    {bookmarkedHands.length} 手
-                  </div>
-                </div>
+            <div
+              className="w-full max-w-[440px] overflow-hidden rounded-lg border border-white/[0.1] bg-[#0B0D0F] text-[#F3F1EC] shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Editorial Header */}
+              <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3.5">
+                <h2 className="font-display text-base font-bold tracking-tight text-[#F5F2EB]">
+                  选择离开方式
+                </h2>
+                <button
+                  type="button"
+                  aria-label="留在牌桌"
+                  onClick={() => setLeavePromptOpen(false)}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-white/[0.08] text-[#9AA5A0] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
               </div>
 
-              <p className="text-xs leading-relaxed text-[#9AA5A0]">
-                本场盈亏走势与关键转折手牌已归档，复盘完成后可直接离桌返回大厅。
-              </p>
-            </div>
+              {/* Unboxed Ledger Body */}
+              <div className="px-5 py-4 space-y-3.5">
+                {hasCompletedHands && (
+                  <div className="grid grid-cols-3 divide-x divide-white/[0.08] border-y border-white/[0.08] py-2.5">
+                    <div className="pr-2">
+                      <div className="text-[11px] text-[#7E8883]">本场手数</div>
+                      <div className="font-mono-num mt-0.5 text-sm font-semibold text-[#F3F1EC]">
+                        {completedHeroHands} 手
+                      </div>
+                    </div>
+                    <div className="px-3">
+                      <div className="text-[11px] text-[#7E8883]">本场净盈亏</div>
+                      <div
+                        className={`font-mono-num mt-0.5 text-sm font-semibold ${
+                          myMatchStats
+                            ? myMatchStats.sessionNetChips > 0
+                              ? 'text-[#8CC9AA]'
+                              : myMatchStats.sessionNetChips < 0
+                                ? 'text-[#E07A7A]'
+                                : 'text-[#E8CF96]'
+                            : 'text-[#9AA5A0]'
+                        }`}
+                      >
+                        {myMatchStats
+                          ? myMatchStats.sessionNetChips >= 0
+                            ? `+${myMatchStats.sessionNetChips.toLocaleString()}`
+                            : myMatchStats.sessionNetChips.toLocaleString()
+                          : '—'}
+                      </div>
+                    </div>
+                    <div className="pl-3">
+                      <div className="text-[11px] text-[#7E8883]">已标记手牌</div>
+                      <div className="font-mono-num mt-0.5 text-sm font-semibold text-[#E8CF96]">
+                        {bookmarkedHands.length} 手
+                      </div>
+                    </div>
+                  </div>
+                )}
 
-            {/* Restraint Footer */}
-            <div className="flex items-center justify-end gap-2.5 border-t border-white/[0.08] bg-[#090B0C] px-5 py-3">
-              <button
-                type="button"
-                data-testid="prompt-leave-direct-btn"
-                onClick={() => {
-                  setLeavePromptOpen(false);
-                  onLeaveRoom();
-                }}
-                className="h-9 rounded border border-white/[0.12] bg-transparent px-4 text-xs text-[#C6D0CB] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                <div className="space-y-1.5 text-xs leading-relaxed text-[#9AA5A0]">
+                  <p>
+                    <span className="font-medium text-[#E8CF96]">暂离保留座位：</span>
+                    保留当前筹码、手牌、鱿鱼数与 4 位口令（{hasPin ? '已设口令永久保留' : '未设口令保留 10 分钟'}）{humanCount <= 1 ? '，单人牌局将自动暂停' : ''}。
+                  </p>
+                  <p>
+                    <span className="font-medium text-[#C6D0CB]">彻底退座：</span>
+                    立即结算离座并清除本桌 4 位口令，无法再通过换机续玩找回此座位。
+                  </p>
+                  {canDeleteTableOnLeave && (
+                    <p>
+                      <span className="font-medium text-[#FCA5A5]">退出并删桌：</span>
+                      直接解散并删除当前单人牌桌（无需回大厅再点删除）。
+                    </p>
+                  )}
+                </div>
+
+                {hasCompletedHands && (
+                  <button
+                    type="button"
+                    data-testid="prompt-review-session-btn"
+                    onClick={() => {
+                      setLeavePromptOpen(false);
+                      setHandReviewMode('leaving');
+                      setHandReviewOpen(true);
+                    }}
+                    className="text-xs font-medium text-[#D4A853] hover:text-[#F0CF82] underline underline-offset-4 cursor-pointer"
+                  >
+                    离开前先复盘本场 →
+                  </button>
+                )}
+              </div>
+
+              {/* 3-Button Action Footer */}
+              <div
+                className={`grid gap-2 border-t border-white/[0.08] bg-[#090B0C] px-4 py-3 sm:px-5 ${
+                  canDeleteTableOnLeave ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'
+                }`}
               >
-                直接离开
-              </button>
-              <button
-                type="button"
-                data-testid="prompt-review-session-btn"
-                onClick={() => {
-                  setLeavePromptOpen(false);
-                  setHandReviewMode('leaving');
-                  setHandReviewOpen(true);
-                }}
-                className="h-9 rounded bg-[#D4A853] px-4 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                复盘本场
-              </button>
+                <button
+                  type="button"
+                  data-testid="prompt-sit-out-btn"
+                  onClick={() => {
+                    setLeavePromptOpen(false);
+                    onLeaveRoom('sit_out');
+                  }}
+                  className="touch-manipulation h-9 rounded bg-[#D4A853] px-3 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  暂离保留座位
+                </button>
+                <button
+                  type="button"
+                  data-testid="prompt-leave-direct-btn"
+                  onClick={() => {
+                    setLeavePromptOpen(false);
+                    onLeaveRoom('leave');
+                  }}
+                  className="touch-manipulation h-9 rounded border border-white/[0.14] bg-transparent px-3 text-xs font-medium text-[#C6D0CB] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  彻底退座
+                </button>
+                {canDeleteTableOnLeave && (
+                  <button
+                    type="button"
+                    data-testid="prompt-delete-table-btn"
+                    onClick={() => {
+                      setLeavePromptOpen(false);
+                      void onDeleteCurrentRoom?.();
+                    }}
+                    className="touch-manipulation h-9 rounded border border-[#DC2626]/45 bg-[#DC2626]/14 px-3 text-xs font-semibold text-[#FCA5A5] hover:bg-[#DC2626]/26 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    退出并删桌
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <HandReviewModal
         open={handReviewOpen}
@@ -2412,7 +2463,7 @@ export function PokerTable({
         onToggleBookmark={handleToggleBookmarkHand}
         onFetchSessionReview={onFetchSessionReview}
         onOpenPersonalInsights={onOpenPersonalInsights}
-        onConfirmLeave={onLeaveRoom}
+        onConfirmLeave={() => onLeaveRoom('leave')}
         onClose={() => setHandReviewOpen(false)}
       />
 

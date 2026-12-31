@@ -40,6 +40,7 @@ export interface PersistedRoomSnapshot {
   isDefault: boolean;
   creatorId: string | null;
   creatorSecret: string | null;
+  creatorUid?: string | null;
   state: TableState;
   chatHistory: ChatMessage[];
   seatSecrets: Record<string, string>;
@@ -106,6 +107,7 @@ export function parseRoomSnapshot(rawJson: string): PersistedRoomSnapshot | null
       isDefault: Boolean(parsed.isDefault),
       creatorId: typeof parsed.creatorId === 'string' ? parsed.creatorId : null,
       creatorSecret: typeof parsed.creatorSecret === 'string' ? parsed.creatorSecret : null,
+      creatorUid: typeof parsed.creatorUid === 'string' && parsed.creatorUid.trim() ? parsed.creatorUid.trim() : null,
       state: parsed.state,
       chatHistory: Array.isArray(parsed.chatHistory) ? parsed.chatHistory : [],
       seatSecrets: parsed.seatSecrets && typeof parsed.seatSecrets === 'object' ? parsed.seatSecrets : {},
