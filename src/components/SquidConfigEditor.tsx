@@ -414,7 +414,7 @@ export function SquidConfigEditor({
                 disabled={disabled}
                 min={value.bountyUnit === 'bb' ? 0.5 : 1}
                 max={value.bountyUnit === 'bb' ? 50 : 50000}
-                step={value.bountyUnit === 'bb' ? 0.5 : 10}
+                step={value.bountyUnit === 'bb' ? 0.5 : 1}
                 integer={value.bountyUnit === 'chips'}
                 value={value.bountyValue}
                 onCommit={(nextVal) => patch({ bountyValue: nextVal })}

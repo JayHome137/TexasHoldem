@@ -679,7 +679,7 @@ export function TitleScreen({
                     type="number"
                     min={Math.max(2, customBb) * 10}
                     max={200000}
-                    step={100}
+                    step={1}
                     aria-label="自定义初始筹码"
                     value={startingChips}
                     onChange={(e) => setStartingChips(Number(e.target.value))}
