@@ -143,7 +143,7 @@ export function BonusGamesConfigEditor({
       ? `${val} BB（${formatChips(unit, val)}）`
       : `${Math.round(val).toLocaleString()} 筹码`;
 
-  const anyEnabled = value.enable27 || value.enable68 || value.bombHandEnabled;
+  const anyEnabled = value.enable27 || value.enable68;
 
   return (
     <div
@@ -152,14 +152,13 @@ export function BonusGamesConfigEditor({
         compact ? 'p-3 space-y-3' : 'p-4 space-y-4'
       }`}
     >
-      {/* Header matching SquidConfigEditor */}
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="text-xs font-semibold text-[#F5E4B8]">
-            🎯 27 / 68 赏金与 💣 炸弹（四条/同花顺/皇同）
+            🎯 27 / 68 赏金（可选）
           </div>
           <div className="mt-0.5 text-[10.5px] leading-relaxed text-[#838D88]">
-            杂色与同色均算；仅独赢主池触发，筹码不足时按剩余可用筹码截断确保全桌守恒
+            杂色与同色均算；仅独赢主池触发（含逼弃），赢家强制亮牌，筹码不足时自动截断确保全桌守恒
           </div>
         </div>
         <span
@@ -173,17 +172,7 @@ export function BonusGamesConfigEditor({
         </span>
       </div>
 
-      {/* Section 1: 27 / 68 Bounties */}
       <div className="space-y-2.5 rounded border border-white/[0.07] bg-[#0C0F11]/85 p-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold text-[#E8EDE9]">
-            27 / 68 赏金
-          </span>
-          <span className="text-[10px] text-[#7E8984]">
-            独赢主池（含逼弃）· 强制亮牌
-          </span>
-        </div>
-
         <UnitSegmentedToggle
           value={value.bountyUnit}
           disabled={disabled}
@@ -270,145 +259,6 @@ export function BonusGamesConfigEditor({
             {value.enable68 ? `「68」${formatAmountWithChips(value.bountyUnit, value.bounty68Value)}` : ''}
             。赢家须强制亮牌；平分主池不赔付，筹码不足按剩余可用筹码截断。
           </p>
-        )}
-      </div>
-
-      {/* Section 2: Special-Hand Bomb Bonuses (Quads / Straight Flush / Royal Flush) */}
-      <div className="space-y-2.5 rounded border border-white/[0.07] bg-[#0C0F11]/85 p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="flex items-center gap-2 text-[11px] font-semibold text-[#E8EDE9] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              data-testid="bonus-bomb-hand-checkbox"
-              disabled={disabled}
-              checked={value.bombHandEnabled}
-              onChange={(e) => onChange({ ...value, bombHandEnabled: e.target.checked })}
-              className="h-3.5 w-3.5 shrink-0 accent-[#D4A853]"
-            />
-            <span>💣 炸弹（四条）/ 同花顺 / 皇家同花顺奖励</span>
-          </label>
-          <span className="text-[10px] text-[#7E8984]">摊牌独赢主池触发</span>
-        </div>
-
-        {value.bombHandEnabled && (
-          <>
-            <UnitSegmentedToggle
-              value={value.bombHandUnit}
-              disabled={disabled}
-              testIdPrefix="bonus-bomb-hand"
-              onChange={(nextUnit) => {
-                const conv = (v: number, defBb: number) =>
-                  nextUnit === 'chips'
-                    ? Math.max(10, Math.round(v * safeBb))
-                    : Math.max(0.5, Math.min(200, Math.round((v / safeBb) * 2) / 2 || defBb));
-                onChange({
-                  ...value,
-                  bombHandUnit: nextUnit,
-                  quadsValue: conv(value.quadsValue, 5),
-                  straightFlushValue: conv(value.straightFlushValue, 10),
-                  royalFlushValue: conv(value.royalFlushValue, 20),
-                });
-              }}
-            />
-
-            <div className={compact ? 'space-y-2' : 'grid grid-cols-1 gap-2 sm:grid-cols-3'}>
-              {[
-                {
-                  key: 'quadsValue' as const,
-                  label: '炸弹（四条）',
-                  testId: 'bonus-quads-value-input',
-                  val: value.quadsValue,
-                },
-                {
-                  key: 'straightFlushValue' as const,
-                  label: '同花顺',
-                  testId: 'bonus-sf-value-input',
-                  val: value.straightFlushValue,
-                },
-                {
-                  key: 'royalFlushValue' as const,
-                  label: '皇家同花顺',
-                  testId: 'bonus-rf-value-input',
-                  val: value.royalFlushValue,
-                },
-              ].map((item) =>
-                compact ? (
-                  <div
-                    key={item.key}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-white/[0.06] bg-[#080A0B] px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-[#DCE2DF]">{item.label}</div>
-                      {value.bombHandUnit === 'bb' && (
-                        <div className="text-[10px] font-mono-num text-[#8CC9AA]">
-                          = {formatChips(value.bombHandUnit, item.val)}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5 ml-auto">
-                      <BonusNumInput
-                        testId={item.testId}
-                        ariaLabel={`${item.label}奖励`}
-                        disabled={disabled}
-                        value={item.val}
-                        min={value.bombHandUnit === 'bb' ? 0.5 : 1}
-                        max={value.bombHandUnit === 'bb' ? 200 : 1_000_000}
-                        step={value.bombHandUnit === 'bb' ? 0.5 : 1}
-                        integer={value.bombHandUnit === 'chips'}
-                        className="w-28"
-                        onCommit={(next) => onChange({ ...value, [item.key]: next })}
-                      />
-                      <span className="w-8 shrink-0 text-[11px] text-[#8D9792] whitespace-nowrap">
-                        {value.bombHandUnit === 'bb' ? 'BB' : '筹码'}
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    key={item.key}
-                    className="flex flex-col gap-1.5 rounded border border-white/[0.06] bg-[#080A0B] px-3 py-2"
-                  >
-                    <div className="flex items-center justify-between text-xs text-[#DCE2DF]">
-                      <span className="font-medium">{item.label}</span>
-                      <span className="text-[10px] text-[#838D88]">
-                        {value.bombHandUnit === 'bb' ? 'BB' : '筹码'}
-                      </span>
-                    </div>
-                    <BonusNumInput
-                      testId={item.testId}
-                      ariaLabel={`${item.label}奖励`}
-                      disabled={disabled}
-                      value={item.val}
-                      min={value.bombHandUnit === 'bb' ? 0.5 : 1}
-                      max={value.bombHandUnit === 'bb' ? 200 : 1_000_000}
-                      step={value.bombHandUnit === 'bb' ? 0.5 : 1}
-                      integer={value.bombHandUnit === 'chips'}
-                      className="w-full"
-                      onCommit={(next) => onChange({ ...value, [item.key]: next })}
-                    />
-                    <span className="text-[10px] font-mono-num text-[#8CC9AA]">
-                      {value.bombHandUnit === 'bb'
-                        ? `每人 ${formatChips(value.bombHandUnit, item.val)}`
-                        : `每人 ${Math.round(item.val).toLocaleString()} 筹码`}
-                    </span>
-                  </div>
-                )
-              )}
-            </div>
-
-            <p
-              data-testid="bonus-bomb-payout-note"
-              className="rounded border border-[#8CC9AA]/20 bg-[#0A1611]/70 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#9FD5B9]"
-            >
-              赔付说明：
-              {value.bombHandUnit === 'chips' ? '按固定筹码设定，' : '按当前大盲倍数换算，'}
-              本手每位参与者（含已弃牌）各向赢家额外赔付：四条（炸弹）{' '}
-              {formatAmountWithChips(value.bombHandUnit, value.quadsValue)} / 同花顺{' '}
-              {formatAmountWithChips(value.bombHandUnit, value.straightFlushValue)} / 皇家同花顺{' '}
-              {formatAmountWithChips(value.bombHandUnit, value.royalFlushValue)}
-              。赢家须强制亮牌；皇家同花顺仅按最高档赔付（不与同花顺叠加），排除公牌自带四条靠踢脚赢池；筹码不足时按剩余可用筹码截断，确保全桌守恒。
-            </p>
-          </>
         )}
       </div>
     </div>

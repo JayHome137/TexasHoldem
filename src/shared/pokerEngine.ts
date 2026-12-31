@@ -52,10 +52,26 @@ import type { BonusGamesConfig } from './types';
 
 export const STARTING_CHIPS = 2000;
 export const MAX_REBUY_MULTIPLIER = 5;
+export const ESCALATED_REBUY_MIN_BB = 50;
 
 /** Custom rebuy cap = 5x the table's configured starting chips (e.g. 200,000 -> 1,000,000). */
 export function getMaxRebuyChips(startingChips: number): number {
   return Math.max(1, Math.floor(startingChips)) * MAX_REBUY_MULTIPLIER;
+}
+
+/**
+ * Target stack for fixed/auto rebuy: equals `startingChips` on normal tables,
+ * and dynamically scales to at least 50 BB when blind escalation pushes blinds higher.
+ */
+export function getEffectiveRebuyTargetChips(
+  state: Pick<TableState, 'startingChips' | 'bigBlind' | 'blindEscalation'>
+): number {
+  const base = Math.max(1, Math.floor(state.startingChips || STARTING_CHIPS));
+  const bb = Math.max(1, Math.floor(state.bigBlind || DEFAULT_BIG_BLIND));
+  if (state.blindEscalation && state.blindEscalation.config.mode !== 'off') {
+    return Math.max(base, bb * ESCALATED_REBUY_MIN_BB);
+  }
+  return base;
 }
 export const DEFAULT_SMALL_BLIND = 10;
 export const DEFAULT_BIG_BLIND = 20;
@@ -1025,7 +1041,8 @@ export function rebuyPlayerChipsDetailed(
   }
 
   // Custom rebuy: the entered number is ADDED on top of the player's actual remaining chips.
-  // Only the added amount is capped (5x table starting chips); the resulting stack is not.
+  // Only the added amount is capped (5x table starting chips, or 5x dynamic 50BB base when escalated); the resulting stack is not.
+  const effectiveRebuyBase = getEffectiveRebuyTargetChips(state);
   if (customAddChips !== undefined) {
     if (state.allowCustomRebuy === false) {
       return { ok: false, error: '本牌桌未开启自定义补码金额' };
@@ -1034,7 +1051,7 @@ export function rebuyPlayerChipsDetailed(
       return { ok: false, error: '请输入有效的补码金额' };
     }
     const minAdd = Math.max(1, state.bigBlind);
-    const maxAdd = getMaxRebuyChips(state.startingChips);
+    const maxAdd = getMaxRebuyChips(effectiveRebuyBase);
     const add = Math.floor(customAddChips);
     if (add < minAdd || add > maxAdd) {
       return {
@@ -1052,13 +1069,17 @@ export function rebuyPlayerChipsDetailed(
     return { ok: true, targetChips: target, addedChips: add };
   }
 
-  if (player.chips >= state.startingChips) {
+  if (player.chips >= effectiveRebuyBase) {
     return { ok: false, error: '当前筹码已满，无需补充' };
   }
-  player.chips = state.startingChips;
+  player.chips = effectiveRebuyBase;
   player.lastActionLabel = '补充筹码';
-  pushLog(state, `${player.name} 补充了筹码至 ${state.startingChips}`);
-  return { ok: true, targetChips: state.startingChips };
+  const scaledNote =
+    effectiveRebuyBase > state.startingChips
+      ? `（随盲注动态补至 ${ESCALATED_REBUY_MIN_BB} BB）`
+      : '';
+  pushLog(state, `${player.name} 补充了筹码至 ${effectiveRebuyBase.toLocaleString()}${scaledNote}`);
+  return { ok: true, targetChips: effectiveRebuyBase };
 }
 
 export function rebuyPlayerChips(

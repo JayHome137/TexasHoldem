@@ -20,11 +20,6 @@ export const DEFAULT_BONUS_GAMES_CONFIG: BonusGamesConfig = {
   enable68: false,
   bounty68Value: 5,
   bountyUnit: 'bb',
-  bombHandEnabled: false,
-  bombHandUnit: 'bb',
-  quadsValue: 5,
-  straightFlushValue: 10,
-  royalFlushValue: 20,
 };
 
 export function cloneBonusGamesConfig(config: BonusGamesConfig): BonusGamesConfig {
@@ -77,48 +72,18 @@ export function sanitizeBonusGamesConfig(
     1000
   );
 
-  const bombHandEnabled =
-    typeof raw.bombHandEnabled === 'boolean' ? raw.bombHandEnabled : fallback.bombHandEnabled;
-  const bombHandUnit = sanitizeUnit(raw.bombHandUnit, fallback.bombHandUnit);
-  const quadsValue = sanitizeBonusAmount(
-    raw.quadsValue,
-    bombHandUnit,
-    bombHandUnit === fallback.bombHandUnit ? fallback.quadsValue : 0,
-    5,
-    1000
-  );
-  const straightFlushValue = sanitizeBonusAmount(
-    raw.straightFlushValue,
-    bombHandUnit,
-    bombHandUnit === fallback.bombHandUnit ? fallback.straightFlushValue : 0,
-    10,
-    2000
-  );
-  const royalFlushValue = sanitizeBonusAmount(
-    raw.royalFlushValue,
-    bombHandUnit,
-    bombHandUnit === fallback.bombHandUnit ? fallback.royalFlushValue : 0,
-    20,
-    4000
-  );
-
   return {
     enable27,
     bounty27Value,
     enable68,
     bounty68Value,
     bountyUnit,
-    bombHandEnabled,
-    bombHandUnit,
-    quadsValue,
-    straightFlushValue,
-    royalFlushValue,
   };
 }
 
 export function isAnyBonusGameActive(config: BonusGamesConfig | null | undefined): boolean {
   if (!config) return false;
-  return Boolean(config.enable27 || config.enable68 || config.bombHandEnabled);
+  return Boolean(config.enable27 || config.enable68);
 }
 
 export function areBonusGamesConfigsEqual(
@@ -130,12 +95,7 @@ export function areBonusGamesConfigsEqual(
     a.bounty27Value === b.bounty27Value &&
     a.enable68 === b.enable68 &&
     a.bounty68Value === b.bounty68Value &&
-    a.bountyUnit === b.bountyUnit &&
-    a.bombHandEnabled === b.bombHandEnabled &&
-    a.bombHandUnit === b.bombHandUnit &&
-    a.quadsValue === b.quadsValue &&
-    a.straightFlushValue === b.straightFlushValue &&
-    a.royalFlushValue === b.royalFlushValue
+    a.bountyUnit === b.bountyUnit
   );
 }
 
@@ -193,16 +153,6 @@ export function formatBonusGamesSummary(
     const val = computeBonusChipValue(config.bountyUnit, config.bounty68Value, bigBlind);
     parts.push(`68赏金(${config.bountyUnit === 'bb' ? `${config.bounty68Value}BB` : val})`);
   }
-  if (config.bombHandEnabled) {
-    const q = config.bombHandUnit === 'bb' ? `${config.quadsValue}BB` : `${config.quadsValue}`;
-    const sf =
-      config.bombHandUnit === 'bb'
-        ? `${config.straightFlushValue}BB`
-        : `${config.straightFlushValue}`;
-    const rf =
-      config.bombHandUnit === 'bb' ? `${config.royalFlushValue}BB` : `${config.royalFlushValue}`;
-    parts.push(`炸弹/大牌奖励(四条${q}/同花顺${sf}/皇同${rf})`);
-  }
   return parts.join(' · ');
 }
 
@@ -244,10 +194,10 @@ export function updateBonusGamesSettings(
     if (isAnyBonusGameActive(nextConfig)) {
       pushBonusLog(
         state,
-        `🎉 房主已更新额外奖励（${formatBonusGamesSummary(nextConfig, state.bigBlind)}）`
+        `🎯 房主已更新 27/68 赏金（${formatBonusGamesSummary(nextConfig, state.bigBlind)}）`
       );
     } else {
-      pushBonusLog(state, '🎉 房主已关闭 27/68 与炸弹/大牌奖励，恢复常规德州');
+      pushBonusLog(state, '🎯 房主已关闭 27/68 赏金，恢复常规德州');
     }
     return { ok: true, queued: false };
   }
@@ -256,7 +206,7 @@ export function updateBonusGamesSettings(
     const hadPending = bg.pendingConfig !== null;
     bg.pendingConfig = null;
     if (hadPending) {
-      pushBonusLog(state, '🎉 已取消待生效的 27/68 与炸弹/大牌奖励变更');
+      pushBonusLog(state, '🎯 已取消待生效的 27/68 赏金变更');
     }
     return { ok: true, queued: false };
   }
@@ -265,8 +215,8 @@ export function updateBonusGamesSettings(
   pushBonusLog(
     state,
     isAnyBonusGameActive(nextConfig)
-      ? `🎉 已预约下局生效额外奖励（${formatBonusGamesSummary(nextConfig, state.bigBlind)}）`
-      : '🎉 已预约下局关闭 27/68 与炸弹/大牌奖励'
+      ? `🎯 已预约下局生效 27/68 赏金（${formatBonusGamesSummary(nextConfig, state.bigBlind)}）`
+      : '🎯 已预约下局关闭 27/68 赏金'
   );
   return { ok: true, queued: true };
 }
@@ -284,10 +234,10 @@ export function prepareBonusGamesForHandStart(state: TableState): void {
     if (isAnyBonusGameActive(bg.config)) {
       pushBonusLog(
         state,
-        `🎉 额外奖励新配置已生效（${formatBonusGamesSummary(bg.config, state.bigBlind)}）`
+        `🎯 27/68 赏金新配置已生效（${formatBonusGamesSummary(bg.config, state.bigBlind)}）`
       );
     } else {
-      pushBonusLog(state, '🎉 27/68 与炸弹/大牌奖励已按预约关闭');
+      pushBonusLog(state, '🎯 27/68 赏金已按预约关闭');
     }
   }
 
@@ -295,18 +245,7 @@ export function prepareBonusGamesForHandStart(state: TableState): void {
 }
 
 function getAwardLabel(kind: BonusHandAwardKind): string {
-  switch (kind) {
-    case '27':
-      return '27 杂色/同色';
-    case '68':
-      return '68 杂色/同色';
-    case 'quads':
-      return '炸弹（四条）';
-    case 'straight_flush':
-      return '同花顺';
-    case 'royal_flush':
-      return '皇家同花顺';
-  }
+  return kind === '27' ? '27 杂色/同色' : '68 杂色/同色';
 }
 
 function executeBonusAward(
@@ -314,8 +253,7 @@ function executeBonusAward(
   winner: TablePlayer,
   kind: BonusHandAwardKind,
   unitChipValue: number,
-  now: number,
-  forceReveal: boolean
+  now: number
 ): BonusHandAwardReport {
   const payers = state.players
     .filter((p) => p.inHand && p.id !== winner.id)
@@ -355,7 +293,8 @@ function executeBonusAward(
     });
   }
 
-  if (forceReveal && winner.holeCards.length === 2) {
+  // Always force-reveal winner hole cards on 27/68 trigger
+  if (winner.holeCards.length === 2) {
     winner.revealed = true;
   }
 
@@ -368,7 +307,7 @@ function executeBonusAward(
       if (live) {
         snap.chipsAfter = live.chips;
       }
-      if (forceReveal && snap.id === winner.id && winner.holeCards.length === 2) {
+      if (snap.id === winner.id && winner.holeCards.length === 2) {
         snap.revealed = true;
         snap.holeCards = [...winner.holeCards];
       }
@@ -387,23 +326,21 @@ function executeBonusAward(
     unitChipValue,
     totalPaid,
     anyTruncated,
-    forcedReveal: forceReveal || undefined,
+    forcedReveal: true,
     transfers,
   };
 
   const truncNote = anyTruncated ? '（含筹码不足截断）' : '';
-  const revealNote = forceReveal ? ' · 已强制亮牌' : '';
-  const emoji = kind === '27' || kind === '68' ? '🎯' : '💣';
   pushBonusLog(
     state,
-    `${emoji} ${winner.name} 达成【${report.label}】独赢主池，赢得奖励 +${totalPaid.toLocaleString()}${truncNote}${revealNote}`
+    `🎯 ${winner.name} 达成【${report.label}】独赢主池，赢得赏金 +${totalPaid.toLocaleString()}${truncNote} · 已强制亮牌`
   );
   return report;
 }
 
 /**
- * Resolves 27/68 bounties (fold-win & showdown) and Special-Hand Bomb bonuses (showdown only)
- * at the end of a poker hand. Strictly requires a sole Main-Pot winner and conserves total table chips.
+ * Resolves 27/68 bounties (sole main-pot winner, fold-win & showdown, suited & offsuit, forced reveal)
+ * at the end of a poker hand, strictly conserving total table chips.
  */
 export function processBonusGamesOnHandEnd(
   state: TableState,
@@ -440,7 +377,6 @@ export function processBonusGamesOnHandEnd(
   }
 
   if (!soleMainPotWinner) {
-    // Split main pot -> zero bounties awarded
     return [];
   }
 
@@ -451,54 +387,20 @@ export function processBonusGamesOnHandEnd(
 
   const awards: BonusHandAwardReport[] = [];
 
-  // 1) 27 / 68 Bounties (sole main-pot winner, both fold-win & showdown, suited & offsuit, forced reveal)
   if (bg.config.enable27 && is72HoleCards(winnerSeat.holeCards)) {
     const unitVal = computeBonusChipValue(
       bg.config.bountyUnit,
       bg.config.bounty27Value,
       state.bigBlind
     );
-    awards.push(executeBonusAward(state, winnerSeat, '27', unitVal, now, true));
+    awards.push(executeBonusAward(state, winnerSeat, '27', unitVal, now));
   } else if (bg.config.enable68 && is68HoleCards(winnerSeat.holeCards)) {
     const unitVal = computeBonusChipValue(
       bg.config.bountyUnit,
       bg.config.bounty68Value,
       state.bigBlind
     );
-    awards.push(executeBonusAward(state, winnerSeat, '68', unitVal, now, true));
-  }
-
-  // 2) Special-Hand Bomb Bonuses (showdown only — Four of a Kind / Straight Flush / Royal Flush)
-  const nonFoldedCount = state.players.filter((p) => p.inHand && !p.folded).length;
-  if (
-    bg.config.bombHandEnabled &&
-    nonFoldedCount >= 2 &&
-    state.communityCards.length === 5
-  ) {
-    const ev = evaluateBestHand([...winnerSeat.holeCards, ...state.communityCards]);
-    const boardEval = evaluateBestHand(state.communityCards);
-    if (ev.category === 9 && ev.score > boardEval.score) {
-      const unitVal = computeBonusChipValue(
-        bg.config.bombHandUnit,
-        bg.config.royalFlushValue,
-        state.bigBlind
-      );
-      awards.push(executeBonusAward(state, winnerSeat, 'royal_flush', unitVal, now, true));
-    } else if (ev.category === 8 && ev.score > boardEval.score) {
-      const unitVal = computeBonusChipValue(
-        bg.config.bombHandUnit,
-        bg.config.straightFlushValue,
-        state.bigBlind
-      );
-      awards.push(executeBonusAward(state, winnerSeat, 'straight_flush', unitVal, now, true));
-    } else if (ev.category === 7 && boardEval.category < 7) {
-      const unitVal = computeBonusChipValue(
-        bg.config.bombHandUnit,
-        bg.config.quadsValue,
-        state.bigBlind
-      );
-      awards.push(executeBonusAward(state, winnerSeat, 'quads', unitVal, now, true));
-    }
+    awards.push(executeBonusAward(state, winnerSeat, '68', unitVal, now));
   }
 
   if (awards.length > 0) {

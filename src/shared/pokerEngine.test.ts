@@ -9,6 +9,7 @@ import {
   createTableState,
   DEFAULT_TURN_TIMEOUT_SEC,
   getAvailableActions,
+  getEffectiveRebuyTargetChips,
   getMaxRebuyChips,
   rebuyPlayerChips,
   rebuyPlayerChipsDetailed,
@@ -1041,6 +1042,36 @@ test('custom rebuy adds entered chips onto existing stack up to 5x startingChips
   assert.equal(rebuyPlayerChipsDetailed(table, 'p1', 5000).ok, false);
   assert.equal(rebuyPlayerChipsDetailed(table, 'p1').ok, true);
   assert.equal(table.players.find((p) => p.id === 'p1')!.chips, 2000);
+});
+
+test('blind-escalation tables dynamically scale fixed/auto rebuy target to at least 50 BB', () => {
+  const esc = createTableState('ROOM_DYN_REBUY', 100, 200, 20_000, 30, true, false, {
+    blindSchedule: {
+      mode: 'hands',
+      preset: 'standard',
+      anteMode: 'bb_ante',
+      intervalHands: 5,
+      autoRebuyBots: true,
+    },
+  });
+  addPlayerToTable(esc, { id: 'b1', name: 'Bot1', isBot: true, chips: 0 });
+  addPlayerToTable(esc, { id: 'b2', name: 'Bot2', isBot: true, chips: 20_000 });
+
+  // Early level (BB=200 -> 50 BB = 10,000 < startingChips 20,000): keeps 20,000
+  assert.equal(getEffectiveRebuyTargetChips(esc), 20_000);
+
+  // Escalated level (BB=2000 -> 50 BB = 100,000 > startingChips 20,000): scales to 100,000!
+  esc.bigBlind = 2000;
+  esc.smallBlind = 1000;
+  assert.equal(getEffectiveRebuyTargetChips(esc), 100_000);
+  const res = rebuyPlayerChipsDetailed(esc, 'b1');
+  assert.equal(res.ok, true);
+  assert.equal(res.targetChips, 100_000);
+  assert.equal(esc.players.find((p) => p.id === 'b1')!.chips, 100_000);
+
+  // Custom rebuy cap scales with dynamic base too (5 * 100,000 = 500,000)
+  assert.equal(rebuyPlayerChipsDetailed(esc, 'b1', 400_000).ok, true);
+  assert.equal(esc.players.find((p) => p.id === 'b1')!.chips, 500_000);
 });
 
 

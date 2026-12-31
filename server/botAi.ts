@@ -527,6 +527,7 @@ export function computePreflopSqueezeOrThreeBetTarget(params: {
   botCurrentBet?: number;
   minRaiseTo: number;
   maxRaiseTo: number;
+  facingAllIn?: boolean;
 }): { target: number; isCommitShove: boolean } {
   const {
     currentBet,
@@ -539,12 +540,21 @@ export function computePreflopSqueezeOrThreeBetTarget(params: {
     botCurrentBet = 0,
     minRaiseTo,
     maxRaiseTo,
+    facingAllIn = false,
   } = params;
   const isOop = position === 'SB' || position === 'BB';
   const botTotalStack = botChips + botCurrentBet;
+  const currentBetBB = currentBet / Math.max(1, bigBlind);
+  const isDeepVsShortJam =
+    facingAllIn && currentBetBB <= 22 && botTotalStack >= currentBet * 2.4;
 
   let rawTarget: number;
-  if (callersCount >= 0.5) {
+  if (isDeepVsShortJam) {
+    // Isolating a short-stack all-in with a deep stack behind: use compact ~2.15x-2.35x sizing
+    // instead of 3.0x-3.8x so deep stacks don't needlessly over-shove 45-60 BB over a 10 BB jam.
+    const isoMult = (isOop ? 2.35 : 2.15) + (callersCount >= 0.5 ? 0.7 * callersCount : 0);
+    rawTarget = currentBet * isoMult + deadLimpersCount * bigBlind;
+  } else if (callersCount >= 0.5) {
     const mult = isOop ? 3.8 + 1.15 * callersCount : 3.2 + 1.0 * callersCount;
     rawTarget = currentBet * mult + deadLimpersCount * bigBlind;
   } else {
@@ -554,8 +564,9 @@ export function computePreflopSqueezeOrThreeBetTarget(params: {
   }
 
   const target = Math.min(maxRaiseTo, Math.max(minRaiseTo, rawTarget));
-  const isCommitShove =
-    target >= effectiveStack * 0.45 || target >= botTotalStack * 0.6 || target >= maxRaiseTo;
+  const isCommitShove = isDeepVsShortJam
+    ? target >= botTotalStack * 0.78 || target >= maxRaiseTo
+    : target >= effectiveStack * 0.55 || target >= botTotalStack * 0.7 || target >= maxRaiseTo;
   return {
     target: isCommitShove ? maxRaiseTo : target,
     isCommitShove,
@@ -1291,7 +1302,7 @@ export function chooseBotAction(
       const added = clamped - bot.currentBet;
       const remainingBehind = bot.chips - added;
       const resultingPot = Math.max(1, state.pot + added + Math.max(0, clamped - state.currentBet));
-      if (added >= bot.chips * 0.68 || remainingBehind <= resultingPot * 0.2) {
+      if (added >= bot.chips * 0.78 || remainingBehind <= resultingPot * 0.15) {
         return available.maxRaiseTo;
       }
     }
@@ -1658,8 +1669,9 @@ export function chooseBotAction(
       }
     }
 
-    // Squid Game preflop pressure overlay (survival-odds aware, steal-first instead of excessive limping, and Classic safe tightening)
-    if (bonusPressure.active) {
+    // 27/68 bounty overlay: only widen low-cost steals/3B when stacks are healthy (>18BB)
+    // so short stacks never blindly turn 72/68 bonus steals into reckless all-in shoves.
+    if (bonusPressure.active && effectiveStackBB > 18) {
       const posOpenScale =
         position === 'BTN' || position === 'CO' || position === 'SB'
           ? 1.15
@@ -1775,7 +1787,18 @@ export function chooseBotAction(
       // Final-hand survival odds override: when 0-squid player faces guaranteed massive penalty if they don't win THIS hand
       if (isLastChanceDesperate) {
         if (facingRaises === 0) {
-          const minDesperateOpen = squidPressure.bubbleRivalFolded || preStrength >= 0.25 ? 0.94 : 0.78;
+          const isLatePos =
+            position === 'BTN' || position === 'CO' || position === 'SB' || isHeadsUp;
+          const minDesperateOpen =
+            squidPressure.bubbleRivalFolded
+              ? 0.92
+              : isLatePos
+                ? preStrength >= 0.25 || isPlayableSpec
+                  ? 0.85
+                  : 0.58
+                : preStrength >= 0.34 || isPlayableSpec
+                  ? 0.68
+                  : 0.3;
           raiseFreq = Math.max(raiseFreq, minDesperateOpen);
           callFreq = Math.min(callFreq, Math.max(0, 1 - raiseFreq));
         } else if (!available.canCheck && facingRaises <= 2) {
@@ -1809,6 +1832,7 @@ export function chooseBotAction(
             botCurrentBet: bot.currentBet,
             minRaiseTo: available.minRaiseTo,
             maxRaiseTo: available.maxRaiseTo,
+            facingAllIn,
           })
         : null;
 
@@ -2038,27 +2062,32 @@ export function chooseBotAction(
     }
 
     if (r < raiseFreq) {
-      // 13-15BB unopened pots: mix min-raise (2.2BB) with shove instead of 100% blind jam
+      // 8-15BB unopened pots: prefer realistic 2.2BB min-raise steals/opens over 100% blind jams
+      // (reserve pure jams for <=7.5BB ultra-short stacks or occasional shove mixes).
       const isShortMinRaiseSpot =
         facingRaises === 0 &&
         limpersCount === 0 &&
-        effectiveStackBB > 12 &&
+        effectiveStackBB > 7.5 &&
         effectiveStackBB <= 15 &&
-        (((key === 'AA' || key === 'KK' || key === 'QQ') && r < raiseFreq * 0.65) ||
-          (position === 'BTN' && r < raiseFreq * 0.45));
+        (((key === 'AA' || key === 'KK' || key === 'QQ') && r < raiseFreq * 0.7) ||
+          (effectiveStackBB >= 10 && r < raiseFreq * 0.72) ||
+          (position === 'BTN' && r < raiseFreq * 0.55));
       if (isShortMinRaiseSpot) {
         return { type: 'raise', amount: snapBet(2.2 * state.bigBlind) };
       }
       if (
-        effectiveStackBB <= 15 ||
+        effectiveStackBB <= 7.5 ||
         facingRaises >= 4 ||
-        (facingRaises >= 3 && (effectiveStackBB < 140 || facingBetBB >= effectiveStackBB * 0.34)) ||
-        facingBetBB >= effectiveStackBB * 0.45
+        (facingRaises >= 3 && (effectiveStackBB < 80 || facingBetBB >= effectiveStackBB * 0.42)) ||
+        facingBetBB >= effectiveStackBB * 0.58
       ) {
         return { type: 'raise', amount: available.maxRaiseTo };
       }
-      if (facingRaises === 3 && effectiveStackBB >= 140) {
-        // Deep-stack non-all-in 5-bet (~2.2x facing 4-bet) instead of blind 200BB jam
+      if (effectiveStackBB <= 15 && facingRaises === 0) {
+        return { type: 'raise', amount: available.maxRaiseTo };
+      }
+      if (facingRaises === 3 && effectiveStackBB >= 80) {
+        // Non-all-in 5-bet (~2.2x facing 4-bet) instead of blind 80-200BB jam
         return {
           type: 'raise',
           amount: Math.min(available.maxRaiseTo, snapBet(state.currentBet * 2.2)),
@@ -2091,7 +2120,7 @@ export function chooseBotAction(
       return {
         type: 'raise',
         amount:
-          fourBetTarget >= effectiveStack * 0.48 || fourBetTarget >= botTotalStack * 0.58
+          fourBetTarget >= effectiveStack * 0.58 || fourBetTarget >= botTotalStack * 0.7
             ? available.maxRaiseTo
             : snapBet(fourBetTarget),
       };

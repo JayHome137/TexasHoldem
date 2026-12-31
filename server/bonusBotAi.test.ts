@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addPlayerToTable, applyPlayerAction, createTableState, startNewHand } from '../src/shared/pokerEngine';
-import { chooseBotAction, computeBonusHandBountyPressure } from './botAi';
+import { chooseBotAction, computeBonusHandBountyPressure, computePreflopSqueezeOrThreeBetTarget } from './botAi';
 import type { Card } from '../src/shared/types';
 
 function c(rank: Card['rank'], suit: Card['suit']): Card {
@@ -66,4 +66,57 @@ test('Bot AI opens 72o modestly on BTN when 27 bounty is active without spewing 
 
   assert.ok(raisesOn > raisesOff, `Expected 72o open rate with bounty (${raisesOn}%) > without (${raisesOff}%)`);
   assert.ok(raisesOn <= 55, `Expected balanced 72o open rate <= 55%, got ${raisesOn}%`);
+});
+
+test('Deep stack facing a short-stack all-in uses compact isolation raise instead of over-shoving 50+ BB', () => {
+  const res = computePreflopSqueezeOrThreeBetTarget({
+    currentBet: 20000, // 10 BB jam
+    bigBlind: 2000,
+    position: 'CO',
+    callersCount: 0,
+    deadLimpersCount: 0,
+    effectiveStack: 100000,
+    botChips: 115000,
+    botCurrentBet: 0,
+    minRaiseTo: 40000,
+    maxRaiseTo: 115000,
+    facingAllIn: true,
+  });
+  assert.equal(res.isCommitShove, false);
+  assert.ok(res.target >= 40000 && res.target <= 52000, `Expected compact isolation ~43k, got ${res.target}`);
+});
+
+test('Short-stack 10BB bots do not shove 72o solely for 27 bounty or jam 24o UTG in Squid desperation', () => {
+  const t = createTableState('BAI_SHORT', 1000, 2000, 20000, 30, true, false, {
+    squidGame: { enabled: true, mode: 'multi_n_plus_k', extraSquidsK: 3, bountyUnit: 'bb', bountyValue: 2 },
+    bonusGames: { enable27: true, bounty27Value: 5, bountyUnit: 'bb' },
+  });
+  for (let i = 0; i < 6; i++) {
+    addPlayerToTable(t, { id: `b${i}`, name: `B${i}`, isBot: true, botPersonality: 'balanced' });
+  }
+  startNewHand(t, () => 0.2);
+  t.dealerSeatIndex = 5;
+  t.smallBlindSeatIndex = 0;
+  t.bigBlindSeatIndex = 1;
+  t.currentTurnPlayerId = 'b2'; // UTG with 3 opponents behind + blinds
+  const utg = t.players.find((p) => p.id === 'b2')!;
+  utg.holeCards = [c(7, 'spades'), c(2, 'hearts')];
+  if (t.squidGame) {
+    t.squidGame.roundActive = true;
+    t.squidGame.participantIds = t.players.map((p) => p.id);
+    t.squidGame.counts = { b0: 1, b1: 1, b2: 0, b3: 1, b4: 1, b5: 1 };
+    t.squidGame.remainingSquids = 1;
+    t.squidGame.totalSquids = 9;
+    t.squidGame.squidsDealt = 8;
+    t.squidGame.unitChipValue = 4000;
+  }
+
+  let shoves = 0;
+  for (let i = 0; i < 100; i++) {
+    const act = chooseBotAction(t, 'b2', () => (i + 0.5) / 100);
+    if (act.type === 'raise' && (act.amount ?? 0) >= utg.chips + utg.currentBet) {
+      shoves++;
+    }
+  }
+  assert.ok(shoves <= 15, `Expected very few UTG 10BB 72o shoves (<=15%), got ${shoves}%`);
 });

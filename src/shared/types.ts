@@ -225,12 +225,7 @@ export interface SquidGameState {
 
 export type BonusBountyUnit = 'bb' | 'chips';
 
-export type BonusHandAwardKind =
-  | '27'
-  | '68'
-  | 'quads'
-  | 'straight_flush'
-  | 'royal_flush';
+export type BonusHandAwardKind = '27' | '68';
 
 export interface BonusGamesConfig {
   enable27: boolean;
@@ -238,11 +233,6 @@ export interface BonusGamesConfig {
   enable68: boolean;
   bounty68Value: number;
   bountyUnit: BonusBountyUnit;
-  bombHandEnabled: boolean;
-  bombHandUnit: BonusBountyUnit;
-  quadsValue: number;
-  straightFlushValue: number;
-  royalFlushValue: number;
 }
 
 export interface BonusBountyTransfer {
@@ -771,7 +761,6 @@ export interface RoomSummary {
   bonusGamesEnabled?: boolean;
   bounty27Enabled?: boolean;
   bounty68Enabled?: boolean;
-  bombHandEnabled?: boolean;
   startingChips: number;
   turnTimeoutSec: number;
   allowRebuy: boolean;

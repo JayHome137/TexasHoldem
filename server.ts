@@ -983,12 +983,10 @@ function toRoomSummary(
     squidGameExtraK: ctx.state.squidGame?.config.extraSquidsK,
     bonusGamesEnabled: Boolean(
       ctx.state.bonusGames?.config.enable27 ||
-        ctx.state.bonusGames?.config.enable68 ||
-        ctx.state.bonusGames?.config.bombHandEnabled,
+        ctx.state.bonusGames?.config.enable68,
     ),
     bounty27Enabled: Boolean(ctx.state.bonusGames?.config.enable27),
     bounty68Enabled: Boolean(ctx.state.bonusGames?.config.enable68),
-    bombHandEnabled: Boolean(ctx.state.bonusGames?.config.bombHandEnabled),
     startingChips: ctx.state.startingChips,
     turnTimeoutSec: ctx.state.turnTimeoutSec,
     allowRebuy: ctx.state.allowRebuy,
@@ -4422,7 +4420,7 @@ async function startServer() {
 
         if (msg.type === "update_bonus_games_settings") {
           if (!isRoomHost) {
-            sendJson(ws, { type: "error", message: "仅房主可调整 27/68 与炸弹设置" });
+            sendJson(ws, { type: "error", message: "仅房主可调整 27/68 赏金设置" });
             return;
           }
           const rawCfg =

@@ -1134,7 +1134,6 @@ export function TitleScreen({
                             {[
                               room.bounty27Enabled && '27',
                               room.bounty68Enabled && '68',
-                              room.bombHandEnabled && '炸弹奖',
                             ]
                               .filter(Boolean)
                               .join('/')}

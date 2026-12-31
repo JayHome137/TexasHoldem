@@ -30,7 +30,12 @@ import {
   type ResolvedPlayerAvatarProfile,
 } from '../shared/playerProfile';
 import { calculateHandOuts } from '../shared/outsCalculator';
-import { canPauseSoloBotTable, getMaxRebuyChips, resolveNextHandStarter } from '../shared/pokerEngine';
+import {
+  canPauseSoloBotTable,
+  getEffectiveRebuyTargetChips,
+  getMaxRebuyChips,
+  resolveNextHandStarter,
+} from '../shared/pokerEngine';
 import { resolveTableHotkeyAction } from '../shared/tableHotkeys';
 import {
   getHandOverviewStats,
@@ -772,19 +777,20 @@ export function PokerTable({
   const isSelfBusted =
     Boolean(selfPlayer) && selfPlayer!.chips < table.bigBlind && isSelfIdleForRebuy;
 
+  const effectiveRebuyTarget = getEffectiveRebuyTargetChips(table);
   const canTopUp =
     allowRebuy &&
     Boolean(selfPlayer) &&
-    selfPlayer!.chips < table.startingChips &&
+    selfPlayer!.chips < effectiveRebuyTarget &&
     isSelfIdleForRebuy;
 
   const canCustomRebuy =
     allowCustomRebuy && Boolean(selfPlayer) && isSelfIdleForRebuy;
 
   const customRebuyMin = Math.max(1, table.bigBlind);
-  const customRebuyMax = getMaxRebuyChips(table.startingChips);
+  const customRebuyMax = getMaxRebuyChips(effectiveRebuyTarget);
   const customRebuyPresets = useMemo(() => {
-    const base = table.startingChips;
+    const base = effectiveRebuyTarget;
     const raw = [
       Math.max(table.bigBlind * 10, Math.round(base * 0.5)),
       base,
@@ -794,7 +800,7 @@ export function PokerTable({
     return Array.from(
       new Set(raw.filter((v) => v >= customRebuyMin && v <= customRebuyMax))
     ).sort((a, b) => a - b);
-  }, [table.startingChips, table.bigBlind, customRebuyMin, customRebuyMax]);
+  }, [effectiveRebuyTarget, table.bigBlind, customRebuyMin, customRebuyMax]);
 
   const parsedCustomRebuyAdd = Math.floor(Number(customRebuyInput));
   const isCustomRebuyValidPreview =
@@ -807,7 +813,7 @@ export function PokerTable({
     setCustomRebuyError(null);
     const defaultAdd = Math.max(
       customRebuyMin,
-      Math.min(customRebuyMax, table.startingChips)
+      Math.min(customRebuyMax, effectiveRebuyTarget)
     );
     setCustomRebuyInput(String(defaultAdd));
     setCustomRebuyOpen((prev) => !prev);
@@ -1569,7 +1575,7 @@ export function PokerTable({
             return (
               <section
                 data-testid="bonus-games-hud-bar"
-                aria-label="27/68 与炸弹大牌奖励状态"
+                aria-label="27/68 赏金状态"
                 className="pointer-events-auto relative z-30 inline-flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-2xl sm:rounded-full border border-[#D4A853]/35 bg-[#12100B]/86 px-2.5 sm:px-3.5 py-1 text-[10.5px] sm:text-xs text-[#F0DFB3] backdrop-blur-md shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
               >
                 <button
@@ -1579,17 +1585,16 @@ export function PokerTable({
                     setBlindModalTab('bonus');
                     setBlindModalOpen(true);
                   }}
-                  title="查看或配置 27/68 与炸弹（四条/同花顺/皇同）奖励"
+                  title="查看或配置 27/68 赏金"
                   className="touch-manipulation inline-flex items-center gap-1.5 font-semibold hover:text-white transition-colors cursor-pointer"
                 >
                   <span>
                     {[
                       bg.config.enable27 && '27赏金',
                       bg.config.enable68 && '68赏金',
-                      bg.config.bombHandEnabled && '炸弹/同花顺/皇同',
                     ]
                       .filter(Boolean)
-                      .join(' · ') || '额外奖励'}
+                      .join(' · ') || '27/68 赏金'}
                   </span>
                 </button>
 
@@ -1600,8 +1605,7 @@ export function PokerTable({
                       data-testid={`bonus-award-pill-${aw.kind}`}
                       className="rounded border border-[#8CC9AA]/50 bg-[#0D2118]/90 px-1.5 py-0.5 font-medium text-[#A7F3D0] whitespace-nowrap"
                     >
-                      {aw.kind === '27' || aw.kind === '68' ? '🎯' : '💣'} {aw.winnerName} ·{' '}
-                      {aw.label} +{aw.totalPaid.toLocaleString()}
+                      🎯 {aw.winnerName} · {aw.label} +{aw.totalPaid.toLocaleString()}
                       {aw.forcedReveal ? ' · 亮牌' : ''}
                     </span>
                   ))}
@@ -1671,7 +1675,7 @@ export function PokerTable({
                           className="space-y-0.5"
                         >
                           <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                            <span>{aw.kind === '27' || aw.kind === '68' ? '🎯' : '💣'}</span>
+                            <span>🎯</span>
                             <span className="text-[#FDE68A]">
                               {aw.winnerName} 达成【{aw.label}】
                             </span>

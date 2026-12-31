@@ -549,7 +549,7 @@ export function BlindSettingsModal({
                 : 'text-[#87928C] hover:text-[#D5DDD8]'
             }`}
           >
-            <span>💣 27/68/炸弹</span>
+            <span>🎯 27/68 赏金</span>
             {isAnyBonusGameActive(table.bonusGames?.config) && (
               <span className="h-1.5 w-1.5 rounded-full bg-[#D4A853]" aria-hidden="true" />
             )}
@@ -1385,7 +1385,7 @@ export function BlindSettingsModal({
 
               {!isHost && (
                 <p className="text-[11px] text-[#838D88]">
-                  仅房主可开启、关闭或调整本桌 27/68 与炸弹玩法规则。
+                  仅房主可开启、关闭或调整本桌 27/68 赏金规则。
                 </p>
               )}
             </div>
