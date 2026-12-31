@@ -1327,7 +1327,7 @@ export function startNewHand(
     eligible = getSortedPlayers(state).filter((p) => p.chips > 0);
   }
 
-  const bombPotPlan = prepareBonusGamesForHandStart(state, eligible.length);
+  prepareBonusGamesForHandStart(state);
 
   state.handNumber += 1;
   state.phase = 'preflop';
@@ -1374,72 +1374,6 @@ export function startNewHand(
   state.dealerSeatIndex = dealer.seatIndex;
   state.smallBlindSeatIndex = sbPlayer.seatIndex;
   state.bigBlindSeatIndex = bbPlayer.seatIndex;
-
-  if (bombPotPlan.isBombPot && bombPotPlan.bombPotAnteChips > 0) {
-    // Bomb Pot: every eligible player posts fixed bomb pot contribution into main/side pots,
-    // skip preflop completely, and deal 3 flop cards directly (first actor left of Dealer).
-    for (const p of eligible) {
-      const actual = Math.min(p.chips, bombPotPlan.bombPotAnteChips);
-      if (actual <= 0) continue;
-      p.chips -= actual;
-      p.totalContributed += actual;
-      state.pot += actual;
-      if (p.chips === 0) {
-        p.allIn = true;
-        p.lastActionLabel = `炸弹全下 ${actual}`;
-      } else {
-        p.lastActionLabel = `炸弹底池 ${actual}`;
-      }
-      recordActionAndPot(state, {
-        playerId: p.id,
-        playerName: p.name,
-        actionType: 'ante',
-        actionLabel: p.lastActionLabel,
-        amountAdded: actual,
-        timestamp: now,
-      });
-    }
-
-    const inHandSorted = getSortedPlayers(state).filter((p) => p.inHand);
-    const sbIdx = inHandSorted.findIndex((p) => p.seatIndex === sbPlayer.seatIndex);
-    const dealOrder =
-      sbIdx >= 0
-        ? [...inHandSorted.slice(sbIdx), ...inHandSorted.slice(0, sbIdx)]
-        : inHandSorted;
-    for (let round = 0; round < 2; round++) {
-      for (const p of dealOrder) {
-        const card = state.deck.pop();
-        if (card) p.holeCards.push(card);
-      }
-    }
-
-    state.phase = 'flop';
-    state.currentBet = 0;
-    state.lastFullBet = 0;
-    state.minRaise = state.bigBlind;
-    dealCommunityCards(state, 3);
-    pushLog(
-      state,
-      `--- 第 ${state.handNumber} 局 💣 炸弹底池 (每人投入 ${bombPotPlan.bombPotAnteChips} · 跳过翻前直接发翻牌) ---`
-    );
-
-    const firstPostflopActor = findNextSeatPlayer(
-      state.players,
-      state.dealerSeatIndex,
-      (p) => p.inHand && !p.folded && !p.allIn
-    );
-    if (firstPostflopActor && countPlayersAbleToAct(state) >= 2) {
-      state.currentTurnPlayerId = firstPostflopActor.id;
-      state.turnDeadline = computeTurnDeadline(state, now);
-    } else if (options.stepAllIn) {
-      state.allInRunout = true;
-      state.currentTurnPlayerId = null;
-      state.turnDeadline = null;
-    } else {
-      runOutToShowdown(state, now);
-    }
-    return { ok: true };
-  }
 
   // Classic ante is posted by all active players before blinds
   const effectiveAnte = Math.max(0, Math.floor(state.ante ?? 0));

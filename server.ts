@@ -984,13 +984,10 @@ function toRoomSummary(
     bonusGamesEnabled: Boolean(
       ctx.state.bonusGames?.config.enable27 ||
         ctx.state.bonusGames?.config.enable68 ||
-        ctx.state.bonusGames?.config.bombPotEnabled ||
-        ctx.state.bonusGames?.config.bombHandEnabled ||
-        ctx.state.bonusGames?.isBombPotHand,
+        ctx.state.bonusGames?.config.bombHandEnabled,
     ),
     bounty27Enabled: Boolean(ctx.state.bonusGames?.config.enable27),
     bounty68Enabled: Boolean(ctx.state.bonusGames?.config.enable68),
-    bombPotEnabled: Boolean(ctx.state.bonusGames?.config.bombPotEnabled),
     bombHandEnabled: Boolean(ctx.state.bonusGames?.config.bombHandEnabled),
     startingChips: ctx.state.startingChips,
     turnTimeoutSec: ctx.state.turnTimeoutSec,

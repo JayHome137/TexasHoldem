@@ -12,8 +12,6 @@ import type {
   WinnerInfo,
 } from './types';
 
-export const BONUS_BOMB_EVERY_MIN = 2;
-export const BONUS_BOMB_EVERY_MAX = 50;
 const MAX_RECENT_BONUS_AWARDS = 10;
 
 export const DEFAULT_BONUS_GAMES_CONFIG: BonusGamesConfig = {
@@ -22,10 +20,6 @@ export const DEFAULT_BONUS_GAMES_CONFIG: BonusGamesConfig = {
   enable68: false,
   bounty68Value: 5,
   bountyUnit: 'bb',
-  bombPotEnabled: false,
-  bombPotEveryHands: 10,
-  bombPotUnit: 'bb',
-  bombPotValue: 2,
   bombHandEnabled: false,
   bombHandUnit: 'bb',
   quadsValue: 5,
@@ -83,21 +77,6 @@ export function sanitizeBonusGamesConfig(
     1000
   );
 
-  const bombPotEnabled =
-    typeof raw.bombPotEnabled === 'boolean' ? raw.bombPotEnabled : fallback.bombPotEnabled;
-  const rawEvery = Number(raw.bombPotEveryHands);
-  const bombPotEveryHands = Number.isFinite(rawEvery)
-    ? Math.max(BONUS_BOMB_EVERY_MIN, Math.min(BONUS_BOMB_EVERY_MAX, Math.floor(rawEvery)))
-    : fallback.bombPotEveryHands;
-  const bombPotUnit = sanitizeUnit(raw.bombPotUnit, fallback.bombPotUnit);
-  const bombPotValue = sanitizeBonusAmount(
-    raw.bombPotValue,
-    bombPotUnit,
-    bombPotUnit === fallback.bombPotUnit ? fallback.bombPotValue : 0,
-    2,
-    400
-  );
-
   const bombHandEnabled =
     typeof raw.bombHandEnabled === 'boolean' ? raw.bombHandEnabled : fallback.bombHandEnabled;
   const bombHandUnit = sanitizeUnit(raw.bombHandUnit, fallback.bombHandUnit);
@@ -129,10 +108,6 @@ export function sanitizeBonusGamesConfig(
     enable68,
     bounty68Value,
     bountyUnit,
-    bombPotEnabled,
-    bombPotEveryHands,
-    bombPotUnit,
-    bombPotValue,
     bombHandEnabled,
     bombHandUnit,
     quadsValue,
@@ -143,9 +118,7 @@ export function sanitizeBonusGamesConfig(
 
 export function isAnyBonusGameActive(config: BonusGamesConfig | null | undefined): boolean {
   if (!config) return false;
-  return Boolean(
-    config.enable27 || config.enable68 || config.bombPotEnabled || config.bombHandEnabled
-  );
+  return Boolean(config.enable27 || config.enable68 || config.bombHandEnabled);
 }
 
 export function areBonusGamesConfigsEqual(
@@ -158,10 +131,6 @@ export function areBonusGamesConfigsEqual(
     a.enable68 === b.enable68 &&
     a.bounty68Value === b.bounty68Value &&
     a.bountyUnit === b.bountyUnit &&
-    a.bombPotEnabled === b.bombPotEnabled &&
-    a.bombPotEveryHands === b.bombPotEveryHands &&
-    a.bombPotUnit === b.bombPotUnit &&
-    a.bombPotValue === b.bombPotValue &&
     a.bombHandEnabled === b.bombHandEnabled &&
     a.bombHandUnit === b.bombHandUnit &&
     a.quadsValue === b.quadsValue &&
@@ -205,9 +174,6 @@ export function createInitialBonusGamesState(
   return {
     config,
     pendingConfig: null,
-    isBombPotHand: false,
-    bombPotUnitChips: 0,
-    handsSinceLastBombPot: 0,
     lastAwards: [],
     recentAwards: [],
   };
@@ -227,12 +193,6 @@ export function formatBonusGamesSummary(
     const val = computeBonusChipValue(config.bountyUnit, config.bounty68Value, bigBlind);
     parts.push(`68赏金(${config.bountyUnit === 'bb' ? `${config.bounty68Value}BB` : val})`);
   }
-  if (config.bombPotEnabled) {
-    const val = computeBonusChipValue(config.bombPotUnit, config.bombPotValue, bigBlind);
-    parts.push(
-      `炸弹底池(每${config.bombPotEveryHands}手·${config.bombPotUnit === 'bb' ? `${config.bombPotValue}BB` : val})`
-    );
-  }
   if (config.bombHandEnabled) {
     const q = config.bombHandUnit === 'bb' ? `${config.quadsValue}BB` : `${config.quadsValue}`;
     const sf =
@@ -241,7 +201,7 @@ export function formatBonusGamesSummary(
         : `${config.straightFlushValue}`;
     const rf =
       config.bombHandUnit === 'bb' ? `${config.royalFlushValue}BB` : `${config.royalFlushValue}`;
-    parts.push(`炸弹牌型(四条${q}/同花顺${sf}/皇同${rf})`);
+    parts.push(`炸弹/大牌奖励(四条${q}/同花顺${sf}/皇同${rf})`);
   }
   return parts.join(' · ');
 }
@@ -270,9 +230,6 @@ export function updateBonusGamesSettings(
     state.bonusGames = {
       config: cloneBonusGamesConfig(DEFAULT_BONUS_GAMES_CONFIG),
       pendingConfig: null,
-      isBombPotHand: false,
-      bombPotUnitChips: 0,
-      handsSinceLastBombPot: 0,
       lastAwards: [],
       recentAwards: [],
     };
@@ -282,21 +239,15 @@ export function updateBonusGamesSettings(
   const isBetweenHands = state.phase === 'waiting' || state.phase === 'showdown';
 
   if (isBetweenHands) {
-    const wasBombEnabled = bg.config.bombPotEnabled;
     bg.config = nextConfig;
     bg.pendingConfig = null;
-    if (!nextConfig.bombPotEnabled) {
-      bg.handsSinceLastBombPot = 0;
-    } else if (!wasBombEnabled) {
-      bg.handsSinceLastBombPot = 0;
-    }
     if (isAnyBonusGameActive(nextConfig)) {
       pushBonusLog(
         state,
-        `🎉 房主已更新额外玩法（${formatBonusGamesSummary(nextConfig, state.bigBlind)}）`
+        `🎉 房主已更新额外奖励（${formatBonusGamesSummary(nextConfig, state.bigBlind)}）`
       );
     } else {
-      pushBonusLog(state, '🎉 房主已关闭 27/68 与炸弹玩法，恢复常规德州');
+      pushBonusLog(state, '🎉 房主已关闭 27/68 与炸弹/大牌奖励，恢复常规德州');
     }
     return { ok: true, queued: false };
   }
@@ -305,7 +256,7 @@ export function updateBonusGamesSettings(
     const hadPending = bg.pendingConfig !== null;
     bg.pendingConfig = null;
     if (hadPending) {
-      pushBonusLog(state, '🎉 已取消待生效的 27/68/炸弹玩法变更');
+      pushBonusLog(state, '🎉 已取消待生效的 27/68 与炸弹/大牌奖励变更');
     }
     return { ok: true, queued: false };
   }
@@ -314,63 +265,33 @@ export function updateBonusGamesSettings(
   pushBonusLog(
     state,
     isAnyBonusGameActive(nextConfig)
-      ? `🎉 已预约下局生效额外玩法（${formatBonusGamesSummary(nextConfig, state.bigBlind)}）`
-      : '🎉 已预约下局关闭 27/68 与炸弹玩法'
+      ? `🎉 已预约下局生效额外奖励（${formatBonusGamesSummary(nextConfig, state.bigBlind)}）`
+      : '🎉 已预约下局关闭 27/68 与炸弹/大牌奖励'
   );
   return { ok: true, queued: true };
 }
 
 /**
- * Promotes pending config at hand start and determines whether this hand is a Bomb Pot.
- * Updates handsSinceLastBombPot and resets per-hand award buffers.
+ * Promotes pending config at hand start and resets per-hand award buffers.
  */
-export function prepareBonusGamesForHandStart(
-  state: TableState,
-  eligibleCount: number
-): { isBombPot: boolean; bombPotAnteChips: number } {
+export function prepareBonusGamesForHandStart(state: TableState): void {
   const bg = state.bonusGames;
-  if (!bg) return { isBombPot: false, bombPotAnteChips: 0 };
+  if (!bg) return;
 
   if (bg.pendingConfig) {
-    const prevBombEnabled = bg.config.bombPotEnabled;
     bg.config = cloneBonusGamesConfig(bg.pendingConfig);
     bg.pendingConfig = null;
-    if (!bg.config.bombPotEnabled || !prevBombEnabled) {
-      bg.handsSinceLastBombPot = 0;
-    }
     if (isAnyBonusGameActive(bg.config)) {
       pushBonusLog(
         state,
-        `🎉 额外玩法新配置已生效（${formatBonusGamesSummary(bg.config, state.bigBlind)}）`
+        `🎉 额外奖励新配置已生效（${formatBonusGamesSummary(bg.config, state.bigBlind)}）`
       );
     } else {
-      pushBonusLog(state, '🎉 27/68 与炸弹玩法已按预约关闭');
+      pushBonusLog(state, '🎉 27/68 与炸弹/大牌奖励已按预约关闭');
     }
   }
 
-  bg.isBombPotHand = false;
-  bg.bombPotUnitChips = 0;
   bg.lastAwards = [];
-
-  if (!bg.config.bombPotEnabled || eligibleCount < 2) {
-    return { isBombPot: false, bombPotAnteChips: 0 };
-  }
-
-  const nextCounter = bg.handsSinceLastBombPot + 1;
-  if (nextCounter >= bg.config.bombPotEveryHands) {
-    const unitChips = computeBonusChipValue(
-      bg.config.bombPotUnit,
-      bg.config.bombPotValue,
-      state.bigBlind
-    );
-    bg.handsSinceLastBombPot = 0;
-    bg.isBombPotHand = true;
-    bg.bombPotUnitChips = unitChips;
-    return { isBombPot: true, bombPotAnteChips: unitChips };
-  }
-
-  bg.handsSinceLastBombPot = nextCounter;
-  return { isBombPot: false, bombPotAnteChips: 0 };
 }
 
 function getAwardLabel(kind: BonusHandAwardKind): string {
@@ -380,11 +301,11 @@ function getAwardLabel(kind: BonusHandAwardKind): string {
     case '68':
       return '68 杂色/同色';
     case 'quads':
-      return '四条炸弹';
+      return '炸弹（四条）';
     case 'straight_flush':
-      return '同花顺炸弹';
+      return '同花顺';
     case 'royal_flush':
-      return '皇家同花顺炸弹';
+      return '皇家同花顺';
   }
 }
 
@@ -475,13 +396,13 @@ function executeBonusAward(
   const emoji = kind === '27' || kind === '68' ? '🎯' : '💣';
   pushBonusLog(
     state,
-    `${emoji} ${winner.name} 达成【${report.label}】独赢主池，赢得赏金 +${totalPaid.toLocaleString()}${truncNote}${revealNote}`
+    `${emoji} ${winner.name} 达成【${report.label}】独赢主池，赢得奖励 +${totalPaid.toLocaleString()}${truncNote}${revealNote}`
   );
   return report;
 }
 
 /**
- * Resolves 27/68 bounties (fold-win & showdown) and Special-Hand Bomb bounties (showdown only)
+ * Resolves 27/68 bounties (fold-win & showdown) and Special-Hand Bomb bonuses (showdown only)
  * at the end of a poker hand. Strictly requires a sole Main-Pot winner and conserves total table chips.
  */
 export function processBonusGamesOnHandEnd(
@@ -547,7 +468,7 @@ export function processBonusGamesOnHandEnd(
     awards.push(executeBonusAward(state, winnerSeat, '68', unitVal, now, true));
   }
 
-  // 2) Special-Hand Bomb Bounties (showdown only — winner must reach showdown with 5 community cards)
+  // 2) Special-Hand Bomb Bonuses (showdown only — Four of a Kind / Straight Flush / Royal Flush)
   const nonFoldedCount = state.players.filter((p) => p.inHand && !p.folded).length;
   if (
     bg.config.bombHandEnabled &&

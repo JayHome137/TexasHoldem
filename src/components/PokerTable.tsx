@@ -1553,29 +1553,22 @@ export function PokerTable({
             );
           })()}
 
-          {/* Bonus Games Top Status Strip (27/68 bounties, Bomb Pot countdown/active banner, Bomb Hand awards) */}
+          {/* Bonus Games Top Status Strip (27/68 bounties & bomb/straight-flush/royal awards) */}
           {(() => {
             const bg = table.bonusGames;
             if (!bg) return null;
             const active = isAnyBonusGameActive(bg.config);
             const showAwards =
               bg.lastAwards.length > 0 && table.phase === 'showdown';
-            if (!active && !bg.isBombPotHand && !bg.pendingConfig && !showAwards) {
+            if (!active && !bg.pendingConfig && !showAwards) {
               return null;
             }
-            const handsLeft = bg.config.bombPotEnabled
-              ? Math.max(0, bg.config.bombPotEveryHands - bg.handsSinceLastBombPot)
-              : null;
 
             return (
               <section
                 data-testid="bonus-games-hud-bar"
-                aria-label="27/68 与炸弹玩法状态"
-                className={`pointer-events-auto relative z-30 inline-flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-2xl sm:rounded-full border px-2.5 sm:px-3.5 py-1 text-[10.5px] sm:text-xs backdrop-blur-md shadow-[0_6px_18px_rgba(0,0,0,0.45)] ${
-                  bg.isBombPotHand
-                    ? 'border-[#F59E0B]/70 bg-[#261607]/92 text-[#FDE68A]'
-                    : 'border-[#D4A853]/35 bg-[#12100B]/86 text-[#F0DFB3]'
-                }`}
+                aria-label="27/68 与炸弹大牌奖励状态"
+                className="pointer-events-auto relative z-30 inline-flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-2xl sm:rounded-full border border-[#D4A853]/35 bg-[#12100B]/86 px-2.5 sm:px-3.5 py-1 text-[10.5px] sm:text-xs text-[#F0DFB3] backdrop-blur-md shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
               >
                 <button
                   type="button"
@@ -1584,37 +1577,19 @@ export function PokerTable({
                     setBlindModalTab('bonus');
                     setBlindModalOpen(true);
                   }}
-                  title="查看或配置 27/68 与炸弹玩法"
+                  title="查看或配置 27/68 与炸弹（四条/同花顺/皇同）奖励"
                   className="touch-manipulation inline-flex items-center gap-1.5 font-semibold hover:text-white transition-colors cursor-pointer"
                 >
-                  {bg.isBombPotHand ? (
-                    <span data-testid="bomb-pot-active-banner" className="font-bold text-[#FDE68A]">
-                      💣 炸弹底池（跳过翻前 · 每人 {bg.bombPotUnitChips.toLocaleString()}）
-                    </span>
-                  ) : (
-                    <span>
-                      {[
-                        bg.config.enable27 && '27赏金',
-                        bg.config.enable68 && '68赏金',
-                        bg.config.bombHandEnabled && '炸弹牌型',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || '💣 炸弹底池'}
-                    </span>
-                  )}
+                  <span>
+                    {[
+                      bg.config.enable27 && '27赏金',
+                      bg.config.enable68 && '68赏金',
+                      bg.config.bombHandEnabled && '炸弹/同花顺/皇同',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || '额外奖励'}
+                  </span>
                 </button>
-
-                {!bg.isBombPotHand && bg.config.bombPotEnabled && handsLeft !== null && (
-                  <>
-                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.12]" />
-                    <span
-                      data-testid="bomb-pot-countdown"
-                      className="font-mono-num text-[10.5px] text-[#E8CF96] whitespace-nowrap"
-                    >
-                      💣 {handsLeft <= 1 ? '下局炸弹池' : `距炸弹池 ${handsLeft} 手`}
-                    </span>
-                  </>
-                )}
 
                 {showAwards &&
                   bg.lastAwards.map((aw) => (

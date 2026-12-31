@@ -153,59 +153,7 @@ test('68 suited and offsuit bounties work in fixed chips mode and split pots awa
   assert.equal(state.players.reduce((s, p) => s + p.chips, 0), preBountyChips);
 });
 
-test('Bomb Pot triggers every N hands, skips preflop to 3-card flop, handles short stacks and conserves chips', () => {
-  const state = createTableState('BP1', 50, 100, 1000, 30, true, false, {
-    bonusGames: {
-      bombPotEnabled: true,
-      bombPotEveryHands: 2,
-      bombPotUnit: 'bb',
-      bombPotValue: 4, // 400 chips
-    },
-  });
-  addPlayerToTable(state, { id: 'p1', name: 'P1', isBot: false });
-  addPlayerToTable(state, { id: 'p2', name: 'P2', isBot: false });
-  addPlayerToTable(state, { id: 'p3', name: 'P3', isBot: false });
-  const initialTotal = totalTableChips(state);
-
-  // Hand 1: normal preflop
-  assert.equal(startNewHand(state, () => 0.3).ok, true);
-  assert.equal(state.phase, 'preflop');
-  assert.equal(state.bonusGames?.isBombPotHand, false);
-  assert.equal(state.communityCards.length, 0);
-  while ((state.phase as string) !== 'showdown' && state.currentTurnPlayerId) {
-    applyPlayerAction(state, state.currentTurnPlayerId, { type: 'fold' });
-  }
-  assert.equal(totalTableChips(state), initialTotal);
-
-  // Hand 2: Bomb Pot! Short-stack P3 capped at 250 chips
-  const p3 = state.players.find((p) => p.id === 'p3')!;
-  const beforeShortAdjust = totalTableChips(state);
-  const diff = p3.chips - 250;
-  p3.chips = 250;
-  const expectedTotal = beforeShortAdjust - diff;
-
-  assert.equal(startNewHand(state, () => 0.4).ok, true);
-  assert.equal(state.bonusGames?.isBombPotHand, true);
-  assert.equal(state.phase, 'flop');
-  assert.equal(state.communityCards.length, 3);
-  assert.equal(state.currentBet, 0);
-  assert.equal(p3.allIn, true);
-  assert.equal(p3.chips, 0);
-  assert.equal(p3.totalContributed, 250);
-  // Check pot = 400 + 400 + 250 = 1050 and zero fake VPIP from forced bomb ante
-  assert.equal(state.pot, 1050);
-  assert.equal(state.currentHandVpipIds.length, 0);
-  assert.equal(totalTableChips(state), expectedTotal);
-
-  // Complete the hand by checking down
-  while (state.phase !== 'showdown' && state.currentTurnPlayerId) {
-    applyPlayerAction(state, state.currentTurnPlayerId, { type: 'check' });
-  }
-  assert.equal(state.phase, 'showdown');
-  assert.equal(totalTableChips(state), expectedTotal);
-});
-
-test('Special-hand bomb bounties pay Quads, Straight Flush, and ONLY Royal tier for Royal Flush, ignoring board quads', () => {
+test('Special-hand bomb bonuses pay Quads, Straight Flush, and ONLY Royal tier for Royal Flush, ignoring board quads', () => {
   const state = createTableState('BH1', 50, 100, 10000, 30, true, false, {
     bonusGames: {
       bombHandEnabled: true,

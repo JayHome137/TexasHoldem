@@ -1,9 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  BONUS_BOMB_EVERY_MAX,
-  BONUS_BOMB_EVERY_MIN,
-  computeBonusChipValue,
-} from '../shared/bonusGames';
+import { computeBonusChipValue } from '../shared/bonusGames';
 import type { BonusBountyUnit, BonusGamesConfig } from '../shared/types';
 
 function UnitRadioGroup({
@@ -158,8 +154,7 @@ export function BonusGamesConfigEditor({
       ? `= ${computeBonusChipValue(unit, val, safeBb).toLocaleString()} 筹码`
       : `固定 ${Math.round(val).toLocaleString()}`;
 
-  const anyEnabled =
-    value.enable27 || value.enable68 || value.bombPotEnabled || value.bombHandEnabled;
+  const anyEnabled = value.enable27 || value.enable68 || value.bombHandEnabled;
 
   return (
     <div
@@ -171,10 +166,10 @@ export function BonusGamesConfigEditor({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-xs font-semibold text-[#F5E4B8]">
-            🎯 27 / 68 赏金与 💣 炸弹玩法（可选）
+            🎯 27 / 68 赏金与 💣 炸弹（四条/同花顺/皇同）奖励（可选）
           </div>
           <div className="mt-0.5 text-[10.5px] text-[#838D88]">
-            杂色同色均算；仅独赢主池触发（含逼弃），筹码不足时自动截断确保全桌守恒
+            杂色同色均算；仅独赢主池触发，筹码不足时自动截断确保全桌守恒
           </div>
         </div>
         <span
@@ -285,76 +280,7 @@ export function BonusGamesConfigEditor({
         )}
       </div>
 
-      {/* 2. Bomb Pot */}
-      <div className="space-y-2 rounded border border-white/[0.07] bg-[#0C0F11]/80 p-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="flex items-center gap-2 text-[11px] font-medium text-[#E8EDE9] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              data-testid="bonus-bomb-pot-checkbox"
-              disabled={disabled}
-              checked={value.bombPotEnabled}
-              onChange={(e) => onChange({ ...value, bombPotEnabled: e.target.checked })}
-              className="h-3.5 w-3.5 accent-[#D4A853]"
-            />
-            <span>💣 炸弹底池（跳过翻前直接发 3 张翻牌）</span>
-          </label>
-          <UnitRadioGroup
-            name={`${radioPrefix}-bomb-pot-unit`}
-            value={value.bombPotUnit}
-            disabled={disabled || !value.bombPotEnabled}
-            testIdPrefix="bonus-bomb-pot"
-            onChange={(nextUnit) =>
-              onChange({
-                ...value,
-                bombPotUnit: nextUnit,
-                bombPotValue:
-                  nextUnit === 'chips'
-                    ? Math.max(10, Math.round(value.bombPotValue * safeBb))
-                    : Math.max(0.5, Math.min(200, Math.round((value.bombPotValue / safeBb) * 2) / 2 || 2)),
-              })
-            }
-          />
-        </div>
-        {value.bombPotEnabled && (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-[11px] text-[#B8C2BD]">
-            <div className="flex items-center gap-1.5">
-              <span>每隔</span>
-              <BonusNumInput
-                testId="bonus-bomb-every-input"
-                ariaLabel="炸弹底池间隔手数"
-                disabled={disabled}
-                value={value.bombPotEveryHands}
-                min={BONUS_BOMB_EVERY_MIN}
-                max={BONUS_BOMB_EVERY_MAX}
-                step={1}
-                integer
-                onCommit={(next) => onChange({ ...value, bombPotEveryHands: next })}
-              />
-              <span>手触发</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span>每人投入</span>
-              <BonusNumInput
-                testId="bonus-bomb-pot-value-input"
-                ariaLabel="炸弹底池每人投入"
-                disabled={disabled}
-                value={value.bombPotValue}
-                min={value.bombPotUnit === 'bb' ? 0.5 : 1}
-                max={value.bombPotUnit === 'bb' ? 200 : 1_000_000}
-                step={value.bombPotUnit === 'bb' ? 0.5 : 10}
-                integer={value.bombPotUnit === 'chips'}
-                onCommit={(next) => onChange({ ...value, bombPotValue: next })}
-              />
-              <span className="text-[10px] text-[#838D88]">
-                {value.bombPotUnit === 'bb' ? 'BB' : '码'}（{unitHint(value.bombPotUnit, value.bombPotValue)}）
-              </span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 3. Special-Hand Bomb Bounties */}
+      {/* 2. Special-Hand Bomb Bonuses (Quads / Straight Flush / Royal Flush) */}
       <div className="space-y-2 rounded border border-white/[0.07] bg-[#0C0F11]/80 p-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="flex items-center gap-2 text-[11px] font-medium text-[#E8EDE9] cursor-pointer select-none">
@@ -366,7 +292,7 @@ export function BonusGamesConfigEditor({
               onChange={(e) => onChange({ ...value, bombHandEnabled: e.target.checked })}
               className="h-3.5 w-3.5 accent-[#D4A853]"
             />
-            <span>💥 特殊牌型炸弹赏金（摊牌独赢主池触发）</span>
+            <span>💣 炸弹（四条）/ 同花顺 / 皇家同花顺奖励（摊牌独赢主池）</span>
           </label>
           <UnitRadioGroup
             name={`${radioPrefix}-bomb-hand-unit`}
@@ -393,7 +319,7 @@ export function BonusGamesConfigEditor({
             {[
               {
                 key: 'quadsValue' as const,
-                label: '四条',
+                label: '炸弹（四条）',
                 testId: 'bonus-quads-value-input',
                 val: value.quadsValue,
               },
@@ -422,7 +348,7 @@ export function BonusGamesConfigEditor({
                 </div>
                 <BonusNumInput
                   testId={item.testId}
-                  ariaLabel={`${item.label}赏金`}
+                  ariaLabel={`${item.label}奖励`}
                   disabled={disabled}
                   value={item.val}
                   min={value.bombHandUnit === 'bb' ? 0.5 : 1}

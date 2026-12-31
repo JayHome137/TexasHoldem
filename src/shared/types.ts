@@ -238,10 +238,6 @@ export interface BonusGamesConfig {
   enable68: boolean;
   bounty68Value: number;
   bountyUnit: BonusBountyUnit;
-  bombPotEnabled: boolean;
-  bombPotEveryHands: number;
-  bombPotUnit: BonusBountyUnit;
-  bombPotValue: number;
   bombHandEnabled: boolean;
   bombHandUnit: BonusBountyUnit;
   quadsValue: number;
@@ -277,9 +273,6 @@ export interface BonusHandAwardReport {
 export interface BonusGamesState {
   config: BonusGamesConfig;
   pendingConfig: BonusGamesConfig | null;
-  isBombPotHand: boolean;
-  bombPotUnitChips: number;
-  handsSinceLastBombPot: number;
   lastAwards: BonusHandAwardReport[];
   recentAwards: BonusHandAwardReport[];
 }
@@ -778,7 +771,6 @@ export interface RoomSummary {
   bonusGamesEnabled?: boolean;
   bounty27Enabled?: boolean;
   bounty68Enabled?: boolean;
-  bombPotEnabled?: boolean;
   bombHandEnabled?: boolean;
   startingChips: number;
   turnTimeoutSec: number;

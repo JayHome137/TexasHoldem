@@ -94,10 +94,14 @@ jobs:
             fi
 
             TAG_NOTE="$(git tag -l --format='%(contents)' "${TAG}" | sed '/^[[:space:]]*$/d' || true)"
+            TAG_NOTE_LINES="$(printf '%s\n' "${TAG_NOTE}" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
+            if [ "${TAG_NOTE_LINES}" -gt 1 ]; then
+              TAG_NOTE="$(printf '%s\n' "${TAG_NOTE}" | sed "1{/^\\(Release[[:space:]]\\+\\)\\?${TAG//./\\.}$/d}")"
+            fi
             {
               echo "## 更新说明 (${TAG})"
               echo ""
-              if [ -n "${TAG_NOTE}" ] && ! printf '%s\n' "${TAG_NOTE}" | grep -Eq "^(Release[[:space:]]+)?${TAG}$"; then
+              if [ -n "${TAG_NOTE}" ] && { [ "${TAG_NOTE_LINES}" -gt 1 ] || ! printf '%s\n' "${TAG_NOTE}" | grep -Eq "^(Release[[:space:]]+)?${TAG}$"; }; then
                 printf '%s\n' "${TAG_NOTE}"
               elif [ -n "${PREV_TAG}" ]; then
                 git log --no-merges --format='- %s' "${PREV_TAG}..${TAG}"
