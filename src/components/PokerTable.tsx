@@ -224,6 +224,7 @@ export function PokerTable({
   const [blindModalTab, setBlindModalTab] = useState<SettingsTab>('blinds');
   const [handoffModalOpen, setHandoffModalOpen] = useState(false);
   const [squidSettlementOpen, setSquidSettlementOpen] = useState(false);
+  const [dismissedRuleAlertHand, setDismissedRuleAlertHand] = useState<number | null>(null);
   const [boardCollapsed, setBoardCollapsed] = useState(false);
   const [showPersonalOuts, setShowPersonalOuts] = useState<boolean>(() => {
     try {
@@ -303,6 +304,7 @@ export function PokerTable({
     setBlindModalTab('blinds');
     setHandoffModalOpen(false);
     setSquidSettlementOpen(false);
+    setDismissedRuleAlertHand(null);
     setCustomRebuyOpen(false);
     setCustomRebuyError(null);
     setCustomRebuyInput(String(table.startingChips));
@@ -1613,6 +1615,163 @@ export function PokerTable({
                   </>
                 )}
               </section>
+            );
+          })()}
+
+          {/* Prominent Showdown Rule Reveal & Chip Deduction Alert Banner */}
+          {(() => {
+            if (table.phase !== 'showdown' || dismissedRuleAlertHand === table.handNumber) {
+              return null;
+            }
+            const bonusAwards = table.bonusGames?.lastAwards ?? [];
+            const sg = table.squidGame;
+            const squidAward =
+              sg?.lastAward &&
+              sg.lastAward.handNumber === table.handNumber &&
+              (sg.lastAward.awarded || sg.lastAward.forcedReveal)
+                ? sg.lastAward
+                : null;
+            const squidSettlement =
+              sg?.lastSettlement &&
+              sg.lastSettlement.settledAtHandNumber === table.handNumber &&
+              !sg.lastSettlement.allSafe
+                ? sg.lastSettlement
+                : null;
+
+            if (bonusAwards.length === 0 && !squidAward && !squidSettlement) {
+              return null;
+            }
+
+            const hasDeduction = bonusAwards.length > 0 || Boolean(squidSettlement);
+            const mySettlementRow = squidSettlement?.players.find(
+              (pl) => pl.playerId === myPlayerId
+            );
+
+            return (
+              <div
+                role="alert"
+                data-testid="rule-deduction-alert"
+                className={`pointer-events-auto relative z-40 mt-1 w-full max-w-lg rounded-xl border px-3.5 py-2.5 backdrop-blur-md shadow-[0_14px_34px_rgba(0,0,0,0.62)] ${
+                  hasDeduction
+                    ? 'border-[#F59E0B]/70 bg-[#1B1207]/94 text-[#FEF3C7]'
+                    : 'border-[#F472B6]/55 bg-[#190D16]/92 text-[#FCE7F3]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-1.5 text-xs">
+                    {bonusAwards.map((aw) => {
+                      const myTransfer = aw.transfers.find(
+                        (t) => t.fromPlayerId === myPlayerId
+                      );
+                      const iWon = aw.winnerId === myPlayerId;
+                      return (
+                        <div
+                          key={aw.id}
+                          data-testid={`rule-deduction-item-${aw.kind}`}
+                          className="space-y-0.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                            <span>{aw.kind === '27' || aw.kind === '68' ? '🎯' : '💣'}</span>
+                            <span className="text-[#FDE68A]">
+                              {aw.winnerName} 达成【{aw.label}】
+                            </span>
+                            <span className="rounded border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#FDE68A]">
+                              已展示手牌
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                            {iWon ? (
+                              <span className="font-bold text-[#6EE7B7]">
+                                你共获赔 +{aw.totalPaid.toLocaleString()} 筹码（向 {aw.transfers.length} 名玩家收取）
+                              </span>
+                            ) : myTransfer && myTransfer.paidAmount > 0 ? (
+                              <span className="font-bold text-[#FCA5A5]">
+                                你已被扣费 -{myTransfer.paidAmount.toLocaleString()} 筹码
+                                {myTransfer.truncated ? '（短码截断）' : ''}
+                              </span>
+                            ) : (
+                              <span className="text-[#E7DEC8]">
+                                其余 {aw.transfers.length} 名参与者每人扣费 {aw.unitChipValue.toLocaleString()} 筹码
+                              </span>
+                            )}
+                            {!iWon && (
+                              <span className="font-mono-num text-[#BFA982]">
+                                赢家实收 +{aw.totalPaid.toLocaleString()}
+                              </span>
+                            )}
+                            {aw.anyTruncated && (
+                              <span className="text-[10px] text-[#FDBA74]">含筹码不足截断</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {squidAward && (
+                      <div
+                        data-testid="rule-squid-reveal-item"
+                        className="flex flex-wrap items-center gap-1.5 text-[11.5px]"
+                      >
+                        <span aria-hidden="true">🦑</span>
+                        <span className="font-semibold text-[#FBCFE8]">
+                          {squidAward.awardedPlayerName}
+                          {squidAward.awarded
+                            ? ` 收池获 ${squidAward.awardedCount ?? 1} 条鱿鱼`
+                            : ' 收池赢下底池'}
+                        </span>
+                        <span className="rounded border border-[#F472B6]/45 bg-[#F472B6]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#FCE7F3]">
+                          已默认亮牌
+                        </span>
+                        {squidAward.tierUnlocked && (
+                          <span className="font-bold text-[#FDE68A]">
+                            全量 {squidAward.tierMultiplier}x 翻倍！
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {squidSettlement && (
+                      <div
+                        data-testid="rule-squid-settlement-item"
+                        className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-white/[0.1] pt-1 text-[11px]"
+                      >
+                        <span className="font-semibold text-[#FBCFE8]">
+                          🦑 第 {squidSettlement.roundNumber} 轮鱿鱼结算扣费：
+                        </span>
+                        {mySettlementRow && mySettlementRow.actualNet < 0 ? (
+                          <span className="font-bold text-[#FCA5A5]">
+                            你已被扣费 -{Math.abs(mySettlementRow.actualNet).toLocaleString()} 筹码
+                          </span>
+                        ) : mySettlementRow && mySettlementRow.actualNet > 0 ? (
+                          <span className="font-bold text-[#6EE7B7]">
+                            你共获赔 +{mySettlementRow.actualNet.toLocaleString()} 筹码
+                          </span>
+                        ) : (
+                          <span className="text-[#E7DEC8]">
+                            总扣费赔付 {squidSettlement.totalTransferred.toLocaleString()} 筹码
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSquidSettlementOpen(true)}
+                          className="rounded border border-[#D4A853]/50 bg-[#D4A853]/16 px-1.5 py-0.5 text-[10px] font-semibold text-[#F5E4B8] hover:bg-[#D4A853]/28 cursor-pointer"
+                        >
+                          查看战报
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-label="关闭规则扣费提示"
+                    onClick={() => setDismissedRuleAlertHand(table.handNumber)}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#9CA3AF] hover:bg-white/[0.08] hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
             );
           })()}
 

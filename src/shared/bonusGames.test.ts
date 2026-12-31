@@ -200,10 +200,13 @@ test('Special-hand bomb bonuses pay Quads, Straight Flush, and ONLY Royal tier f
   let awards = processBonusGamesOnHandEnd(state, Date.now());
   assert.equal(awards.length, 1);
   assert.equal(awards[0].kind, 'royal_flush');
+  assert.equal(awards[0].forcedReveal, true);
+  assert.equal(state.players[0].revealed, true);
   assert.equal(awards[0].totalPaid, 4000);
   assert.equal(state.players.reduce((s, p) => s + p.chips, 0), preBountyChips);
 
   // Straight Flush: 10 BB = 1000 * 2 = 2000
+  state.players[0].revealed = false;
   state.communityCards = [
     c(6, 'hearts'),
     c(7, 'hearts'),
@@ -215,6 +218,8 @@ test('Special-hand bomb bonuses pay Quads, Straight Flush, and ONLY Royal tier f
   awards = processBonusGamesOnHandEnd(state, Date.now());
   assert.equal(awards.length, 1);
   assert.equal(awards[0].kind, 'straight_flush');
+  assert.equal(awards[0].forcedReveal, true);
+  assert.equal(state.players[0].revealed, true);
   assert.equal(awards[0].totalPaid, 2000);
 
   // Board Quads won by kicker: must NOT trigger Quads bomb bounty!
@@ -230,6 +235,7 @@ test('Special-hand bomb bonuses pay Quads, Straight Flush, and ONLY Royal tier f
   assert.equal(awards.length, 0);
 
   // True hole-card Quads: 5 BB = 500 * 2 = 1000
+  state.players[0].revealed = false;
   state.communityCards = [
     c(9, 'spades'),
     c(9, 'hearts'),
@@ -241,6 +247,8 @@ test('Special-hand bomb bonuses pay Quads, Straight Flush, and ONLY Royal tier f
   awards = processBonusGamesOnHandEnd(state, Date.now());
   assert.equal(awards.length, 1);
   assert.equal(awards[0].kind, 'quads');
+  assert.equal(awards[0].forcedReveal, true);
+  assert.equal(state.players[0].revealed, true);
   assert.equal(awards[0].totalPaid, 1000);
   assert.equal(state.players.reduce((s, p) => s + p.chips, 0), preBountyChips);
 });

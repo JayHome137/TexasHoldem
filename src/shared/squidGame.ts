@@ -303,6 +303,25 @@ function pushSquidLog(state: TableState, message: string): void {
   }
 }
 
+function forceRevealSquidWinner(state: TableState, winnerId: string): void {
+  const winnerSeat = state.players.find((p) => p.id === winnerId);
+  if (winnerSeat && winnerSeat.holeCards.length === 2) {
+    winnerSeat.revealed = true;
+  }
+  for (let i = state.handHistory.length - 1; i >= 0; i--) {
+    const rec = state.handHistory[i];
+    if (rec.handNumber !== state.handNumber) continue;
+    const snap = rec.players.find((p) => p.id === winnerId);
+    if (snap) {
+      snap.revealed = true;
+      if (winnerSeat && winnerSeat.holeCards.length === 2) {
+        snap.holeCards = [...winnerSeat.holeCards];
+      }
+    }
+    break;
+  }
+}
+
 export function updateSquidGameSettings(
   state: TableState,
   rawConfig: Partial<SquidGameConfig> | null,
@@ -872,7 +891,8 @@ export function processSquidGameOnHandEnd(
     } else {
       const prevCount = sg.counts[soleWinner.playerId] ?? 0;
       if (sg.config.mode === 'classic_n_minus_1' && prevCount >= 1) {
-        // Classic N-1: max 1 squid per player
+        // Classic N-1: max 1 squid per player, still reveal the pot winner's hole cards by default
+        forceRevealSquidWinner(state, soleWinner.playerId);
         sg.carryoverSquids = 0;
         sg.lastAward = {
           handNumber: state.handNumber,
@@ -886,10 +906,11 @@ export function processSquidGameOnHandEnd(
           carryoverAfter: 0,
           newCount: prevCount,
           tierMultiplier: 1,
+          forcedReveal: true,
         };
         pushSquidLog(
           state,
-          `🦑 ${soleWinner.playerName} 已有鱿鱼（安全），本手不发新鱿鱼（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
+          `🦑 ${soleWinner.playerName} 已有鱿鱼（安全），本手不发新鱿鱼 · 已默认亮牌（剩余 ${sg.remainingSquids}/${sg.totalSquids}）`
         );
       } else {
         const isMulti = sg.config.mode === 'multi_n_plus_k';
@@ -925,22 +946,9 @@ export function processSquidGameOnHandEnd(
           }
         }
 
-        // Mandatory show cards on acquiring player's 1st and 3rd squid of the round (N+3 & N+4)
-        const forcedReveal =
-          isMulti && ((prevCount < 1 && newCount >= 1) || (prevCount < 3 && newCount >= 3));
-        if (forcedReveal) {
-          const winnerSeat = state.players.find((p) => p.id === soleWinner.playerId);
-          if (winnerSeat && !winnerSeat.revealed) {
-            winnerSeat.revealed = true;
-          }
-          for (let i = state.handHistory.length - 1; i >= 0; i--) {
-            const rec = state.handHistory[i];
-            if (rec.handNumber !== state.handNumber) continue;
-            const snap = rec.players.find((p) => p.id === soleWinner.playerId);
-            if (snap) snap.revealed = true;
-            break;
-          }
-        }
+        // Default Squid Game rule: every sole pot winner must reveal hole cards to the table
+        const forcedReveal = true;
+        forceRevealSquidWinner(state, soleWinner.playerId);
 
         sg.lastAward = {
           handNumber: state.handNumber,
@@ -962,7 +970,7 @@ export function processSquidGameOnHandEnd(
 
         const multBadge = newMult > 1 ? ` · ${newMult}x` : '';
         const tierAlert = tierUnlocked ? ` 🔥 全量 ${newMult}x 翻倍！` : '';
-        const revealText = forcedReveal ? ' · 须强制亮牌' : '';
+        const revealText = forcedReveal ? ' · 已默认亮牌' : '';
         const gainText = firstPotDouble
           ? pendingCarry > 0
             ? `首局双倍+滚存独揽 ${awardCount} 条鱿鱼（`

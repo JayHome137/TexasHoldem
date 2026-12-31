@@ -330,8 +330,8 @@ export function SquidConfigEditor({
                       </div>
                       <div className="mt-0.5 text-[10px] leading-snug opacity-80">
                         {k === 3
-                          ? '首局得2条 · 3/5/7翻倍 · 1/3强制亮牌'
-                          : '首尾各2条 · 3/5/7/9最高16x · 1/3亮牌'}
+                          ? '首局得2条 · 3/5/7翻倍 · 收池默认亮牌'
+                          : '首尾各2条 · 3/5/7/9最高16x · 收池默认亮牌'}
                       </div>
                     </button>
                   );

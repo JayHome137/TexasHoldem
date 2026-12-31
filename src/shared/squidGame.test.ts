@@ -145,6 +145,8 @@ test('Classic N-1 single squid: max 1 per player, already-safe win deals 0, last
   assert.equal(state.squidGame?.counts.p1, 1);
   assert.equal(state.squidGame?.lastAward?.awarded, false);
   assert.equal(state.squidGame?.lastAward?.reason, 'already_safe');
+  assert.equal(state.squidGame?.lastAward?.forcedReveal, true);
+  assert.equal(state.players.find((p) => p.id === 'p1')!.revealed, true);
 
   // Hand 3: p2 wins -> gets squid #2 (remaining 1/3)
   playHandToSoleWinner(state, 'p2', 3000);
@@ -284,12 +286,12 @@ test('Multi-Squid N+4 7-squid sweep awards 2 on first & last pot (badge count = 
   assert.equal(state.squidGame?.lastAward?.forcedReveal, true);
   assert.equal(state.players.find((p) => p.id === 'p1')!.revealed, true);
 
-  // Hand 3: p1 gets 1 more -> 4 squids -> NOT forced reveal
+  // Hand 3: p1 gets 1 more -> 4 squids -> default rule forces reveal for every Squid pot winner
   playHandToSoleWinner(state, 'p1', 3000);
   assert.equal(state.squidGame?.counts.p1, 4);
   assert.equal(state.squidGame?.remainingSquids, 3);
-  assert.equal(state.squidGame?.lastAward?.forcedReveal, undefined);
-  assert.equal(state.players.find((p) => p.id === 'p1')!.revealed, false);
+  assert.equal(state.squidGame?.lastAward?.forcedReveal, true);
+  assert.equal(state.players.find((p) => p.id === 'p1')!.revealed, true);
 
   // Hand 4: p1 gets 1 more -> 5 squids (remaining 2/7) -> 4x tier
   playHandToSoleWinner(state, 'p1', 4000);

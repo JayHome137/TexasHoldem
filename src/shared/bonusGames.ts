@@ -483,21 +483,21 @@ export function processBonusGamesOnHandEnd(
         bg.config.royalFlushValue,
         state.bigBlind
       );
-      awards.push(executeBonusAward(state, winnerSeat, 'royal_flush', unitVal, now, false));
+      awards.push(executeBonusAward(state, winnerSeat, 'royal_flush', unitVal, now, true));
     } else if (ev.category === 8 && ev.score > boardEval.score) {
       const unitVal = computeBonusChipValue(
         bg.config.bombHandUnit,
         bg.config.straightFlushValue,
         state.bigBlind
       );
-      awards.push(executeBonusAward(state, winnerSeat, 'straight_flush', unitVal, now, false));
+      awards.push(executeBonusAward(state, winnerSeat, 'straight_flush', unitVal, now, true));
     } else if (ev.category === 7 && boardEval.category < 7) {
       const unitVal = computeBonusChipValue(
         bg.config.bombHandUnit,
         bg.config.quadsValue,
         state.bigBlind
       );
-      awards.push(executeBonusAward(state, winnerSeat, 'quads', unitVal, now, false));
+      awards.push(executeBonusAward(state, winnerSeat, 'quads', unitVal, now, true));
     }
   }
 

@@ -406,7 +406,7 @@ export function BonusGamesConfigEditor({
               {formatAmountWithChips(value.bombHandUnit, value.quadsValue)} / 同花顺{' '}
               {formatAmountWithChips(value.bombHandUnit, value.straightFlushValue)} / 皇家同花顺{' '}
               {formatAmountWithChips(value.bombHandUnit, value.royalFlushValue)}
-              。皇家同花顺仅按最高档赔付（不与同花顺叠加），排除公牌自带四条靠踢脚赢池；筹码不足时按剩余可用筹码截断，确保全桌守恒。
+              。赢家须强制亮牌；皇家同花顺仅按最高档赔付（不与同花顺叠加），排除公牌自带四条靠踢脚赢池；筹码不足时按剩余可用筹码截断，确保全桌守恒。
             </p>
           </>
         )}
