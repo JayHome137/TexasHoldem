@@ -119,11 +119,13 @@ import {
   isBotStrategyMode,
 } from "./src/shared/botPersonalities";
 import { updateSquidGameSettings } from "./src/shared/squidGame";
+import { updateBonusGamesSettings } from "./src/shared/bonusGames";
 import { UpdateManager, loadServerBuildInfo } from "./server/updateManager";
 import { DeviceHandoffManager, isValidSeatPin } from "./server/deviceHandoff";
 import type {
   AnteMode,
   BlindScheduleConfig,
+  BonusGamesConfig,
   BotChatStatus,
   BotFillMode,
   BotPersonalityName,
@@ -658,6 +660,7 @@ function createCustomRoom(params: {
   anteMode?: AnteMode;
   blindSchedule?: Partial<BlindScheduleConfig> | null;
   squidGame?: Partial<SquidGameConfig> | null;
+  bonusGames?: Partial<BonusGamesConfig> | null;
   startingChips?: number;
   turnTimeoutSec?: number;
   allowRebuy?: boolean;
@@ -744,6 +747,7 @@ function createCustomRoom(params: {
         anteMode: params.anteMode,
         blindSchedule: params.blindSchedule,
         squidGame: params.squidGame,
+        bonusGames: params.bonusGames,
         allowCustomRebuy: params.allowCustomRebuy,
         hideBotPersonality: Boolean(params.hideBotPersonality),
         defaultBotStrategyMode: isBotStrategyMode(params.defaultBotStrategyMode)
@@ -977,6 +981,17 @@ function toRoomSummary(
     ),
     squidGameMode: ctx.state.squidGame?.config.mode,
     squidGameExtraK: ctx.state.squidGame?.config.extraSquidsK,
+    bonusGamesEnabled: Boolean(
+      ctx.state.bonusGames?.config.enable27 ||
+        ctx.state.bonusGames?.config.enable68 ||
+        ctx.state.bonusGames?.config.bombPotEnabled ||
+        ctx.state.bonusGames?.config.bombHandEnabled ||
+        ctx.state.bonusGames?.isBombPotHand,
+    ),
+    bounty27Enabled: Boolean(ctx.state.bonusGames?.config.enable27),
+    bounty68Enabled: Boolean(ctx.state.bonusGames?.config.enable68),
+    bombPotEnabled: Boolean(ctx.state.bonusGames?.config.bombPotEnabled),
+    bombHandEnabled: Boolean(ctx.state.bonusGames?.config.bombHandEnabled),
     startingChips: ctx.state.startingChips,
     turnTimeoutSec: ctx.state.turnTimeoutSec,
     allowRebuy: ctx.state.allowRebuy,
@@ -2521,6 +2536,7 @@ async function startServer() {
       anteMode,
       blindSchedule,
       squidGame,
+      bonusGames,
       startingChips,
       turnTimeoutSec,
       allowRebuy,
@@ -2546,6 +2562,10 @@ async function startServer() {
       squidGame:
         squidGame && typeof squidGame === "object"
           ? (squidGame as Partial<SquidGameConfig>)
+          : undefined,
+      bonusGames:
+        bonusGames && typeof bonusGames === "object"
+          ? (bonusGames as Partial<BonusGamesConfig>)
           : undefined,
       startingChips,
       turnTimeoutSec:
@@ -3277,6 +3297,10 @@ async function startServer() {
             squidGame:
               msg.squidGame && typeof msg.squidGame === "object"
                 ? msg.squidGame
+                : undefined,
+            bonusGames:
+              msg.bonusGames && typeof msg.bonusGames === "object"
+                ? msg.bonusGames
                 : undefined,
             startingChips:
               typeof msg.startingChips === "number"
@@ -4394,6 +4418,19 @@ async function startServer() {
             });
             return;
           }
+          broadcastRoomState(ctx);
+          broadcastRoomsList();
+          return;
+        }
+
+        if (msg.type === "update_bonus_games_settings") {
+          if (!isRoomHost) {
+            sendJson(ws, { type: "error", message: "仅房主可调整 27/68 与炸弹设置" });
+            return;
+          }
+          const rawCfg =
+            msg.config && typeof msg.config === "object" ? msg.config : null;
+          updateBonusGamesSettings(ctx.state, rawCfg);
           broadcastRoomState(ctx);
           broadcastRoomsList();
           return;

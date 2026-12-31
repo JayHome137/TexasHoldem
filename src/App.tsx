@@ -1445,6 +1445,7 @@ export default function App() {
       anteMode?: import("./shared/types").AnteMode;
       blindSchedule?: Partial<import("./shared/types").BlindScheduleConfig> | null;
       squidGame?: Partial<import("./shared/types").SquidGameConfig> | null;
+      bonusGames?: Partial<import("./shared/types").BonusGamesConfig> | null;
       startingChips: number;
       turnTimeoutSec: number;
       allowRebuy?: boolean;
@@ -2194,6 +2195,12 @@ export default function App() {
             onUpdateSquidGameSettings={(config) =>
               sendWs({
                 type: "update_squid_game_settings",
+                config,
+              })
+            }
+            onUpdateBonusGamesSettings={(config) =>
+              sendWs({
+                type: "update_bonus_games_settings",
                 config,
               })
             }

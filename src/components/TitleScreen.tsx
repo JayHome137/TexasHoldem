@@ -19,17 +19,20 @@ import type {
   BlindScheduleConfig,
   BlindScheduleMode,
   BlindSchedulePreset,
+  BonusGamesConfig,
   LeaderboardEntry,
   RoomSummary,
   SquidGameConfig,
 } from '../shared/types';
 import { DEFAULT_SQUID_GAME_CONFIG, cloneSquidConfig } from '../shared/squidGame';
+import { DEFAULT_BONUS_GAMES_CONFIG, cloneBonusGamesConfig, isAnyBonusGameActive } from '../shared/bonusGames';
 import { useAuth } from '../context/AuthContext';
 import type { PersonalCenterTab } from './PersonalCenterModal';
 import { LobbyHandoffModal } from './LobbyHandoffModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import { SeatEntryModal } from './SeatEntryModal';
 import { SquidConfigEditor } from './SquidConfigEditor';
+import { BonusGamesConfigEditor } from './BonusGamesConfigEditor';
 
 interface TitleScreenProps {
   initialName: string;
@@ -65,6 +68,7 @@ interface TitleScreenProps {
     anteMode?: AnteMode;
     blindSchedule?: Partial<BlindScheduleConfig> | null;
     squidGame?: Partial<SquidGameConfig> | null;
+    bonusGames?: Partial<BonusGamesConfig> | null;
     startingChips: number;
     turnTimeoutSec: number;
     allowRebuy?: boolean;
@@ -157,9 +161,14 @@ export function TitleScreen({
   const [hideBotPersonality, setHideBotPersonality] = useState<boolean>(false);
   const [scheduleMode, setScheduleMode] = useState<BlindScheduleMode>('off');
   const [schedulePreset, setSchedulePreset] = useState<Exclude<BlindSchedulePreset, 'custom'>>('standard');
+  const [scheduleIntervalMinInput, setScheduleIntervalMinInput] = useState('');
+  const [scheduleIntervalHandsInput, setScheduleIntervalHandsInput] = useState('');
   const [anteMode, setAnteMode] = useState<AnteMode>('none');
   const [squidConfig, setSquidConfig] = useState<SquidGameConfig>(() =>
     cloneSquidConfig(DEFAULT_SQUID_GAME_CONFIG)
+  );
+  const [bonusConfig, setBonusConfig] = useState<BonusGamesConfig>(() =>
+    cloneBonusGamesConfig(DEFAULT_BONUS_GAMES_CONFIG)
   );
   const [creating, setCreating] = useState(false);
 
@@ -235,6 +244,22 @@ export function TitleScreen({
     const safeTurnTimeout =
       turnTimeoutSec <= 0 ? 0 : Math.max(10, Math.min(180, Math.floor(Number(turnTimeoutSec) || 30)));
     try {
+      const parsedIntervalMin = Number(scheduleIntervalMinInput.trim());
+      const customIntervalSec =
+        scheduleMode === 'time' &&
+        scheduleIntervalMinInput.trim() !== '' &&
+        Number.isFinite(parsedIntervalMin) &&
+        parsedIntervalMin > 0
+          ? Math.max(30, Math.min(3600, Math.round(parsedIntervalMin * 60)))
+          : undefined;
+      const parsedIntervalHands = Number(scheduleIntervalHandsInput.trim());
+      const customIntervalHands =
+        scheduleMode === 'hands' &&
+        scheduleIntervalHandsInput.trim() !== '' &&
+        Number.isFinite(parsedIntervalHands) &&
+        parsedIntervalHands > 0
+          ? Math.max(2, Math.min(100, Math.floor(parsedIntervalHands)))
+          : undefined;
       const blindSchedule: Partial<BlindScheduleConfig> | null =
         scheduleMode === 'off'
           ? null
@@ -243,6 +268,8 @@ export function TitleScreen({
               preset: schedulePreset,
               anteMode,
               autoRebuyBots: allowRebuy,
+              ...(customIntervalSec !== undefined ? { intervalSec: customIntervalSec } : {}),
+              ...(customIntervalHands !== undefined ? { intervalHands: customIntervalHands } : {}),
             };
       const effectiveAnte =
         scheduleMode !== 'off' || anteMode === 'none'
@@ -258,6 +285,7 @@ export function TitleScreen({
         anteMode,
         blindSchedule,
         squidGame: squidConfig.enabled ? squidConfig : null,
+        bonusGames: isAnyBonusGameActive(bonusConfig) ? bonusConfig : null,
         startingChips: safeStarting,
         turnTimeoutSec: safeTurnTimeout,
         allowRebuy,
@@ -273,8 +301,11 @@ export function TitleScreen({
         setHideBotPersonality(false);
         setScheduleMode('off');
         setSchedulePreset('standard');
+        setScheduleIntervalMinInput('');
+        setScheduleIntervalHandsInput('');
         setAnteMode('none');
         setSquidConfig(cloneSquidConfig(DEFAULT_SQUID_GAME_CONFIG));
+        setBonusConfig(cloneBonusGamesConfig(DEFAULT_BONUS_GAMES_CONFIG));
         setCreateOpen(false);
         openSeatModalForRoom(created.roomId, created.tableName);
       }
@@ -836,27 +867,118 @@ export function TitleScreen({
                   ))}
                 </div>
                 {scheduleMode !== 'off' && (
-                  <div className="grid grid-cols-3 gap-1.5 pt-0.5">
-                    {(
-                      [
-                        { id: 'standard', label: '标准 SNG' },
-                        { id: 'turbo', label: '快速 Turbo' },
-                        { id: 'hyper', label: '超快 Hyper' },
-                      ] as const
-                    ).map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setSchedulePreset(p.id)}
-                        className={`touch-manipulation h-7 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
-                          schedulePreset === p.id
-                            ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
-                            : 'border-white/[0.1] bg-[#080A0B] text-[#949E99] hover:text-white'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
+                  <div className="space-y-2 pt-0.5">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'standard', label: '标准 SNG' },
+                          { id: 'turbo', label: '快速 Turbo' },
+                          { id: 'hyper', label: '超快 Hyper' },
+                        ] as const
+                      ).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setSchedulePreset(p.id)}
+                          className={`touch-manipulation h-7 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
+                            schedulePreset === p.id
+                              ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
+                              : 'border-white/[0.1] bg-[#080A0B] text-[#949E99] hover:text-white'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {scheduleMode === 'time' ? (
+                      <div className="space-y-1.5 rounded border border-white/[0.06] bg-[#050708]/80 px-2.5 py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <label
+                            htmlFor="create-blind-interval-min"
+                            className="text-[#A1ABA6]"
+                          >
+                            升盲周期（分钟，选填）
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              id="create-blind-interval-min"
+                              data-testid="create-blind-interval-min"
+                              type="number"
+                              min={0.5}
+                              max={60}
+                              step="any"
+                              placeholder={
+                                schedulePreset === 'standard'
+                                  ? '默认 5'
+                                  : schedulePreset === 'turbo'
+                                    ? '默认 3'
+                                    : '默认 1.5'
+                              }
+                              value={scheduleIntervalMinInput}
+                              onChange={(e) => setScheduleIntervalMinInput(e.target.value)}
+                              className="font-mono-num h-7 w-20 rounded border border-white/[0.12] bg-[#080A0B] px-2 text-center text-xs text-[#F5E4B8] placeholder:text-[10px] placeholder:text-[#5E6863] focus:border-[#D4A853] focus:outline-none"
+                            />
+                            <span className="text-[#7D8782]">分钟</span>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {[1, 3, 5, 10, 15].map((minVal) => (
+                            <button
+                              key={minVal}
+                              type="button"
+                              onClick={() => setScheduleIntervalMinInput(String(minVal))}
+                              className={`touch-manipulation font-mono-num h-6 rounded border px-2 text-[10px] transition-colors cursor-pointer ${
+                                Number(scheduleIntervalMinInput) === minVal
+                                  ? 'border-[#34D399]/70 bg-[#34D399]/16 text-[#A7F3D0]'
+                                  : 'border-white/[0.08] bg-[#080A0B] text-[#8E9893] hover:text-white'
+                              }`}
+                            >
+                              {minVal}分
+                            </button>
+                          ))}
+                          {scheduleIntervalMinInput.trim() !== '' && (
+                            <button
+                              type="button"
+                              onClick={() => setScheduleIntervalMinInput('')}
+                              className="touch-manipulation h-6 rounded px-1.5 text-[10px] text-[#7D8782] hover:text-white cursor-pointer"
+                            >
+                              恢复默认
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-white/[0.06] bg-[#050708]/80 px-2.5 py-2 text-[11px]">
+                        <label
+                          htmlFor="create-blind-interval-hands"
+                          className="text-[#A1ABA6]"
+                        >
+                          升盲周期（手数，选填）
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            id="create-blind-interval-hands"
+                            data-testid="create-blind-interval-hands"
+                            type="number"
+                            min={2}
+                            max={100}
+                            step={1}
+                            placeholder={
+                              schedulePreset === 'standard'
+                                ? '默认 10'
+                                : schedulePreset === 'turbo'
+                                  ? '默认 6'
+                                  : '默认 4'
+                            }
+                            value={scheduleIntervalHandsInput}
+                            onChange={(e) => setScheduleIntervalHandsInput(e.target.value)}
+                            className="font-mono-num h-7 w-20 rounded border border-white/[0.12] bg-[#080A0B] px-2 text-center text-xs text-[#F5E4B8] placeholder:text-[10px] placeholder:text-[#5E6863] focus:border-[#D4A853] focus:outline-none"
+                          />
+                          <span className="text-[#7D8782]">手</span>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
                 <div className="grid grid-cols-3 gap-1.5 pt-0.5">
@@ -894,6 +1016,14 @@ export function TitleScreen({
                 bigBlind={Math.max(2, Math.floor(Number(customBb) || 20))}
                 compact
                 onChange={setSquidConfig}
+              />
+
+              <BonusGamesConfigEditor
+                value={bonusConfig}
+                bigBlind={Math.max(2, Math.floor(Number(customBb) || 20))}
+                compact
+                radioPrefix="create-bonus"
+                onChange={setBonusConfig}
               />
 
               <label
@@ -970,7 +1100,7 @@ export function TitleScreen({
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#8D9792]">
                       <span className="font-mono-num">
                         盲注 {room.smallBlind}/{room.bigBlind}
-                        {room.anteMode && room.anteMode !== 'none' && room.ante && room.ante > 0
+                        {room.anteMode && room.anteMode !== 'none' && (room.ante ?? 0) > 0
                           ? ` (${room.anteMode === 'bb_ante' ? 'BBA' : 'A'}${room.ante})`
                           : ''}
                       </span>
@@ -991,6 +1121,24 @@ export function TitleScreen({
                             {room.squidGameMode === 'classic_n_minus_1'
                               ? 'N-1'
                               : `N+${room.squidGameExtraK ?? 3}`}
+                          </span>
+                        </>
+                      )}
+                      {room.bonusGamesEnabled && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            data-testid={`room-bonus-badge-${room.roomId}`}
+                            className="text-[#F5E4B8] font-medium"
+                          >
+                            {[
+                              room.bounty27Enabled && '27',
+                              room.bounty68Enabled && '68',
+                              room.bombPotEnabled && '炸弹池',
+                              room.bombHandEnabled && '炸弹牌',
+                            ]
+                              .filter(Boolean)
+                              .join('/')}
                           </span>
                         </>
                       )}

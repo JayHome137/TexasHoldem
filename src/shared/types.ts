@@ -223,6 +223,67 @@ export interface SquidGameState {
   lastSettlement: SquidSettlementReport | null;
 }
 
+export type BonusBountyUnit = 'bb' | 'chips';
+
+export type BonusHandAwardKind =
+  | '27'
+  | '68'
+  | 'quads'
+  | 'straight_flush'
+  | 'royal_flush';
+
+export interface BonusGamesConfig {
+  enable27: boolean;
+  bounty27Value: number;
+  enable68: boolean;
+  bounty68Value: number;
+  bountyUnit: BonusBountyUnit;
+  bombPotEnabled: boolean;
+  bombPotEveryHands: number;
+  bombPotUnit: BonusBountyUnit;
+  bombPotValue: number;
+  bombHandEnabled: boolean;
+  bombHandUnit: BonusBountyUnit;
+  quadsValue: number;
+  straightFlushValue: number;
+  royalFlushValue: number;
+}
+
+export interface BonusBountyTransfer {
+  fromPlayerId: string;
+  fromPlayerName: string;
+  toPlayerId: string;
+  toPlayerName: string;
+  owedAmount: number;
+  paidAmount: number;
+  truncated: boolean;
+}
+
+export interface BonusHandAwardReport {
+  id: string;
+  handNumber: number;
+  timestamp: number;
+  kind: BonusHandAwardKind;
+  label: string;
+  winnerId: string;
+  winnerName: string;
+  unitChipValue: number;
+  totalPaid: number;
+  anyTruncated: boolean;
+  forcedReveal?: boolean;
+  transfers: BonusBountyTransfer[];
+}
+
+export interface BonusGamesState {
+  config: BonusGamesConfig;
+  pendingConfig: BonusGamesConfig | null;
+  isBombPotHand: boolean;
+  bombPotUnitChips: number;
+  handsSinceLastBombPot: number;
+  lastAwards: BonusHandAwardReport[];
+  recentAwards: BonusHandAwardReport[];
+}
+
 export interface TablePlayer {
   id: string;
   name: string;
@@ -552,6 +613,7 @@ export interface TableState {
   antePot?: number;
   blindEscalation?: BlindEscalationState | null;
   squidGame?: SquidGameState | null;
+  bonusGames?: BonusGamesState | null;
   startingChips: number;
   allowRebuy: boolean;
   allowCustomRebuy?: boolean;
@@ -639,6 +701,7 @@ export interface ClientTableView {
   anteMode?: AnteMode;
   blindEscalation?: BlindEscalationState | null;
   squidGame?: SquidGameState | null;
+  bonusGames?: BonusGamesState | null;
   startingChips: number;
   allowRebuy: boolean;
   allowCustomRebuy?: boolean;
@@ -712,6 +775,11 @@ export interface RoomSummary {
   squidGameEnabled?: boolean;
   squidGameMode?: SquidGameMode;
   squidGameExtraK?: number;
+  bonusGamesEnabled?: boolean;
+  bounty27Enabled?: boolean;
+  bounty68Enabled?: boolean;
+  bombPotEnabled?: boolean;
+  bombHandEnabled?: boolean;
   startingChips: number;
   turnTimeoutSec: number;
   allowRebuy: boolean;
@@ -790,6 +858,7 @@ export type ClientWsMessage =
       anteMode?: AnteMode;
       blindSchedule?: Partial<BlindScheduleConfig> | null;
       squidGame?: Partial<SquidGameConfig> | null;
+      bonusGames?: Partial<BonusGamesConfig> | null;
       startingChips?: number;
       turnTimeoutSec?: number;
       allowRebuy?: boolean;
@@ -845,6 +914,10 @@ export type ClientWsMessage =
   | {
       type: 'update_squid_game_settings';
       config: Partial<SquidGameConfig> | null;
+    }
+  | {
+      type: 'update_bonus_games_settings';
+      config: Partial<BonusGamesConfig> | null;
     }
   | { type: 'send_chat'; text: string }
   | { type: 'ping' };

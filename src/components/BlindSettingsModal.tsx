@@ -6,6 +6,7 @@ import type {
   BlindScheduleConfig,
   BlindScheduleMode,
   BlindSchedulePreset,
+  BonusGamesConfig,
   BotChatStatus,
   ClientPlayerView,
   ClientTableView,
@@ -18,7 +19,14 @@ import {
   cloneSquidConfig,
   formatSquidConfigSummary,
 } from '../shared/squidGame';
+import {
+  DEFAULT_BONUS_GAMES_CONFIG,
+  cloneBonusGamesConfig,
+  formatBonusGamesSummary,
+  isAnyBonusGameActive,
+} from '../shared/bonusGames';
 import { SquidConfigEditor } from './SquidConfigEditor';
+import { BonusGamesConfigEditor } from './BonusGamesConfigEditor';
 
 export interface BotChatConfigRequest {
   enabled: boolean;
@@ -27,7 +35,7 @@ export interface BotChatConfigRequest {
   testConnection?: boolean;
 }
 
-export type SettingsTab = 'blinds' | 'squid' | 'companion';
+export type SettingsTab = 'blinds' | 'squid' | 'bonus' | 'companion';
 
 interface BlindSettingsModalProps {
   open: boolean;
@@ -50,6 +58,7 @@ interface BlindSettingsModalProps {
     allowCustomRebuy?: boolean;
   }) => void;
   onUpdateSquidGameSettings?: (config: Partial<SquidGameConfig> | null) => void;
+  onUpdateBonusGamesSettings?: (config: Partial<BonusGamesConfig> | null) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
   onConfigureBotChat?: (
     params: BotChatConfigRequest
@@ -149,6 +158,7 @@ export function BlindSettingsModal({
   onToggleMute,
   onSave,
   onUpdateSquidGameSettings,
+  onUpdateBonusGamesSettings,
   onToggleBotAutoReveal,
   onConfigureBotChat,
   onClose,
@@ -160,6 +170,12 @@ export function BlindSettingsModal({
     )
   );
   const [squidDirty, setSquidDirty] = useState(false);
+  const [bonusDraft, setBonusDraft] = useState<BonusGamesConfig>(() =>
+    cloneBonusGamesConfig(
+      table.bonusGames?.pendingConfig ?? table.bonusGames?.config ?? DEFAULT_BONUS_GAMES_CONFIG
+    )
+  );
+  const [bonusDirty, setBonusDirty] = useState(false);
   const [sbInput, setSbInput] = useState(
     String(table.pendingBlinds?.smallBlind ?? table.smallBlind)
   );
@@ -221,6 +237,12 @@ export function BlindSettingsModal({
       )
     );
     setSquidDirty(false);
+    setBonusDraft(
+      cloneBonusGamesConfig(
+        table.bonusGames?.pendingConfig ?? table.bonusGames?.config ?? DEFAULT_BONUS_GAMES_CONFIG
+      )
+    );
+    setBonusDirty(false);
     setSbInput(String(table.pendingBlinds?.smallBlind ?? table.smallBlind));
     setBbInput(String(table.pendingBlinds?.bigBlind ?? table.bigBlind));
     setAnteMode(table.anteMode ?? 'none');
@@ -265,6 +287,16 @@ export function BlindSettingsModal({
       )
     );
   }, [open, isHost, squidDirty, table.squidGame?.config, table.squidGame?.pendingConfig]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (isHost && bonusDirty) return;
+    setBonusDraft(
+      cloneBonusGamesConfig(
+        table.bonusGames?.pendingConfig ?? table.bonusGames?.config ?? DEFAULT_BONUS_GAMES_CONFIG
+      )
+    );
+  }, [open, isHost, bonusDirty, table.bonusGames?.config, table.bonusGames?.pendingConfig]);
 
   useEffect(() => {
     if (!open) return;
@@ -502,6 +534,27 @@ export function BlindSettingsModal({
             )}
             {activeTab === 'squid' && (
               <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#F472B6]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'bonus'}
+            data-testid="settings-tab-bonus"
+            onClick={() => setActiveTab('bonus')}
+            className={`relative pb-2.5 font-medium transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+              activeTab === 'bonus'
+                ? 'text-[#F5E4B8]'
+                : 'text-[#87928C] hover:text-[#D5DDD8]'
+            }`}
+          >
+            <span>💣 27/68/炸弹</span>
+            {isAnyBonusGameActive(table.bonusGames?.config) && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[#D4A853]" aria-hidden="true" />
+            )}
+            {activeTab === 'bonus' && (
+              <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D4A853]" />
             )}
           </button>
 
@@ -773,7 +826,7 @@ export function BlindSettingsModal({
                           type="number"
                           min={scheduleMode === 'hands' ? 2 : 30}
                           max={scheduleMode === 'hands' ? 100 : 3600}
-                          step={scheduleMode === 'hands' ? 1 : 30}
+                          step={1}
                           disabled={!isHost || isReconnecting}
                           value={scheduleMode === 'hands' ? intervalHands : intervalSecInput}
                           onChange={(e) => {
@@ -855,6 +908,36 @@ export function BlindSettingsModal({
                     </span>
                     <span className="mt-0.5 block text-[11px] text-[#838D88]">
                       开启后玩家补码时可自行填写追加金额（与现有筹码相加，最低 1 BB，单次最高为初始筹码的 5 倍）
+                    </span>
+                  </span>
+                </label>
+              </section>
+            )}
+
+            {onToggleBotAutoReveal && (
+              <section className="rounded-lg border border-white/[0.08] bg-[#080A0B]/70 px-3.5 py-2.5">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    data-testid="settings-blinds-bot-auto-reveal-checkbox"
+                    disabled={!isHost || isReconnecting}
+                    checked={Boolean(table.botAutoReveal)}
+                    onChange={(e) => onToggleBotAutoReveal(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#D4A853] cursor-pointer disabled:opacity-50"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2 text-xs font-medium text-[#E8EDE9]">
+                      <span>一局结束后 AI 陪练自动亮牌</span>
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          table.botAutoReveal ? 'text-[#8CC9AA]' : 'text-[#7D8882]'
+                        }`}
+                      >
+                        {table.botAutoReveal ? '已开启' : '已关闭'}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-[#838D88]">
+                      开启后每手牌结束时，本手所有 AI 陪练自动展示底牌（实时生效，方便复盘）
                     </span>
                   </span>
                 </label>
@@ -1269,6 +1352,71 @@ export function BlindSettingsModal({
           </div>
         )}
 
+        {/* Tab: 27/68 & Bomb Games */}
+        {activeTab === 'bonus' && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!isHost || isReconnecting || !onUpdateBonusGamesSettings) return;
+              onUpdateBonusGamesSettings(bonusDraft);
+              setBonusDirty(false);
+              onClose();
+            }}
+            className="flex flex-1 min-h-0 flex-col"
+          >
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
+              {table.bonusGames?.pendingConfig && (
+                <div className="rounded-md border border-[#D4A853]/35 bg-[#D4A853]/10 px-3.5 py-2 text-xs text-[#F5E4B8]">
+                  已预约下局生效：
+                  {formatBonusGamesSummary(table.bonusGames.pendingConfig, table.bigBlind)}
+                </div>
+              )}
+
+              <BonusGamesConfigEditor
+                value={bonusDraft}
+                bigBlind={table.bigBlind}
+                disabled={!isHost || isReconnecting}
+                radioPrefix="modal-bonus"
+                onChange={(next) => {
+                  setBonusDirty(true);
+                  setBonusDraft(next);
+                }}
+              />
+
+              {!isHost && (
+                <p className="text-[11px] text-[#838D88]">
+                  仅房主可开启、关闭或调整本桌 27/68 与炸弹玩法规则。
+                </p>
+              )}
+            </div>
+
+            {isHost && onUpdateBonusGamesSettings && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] bg-[#090B0C] px-4 py-3 sm:px-5 sm:py-3.5 shrink-0">
+                <span className="text-[11px] text-[#7D8882]">
+                  {isBetweenHands ? '保存后立即生效' : '保存后将于下局生效'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="h-8 rounded-md border border-white/[0.12] px-3.5 text-xs text-[#C6D0CB] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="save-bonus-settings-btn"
+                    disabled={isReconnecting}
+                    className="h-8 rounded-md bg-[#D4A853] px-4 text-xs font-semibold text-[#0F1210] hover:bg-[#E1B968] disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    {isBetweenHands ? '保存设置' : '预约下局生效'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
+        )}
+
         {/* Tab: Squid Game Settings */}
         {activeTab === 'squid' && (
           <form
@@ -1277,6 +1425,12 @@ export function BlindSettingsModal({
               if (!isHost || isReconnecting || !onUpdateSquidGameSettings) return;
               onUpdateSquidGameSettings(squidDraft);
               setSquidDirty(false);
+    setBonusDraft(
+      cloneBonusGamesConfig(
+        table.bonusGames?.pendingConfig ?? table.bonusGames?.config ?? DEFAULT_BONUS_GAMES_CONFIG
+      )
+    );
+    setBonusDirty(false);
               onClose();
             }}
             className="flex flex-1 min-h-0 flex-col"

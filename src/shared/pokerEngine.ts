@@ -42,6 +42,13 @@ import {
   rebindSquidPlayerId,
   startSquidRoundIfNeeded,
 } from './squidGame';
+import {
+  createInitialBonusGamesState,
+  prepareBonusGamesForHandStart,
+  processBonusGamesOnHandEnd,
+  rebindBonusGamesPlayerId,
+} from './bonusGames';
+import type { BonusGamesConfig } from './types';
 
 export const STARTING_CHIPS = 2000;
 export const MAX_REBUY_MULTIPLIER = 5;
@@ -285,6 +292,7 @@ export function createTableState(
     anteMode?: AnteMode;
     blindSchedule?: Partial<BlindScheduleConfig> | null;
     squidGame?: Partial<SquidGameConfig> | null;
+    bonusGames?: Partial<BonusGamesConfig> | null;
     allowCustomRebuy?: boolean;
     hideBotPersonality?: boolean;
     defaultBotStrategyMode?: BotStrategyMode;
@@ -326,6 +334,7 @@ export function createTableState(
     antePot: 0,
     blindEscalation,
     squidGame: createInitialSquidGameState(extra?.squidGame),
+    bonusGames: createInitialBonusGamesState(extra?.bonusGames),
     startingChips: safeStarting,
     allowRebuy: allowRebuy !== false,
     allowCustomRebuy: allowRebuy !== false && extra?.allowCustomRebuy !== false,
@@ -924,6 +933,7 @@ export function rebindPlayerIdInTable(
     }
   }
   rebindSquidPlayerId(state.squidGame, oldPlayerId, newPlayerId);
+  rebindBonusGamesPlayerId(state.bonusGames, oldPlayerId, newPlayerId);
   return true;
 }
 
@@ -1317,6 +1327,8 @@ export function startNewHand(
     eligible = getSortedPlayers(state).filter((p) => p.chips > 0);
   }
 
+  const bombPotPlan = prepareBonusGamesForHandStart(state, eligible.length);
+
   state.handNumber += 1;
   state.phase = 'preflop';
   state.allInRunout = false;
@@ -1362,6 +1374,72 @@ export function startNewHand(
   state.dealerSeatIndex = dealer.seatIndex;
   state.smallBlindSeatIndex = sbPlayer.seatIndex;
   state.bigBlindSeatIndex = bbPlayer.seatIndex;
+
+  if (bombPotPlan.isBombPot && bombPotPlan.bombPotAnteChips > 0) {
+    // Bomb Pot: every eligible player posts fixed bomb pot contribution into main/side pots,
+    // skip preflop completely, and deal 3 flop cards directly (first actor left of Dealer).
+    for (const p of eligible) {
+      const actual = Math.min(p.chips, bombPotPlan.bombPotAnteChips);
+      if (actual <= 0) continue;
+      p.chips -= actual;
+      p.totalContributed += actual;
+      state.pot += actual;
+      if (p.chips === 0) {
+        p.allIn = true;
+        p.lastActionLabel = `炸弹全下 ${actual}`;
+      } else {
+        p.lastActionLabel = `炸弹底池 ${actual}`;
+      }
+      recordActionAndPot(state, {
+        playerId: p.id,
+        playerName: p.name,
+        actionType: 'ante',
+        actionLabel: p.lastActionLabel,
+        amountAdded: actual,
+        timestamp: now,
+      });
+    }
+
+    const inHandSorted = getSortedPlayers(state).filter((p) => p.inHand);
+    const sbIdx = inHandSorted.findIndex((p) => p.seatIndex === sbPlayer.seatIndex);
+    const dealOrder =
+      sbIdx >= 0
+        ? [...inHandSorted.slice(sbIdx), ...inHandSorted.slice(0, sbIdx)]
+        : inHandSorted;
+    for (let round = 0; round < 2; round++) {
+      for (const p of dealOrder) {
+        const card = state.deck.pop();
+        if (card) p.holeCards.push(card);
+      }
+    }
+
+    state.phase = 'flop';
+    state.currentBet = 0;
+    state.lastFullBet = 0;
+    state.minRaise = state.bigBlind;
+    dealCommunityCards(state, 3);
+    pushLog(
+      state,
+      `--- 第 ${state.handNumber} 局 💣 炸弹底池 (每人投入 ${bombPotPlan.bombPotAnteChips} · 跳过翻前直接发翻牌) ---`
+    );
+
+    const firstPostflopActor = findNextSeatPlayer(
+      state.players,
+      state.dealerSeatIndex,
+      (p) => p.inHand && !p.folded && !p.allIn
+    );
+    if (firstPostflopActor && countPlayersAbleToAct(state) >= 2) {
+      state.currentTurnPlayerId = firstPostflopActor.id;
+      state.turnDeadline = computeTurnDeadline(state, now);
+    } else if (options.stepAllIn) {
+      state.allInRunout = true;
+      state.currentTurnPlayerId = null;
+      state.turnDeadline = null;
+    } else {
+      runOutToShowdown(state, now);
+    }
+    return { ok: true };
+  }
 
   // Classic ante is posted by all active players before blinds
   const effectiveAnte = Math.max(0, Math.floor(state.ante ?? 0));
@@ -2072,6 +2150,7 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
   }
 
   processSquidGameOnHandEnd(state, now);
+  processBonusGamesOnHandEnd(state, now);
 
   state.nextHandAt =
     state.autoNextHandEnabled && canStartHand(state)
@@ -2583,6 +2662,7 @@ export function sanitizeTableForPlayer(
     anteMode: state.anteMode ?? 'none',
     blindEscalation: state.blindEscalation ?? null,
     squidGame: state.squidGame ?? null,
+    bonusGames: state.bonusGames ?? null,
     startingChips: state.startingChips,
     allowRebuy: state.allowRebuy,
     allowCustomRebuy: state.allowRebuy && state.allowCustomRebuy !== false,

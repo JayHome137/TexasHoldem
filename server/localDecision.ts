@@ -37,9 +37,19 @@ export function localTask(
         lastSettlement: null,
       }
     : null;
+  const bonusGames = state.bonusGames
+    ? {
+        ...state.bonusGames,
+        config: { ...state.bonusGames.config },
+        pendingConfig: null,
+        lastAwards: [],
+        recentAwards: [],
+      }
+    : null;
   const visible: TableState = {
     ...state, deck: [], winners: [], handHistory: [], actionLog: [], playerStats: {},
     squidGame,
+    bonusGames,
     players: state.players.map(p => p.id === id ? { ...p } : { ...p, name: '', holeCards: [] }),
     currentHandActions: state.currentHandActions.map(a => ({...a, playerName: ''})),
     currentPotTimeline: state.currentPotTimeline.slice(),

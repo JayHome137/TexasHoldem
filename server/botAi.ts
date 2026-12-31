@@ -5,6 +5,11 @@ import { evaluateBestHand } from '../src/shared/handEvaluator';
 import { priorBarrels } from '../src/shared/handReplay';
 import { getAvailableActions } from '../src/shared/pokerEngine';
 import { getNextSquidTier, getSquidTierMultiplier } from '../src/shared/squidGame';
+import {
+  computeBonusChipValue,
+  is68HoleCards,
+  is72HoleCards,
+} from '../src/shared/bonusGames';
 import type { BotPersonalityName, Card, PlayerAction, TableState } from '../src/shared/types';
 import {
   analyzeBoardTexture,
@@ -826,6 +831,87 @@ const NEUTRAL_SQUID_PRESSURE: SquidBotPressure = {
   expectedPenaltyChips: 0,
 };
 
+export interface BonusHandBountyPressure {
+  active: boolean;
+  kind: '27' | '68' | null;
+  bountyChips: number;
+  bountyBB: number;
+  bountyScale: number;
+  preflopOpenDelta: number;
+  preflopCallDelta: number;
+  preflopThreeBetDelta: number;
+  bluffFreqMult: number;
+}
+
+const NEUTRAL_BONUS_PRESSURE: BonusHandBountyPressure = {
+  active: false,
+  kind: null,
+  bountyChips: 0,
+  bountyBB: 0,
+  bountyScale: 0,
+  preflopOpenDelta: 0,
+  preflopCallDelta: 0,
+  preflopThreeBetDelta: 0,
+  bluffFreqMult: 1,
+};
+
+/**
+ * Balanced Bot AI overlay when holding 72 or 68 with the matching bounty rule enabled.
+ * Boosts steal/small-price bluff frequency modestly (personality-gated, never blind shoves).
+ */
+export function computeBonusHandBountyPressure(
+  state: TableState,
+  botId: string,
+  personalityName: BotPersonalityName = 'balanced'
+): BonusHandBountyPressure {
+  const bg = state.bonusGames;
+  if (!bg || (!bg.config.enable27 && !bg.config.enable68)) {
+    return NEUTRAL_BONUS_PRESSURE;
+  }
+  const bot = state.players.find((p) => p.id === botId);
+  if (!bot || bot.holeCards.length !== 2) {
+    return NEUTRAL_BONUS_PRESSURE;
+  }
+  let kind: '27' | '68' | null = null;
+  let rawValue = 0;
+  if (bg.config.enable27 && is72HoleCards(bot.holeCards)) {
+    kind = '27';
+    rawValue = bg.config.bounty27Value;
+  } else if (bg.config.enable68 && is68HoleCards(bot.holeCards)) {
+    kind = '68';
+    rawValue = bg.config.bounty68Value;
+  }
+  if (!kind) return NEUTRAL_BONUS_PRESSURE;
+
+  const bountyChips = computeBonusChipValue(bg.config.bountyUnit, rawValue, state.bigBlind);
+  const bountyBB = bountyChips / Math.max(1, state.bigBlind);
+  const bountyScale = Math.max(0.25, Math.min(1.0, Math.log2(1 + bountyBB) / 3.2));
+  const persScale =
+    personalityName === 'maniac'
+      ? 1.25
+      : personalityName === 'lag'
+        ? 1.1
+        : personalityName === 'nit'
+          ? 0.35
+          : personalityName === 'calling_station'
+            ? 0.5
+            : personalityName === 'hero_caller'
+              ? 0.65
+              : 0.85;
+
+  return {
+    active: true,
+    kind,
+    bountyChips,
+    bountyBB,
+    bountyScale,
+    preflopOpenDelta: Math.min(0.36, 0.22 * bountyScale * persScale),
+    preflopCallDelta: Math.min(0.24, 0.14 * bountyScale * persScale),
+    preflopThreeBetDelta: Math.min(0.16, 0.09 * bountyScale * persScale),
+    bluffFreqMult: Math.min(1.38, 1 + 0.28 * bountyScale * persScale),
+  };
+}
+
 /**
  * Computes Squid Game tactical adjustments for Bot AI using real realizable bounty EV:
  * 1) Desperate 0-squid survival odds & pot stealing as remaining squids run out
@@ -1112,6 +1198,9 @@ export function chooseBotAction(
   const squidPressure = isPureGto
     ? NEUTRAL_SQUID_PRESSURE
     : computeSquidBotPressure(state, botId, primaryOpponentId);
+  const bonusPressure = isPureGto
+    ? NEUTRAL_BONUS_PRESSURE
+    : computeBonusHandBountyPressure(state, botId, personality.name);
   const rawExploit: ExploitPlan = !isPureGto && profiler
     ? profiler.buildExploitPlan(primaryOpponentId)
     : NEUTRAL_EXPLOIT_PLAN;
@@ -1570,6 +1659,33 @@ export function chooseBotAction(
     }
 
     // Squid Game preflop pressure overlay (survival-odds aware, steal-first instead of excessive limping, and Classic safe tightening)
+    if (bonusPressure.active) {
+      const posOpenScale =
+        position === 'BTN' || position === 'CO' || position === 'SB'
+          ? 1.15
+          : position === 'HJ'
+            ? 0.85
+            : 0.55;
+      if (facingRaises === 0) {
+        const delta =
+          bonusPressure.preflopOpenDelta * posOpenScale * (limpersCount > 0 ? 0.65 : 1.0);
+        const cap = raiseFreq > 0 ? 0.85 : 0.52;
+        raiseFreq = Math.min(cap, raiseFreq + delta);
+        callFreq = Math.min(callFreq, Math.max(0, 1 - raiseFreq));
+      } else if (
+        facingRaises === 1 &&
+        facingBetBB <= 4.5 &&
+        stackCallPct <= 0.055 &&
+        !available.canCheck
+      ) {
+        const priceScale = Math.max(0.45, Math.min(1.1, 1.15 - stackCallPct * 12));
+        const threeBetAdd = bonusPressure.preflopThreeBetDelta * posOpenScale * priceScale;
+        const callAdd = bonusPressure.preflopCallDelta * priceScale;
+        raiseFreq = Math.min(0.32, raiseFreq + threeBetAdd);
+        callFreq = Math.min(Math.max(0, 1 - raiseFreq), callFreq + callAdd);
+      }
+    }
+
     if (squidPressure.active) {
       const isUrgentSquid = squidPressure.regime === 'desperate_zero' || squidPressure.regime === 'sprint_tier';
       const isClassicSafeSquid =
@@ -2089,6 +2205,15 @@ export function chooseBotAction(
   const effectiveSquidBluffMult = squidPressure.active
     ? 1 + (squidPressure.bluffFreqMult - 1) * squidBountyPotFactor
     : 1;
+  const bonusBountyPotFactor = bonusPressure.active
+    ? Math.max(
+        0.15,
+        Math.min(1, (bonusPressure.bountyChips * 1.8) / Math.max(1, contestablePot + callAmt))
+      )
+    : 1;
+  const effectiveBonusBluffMult = bonusPressure.active
+    ? 1 + (bonusPressure.bluffFreqMult - 1) * bonusBountyPotFactor
+    : 1;
   // Scale Squid postflop bluff-catch pressure by bounty-to-call ratio and avoid double-counting when villainRangeTilt is already active
   const squidBountyCallScale =
     squidPressure.active && callAmt > 0
@@ -2108,6 +2233,7 @@ export function chooseBotAction(
     0.15,
     (isRiver ? exploit.riverBluffFreqMult : exploit.bluffFreqMult) *
       effectiveSquidBluffMult *
+      effectiveBonusBluffMult *
       selfImageBluffScale *
       (1 + psychAggDelta)
   );
@@ -2369,7 +2495,14 @@ export function chooseBotAction(
                 (isPfa && strategy.texture.isDryHighBoard && a.amount <= potBeforeBet * 0.55);
           const storylessAirDamp =
             !hasBluffStory && !strategy.paired && !strategy.strongDraw
-              ? (isFlop ? 0.3 : 0.22)
+              ? bonusPressure.active &&
+                available.canCheck &&
+                streetRaises === 0 &&
+                a.amount <= potBeforeBet * 0.75
+                ? 0.58
+                : isFlop
+                  ? 0.3
+                  : 0.22
               : 1;
           const maniacOverbetBoost =
             hasBluffStory &&

@@ -52,8 +52,10 @@ import type {
   PlayerAction,
   PlayerNudgeEvent,
   SquidGameConfig,
+  BonusGamesConfig,
 } from '../shared/types';
 import { computeSquidUnitChipValue, getNextHandSquidStake } from '../shared/squidGame';
+import { isAnyBonusGameActive } from '../shared/bonusGames';
 import type { AvatarImpactEvent, ImpactBubbleKind } from '../utils/avatarImpactFx';
 import { ActionDock } from './ActionDock';
 import {
@@ -136,6 +138,7 @@ interface PokerTableProps {
     allowCustomRebuy?: boolean;
   }) => void;
   onUpdateSquidGameSettings?: (config: Partial<SquidGameConfig> | null) => void;
+  onUpdateBonusGamesSettings?: (config: Partial<BonusGamesConfig> | null) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
   onAction: (action: PlayerAction) => void;
   onSendChat: (text: string) => void;
@@ -201,6 +204,7 @@ export function PokerTable({
   onRebuy,
   onUpdateBlindSettings,
   onUpdateSquidGameSettings,
+  onUpdateBonusGamesSettings,
   onToggleBotAutoReveal,
   onAction,
   onSendChat,
@@ -992,7 +996,7 @@ export function PokerTable({
               <span className="hidden sm:inline text-[#7D8883]">盲注</span>
               <span>
                 {table.smallBlind}/{table.bigBlind}
-                {table.anteMode && table.anteMode !== 'none' && table.ante && table.ante > 0 && (
+                {table.anteMode && table.anteMode !== 'none' && (table.ante ?? 0) > 0 && (
                   <span className="hidden sm:inline">
                     {` (${table.anteMode === 'bb_ante' ? 'BBA' : 'A'}${table.ante})`}
                   </span>
@@ -1549,6 +1553,94 @@ export function PokerTable({
             );
           })()}
 
+          {/* Bonus Games Top Status Strip (27/68 bounties, Bomb Pot countdown/active banner, Bomb Hand awards) */}
+          {(() => {
+            const bg = table.bonusGames;
+            if (!bg) return null;
+            const active = isAnyBonusGameActive(bg.config);
+            const showAwards =
+              bg.lastAwards.length > 0 && table.phase === 'showdown';
+            if (!active && !bg.isBombPotHand && !bg.pendingConfig && !showAwards) {
+              return null;
+            }
+            const handsLeft = bg.config.bombPotEnabled
+              ? Math.max(0, bg.config.bombPotEveryHands - bg.handsSinceLastBombPot)
+              : null;
+
+            return (
+              <section
+                data-testid="bonus-games-hud-bar"
+                aria-label="27/68 与炸弹玩法状态"
+                className={`pointer-events-auto relative z-30 inline-flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-2xl sm:rounded-full border px-2.5 sm:px-3.5 py-1 text-[10.5px] sm:text-xs backdrop-blur-md shadow-[0_6px_18px_rgba(0,0,0,0.45)] ${
+                  bg.isBombPotHand
+                    ? 'border-[#F59E0B]/70 bg-[#261607]/92 text-[#FDE68A]'
+                    : 'border-[#D4A853]/35 bg-[#12100B]/86 text-[#F0DFB3]'
+                }`}
+              >
+                <button
+                  type="button"
+                  data-testid="open-bonus-settings-shortcut"
+                  onClick={() => {
+                    setBlindModalTab('bonus');
+                    setBlindModalOpen(true);
+                  }}
+                  title="查看或配置 27/68 与炸弹玩法"
+                  className="touch-manipulation inline-flex items-center gap-1.5 font-semibold hover:text-white transition-colors cursor-pointer"
+                >
+                  {bg.isBombPotHand ? (
+                    <span data-testid="bomb-pot-active-banner" className="font-bold text-[#FDE68A]">
+                      💣 炸弹底池（跳过翻前 · 每人 {bg.bombPotUnitChips.toLocaleString()}）
+                    </span>
+                  ) : (
+                    <span>
+                      {[
+                        bg.config.enable27 && '27赏金',
+                        bg.config.enable68 && '68赏金',
+                        bg.config.bombHandEnabled && '炸弹牌型',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || '💣 炸弹底池'}
+                    </span>
+                  )}
+                </button>
+
+                {!bg.isBombPotHand && bg.config.bombPotEnabled && handsLeft !== null && (
+                  <>
+                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.12]" />
+                    <span
+                      data-testid="bomb-pot-countdown"
+                      className="font-mono-num text-[10.5px] text-[#E8CF96] whitespace-nowrap"
+                    >
+                      💣 {handsLeft <= 1 ? '下局炸弹池' : `距炸弹池 ${handsLeft} 手`}
+                    </span>
+                  </>
+                )}
+
+                {showAwards &&
+                  bg.lastAwards.map((aw) => (
+                    <span
+                      key={aw.id}
+                      data-testid={`bonus-award-pill-${aw.kind}`}
+                      className="rounded border border-[#8CC9AA]/50 bg-[#0D2118]/90 px-1.5 py-0.5 font-medium text-[#A7F3D0] whitespace-nowrap"
+                    >
+                      {aw.kind === '27' || aw.kind === '68' ? '🎯' : '💣'} {aw.winnerName} ·{' '}
+                      {aw.label} +{aw.totalPaid.toLocaleString()}
+                      {aw.forcedReveal ? ' · 亮牌' : ''}
+                    </span>
+                  ))}
+
+                {bg.pendingConfig && (
+                  <>
+                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.12]" />
+                    <span className="rounded border border-[#D4A853]/45 bg-[#D4A853]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#F5E4B8] whitespace-nowrap">
+                      {isAnyBonusGameActive(bg.pendingConfig) ? '下局改规则' : '下局关闭'}
+                    </span>
+                  </>
+                )}
+              </section>
+            );
+          })()}
+
           {/* Desktop Dedicated 2D Community Cards Showcase (unobstructed center display) */}
           {isDesktop && (
             <CommunityBoardPanel
@@ -1721,7 +1813,7 @@ export function PokerTable({
                   <div className="flex items-center justify-end gap-1.5">
                     <span>
                       盲注 {table.smallBlind}/{table.bigBlind}
-                      {table.anteMode && table.anteMode !== 'none' && table.ante && table.ante > 0
+                      {table.anteMode && table.anteMode !== 'none' && (table.ante ?? 0) > 0
                         ? ` (${table.anteMode === 'bb_ante' ? 'BBA' : 'A'}${table.ante})`
                         : ''}
                     </span>
@@ -1998,7 +2090,7 @@ export function PokerTable({
                 aria-label="自定义追加补码金额"
                 min={customRebuyMin}
                 max={customRebuyMax}
-                step={table.bigBlind}
+                step={1}
                 value={customRebuyInput}
                 onChange={(e) => {
                   setCustomRebuyInput(e.target.value);
@@ -2125,7 +2217,7 @@ export function PokerTable({
                     aria-label="自定义追加补码金额"
                     min={customRebuyMin}
                     max={customRebuyMax}
-                    step={table.bigBlind}
+                    step={1}
                     value={customRebuyInput}
                     onChange={(e) => {
                       setCustomRebuyInput(e.target.value);
@@ -2286,6 +2378,7 @@ export function PokerTable({
         onToggleMute={onToggleMute}
         onSave={onUpdateBlindSettings}
         onUpdateSquidGameSettings={onUpdateSquidGameSettings}
+        onUpdateBonusGamesSettings={onUpdateBonusGamesSettings}
         onToggleBotAutoReveal={onToggleBotAutoReveal}
         onConfigureBotChat={onConfigureBotChat}
         onClose={() => setBlindModalOpen(false)}
