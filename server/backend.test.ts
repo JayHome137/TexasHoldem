@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EmailAuthStore } from './authStore';
-import { HoldemDatabase } from './db';
+import {
+  HoldemDatabase,
+  MAX_STORED_ACCOUNT_HANDS,
+  MAX_STORED_HANDS_PER_ROOM,
+} from './db';
 import { evaluateGtoSpot } from './gtoCoach';
 import { persistCompletedHandRecord, resolveCompletedHandRecord } from './handPersistence';
+import { backfillLegacyHandArchives } from './handArchiveBackfill';
 import { computeNormalizedPointsDelta, LeaderboardStore } from './leaderboard';
 import { SlidingWindowRateLimiter } from './rateLimiter';
 import {
@@ -445,6 +450,261 @@ test('multi-hand persistence in the same room saves hand #1 through #4 without s
     assert.equal(afterUpdate.length, 4);
     assert.equal(afterUpdate[0].handNumber, 4);
     assert.equal(afterUpdate[0].players[0].revealed, true);
+  } finally {
+    db.close();
+  }
+});
+
+test('long-term archive retains >2000 cap, paginates with beforeHand, isolates private hole cards, caches reviews, and tracks cross-room account history', () => {
+  assert.ok(MAX_STORED_HANDS_PER_ROOM >= 2000, `Expected room retention >= 2000, got ${MAX_STORED_HANDS_PER_ROOM}`);
+  assert.ok(MAX_STORED_ACCOUNT_HANDS >= 5000, `Expected account retention >= 5000, got ${MAX_STORED_ACCOUNT_HANDS}`);
+
+  const db = new HoldemDatabase({ dbPath: ':memory:' });
+  try {
+    const roomId = 'LONG_TERM_1';
+    for (let handNumber = 1; handNumber <= 160; handNumber++) {
+      const rec = {
+        handNumber,
+        timestamp: 1_800_000_000_000 + handNumber * 1000,
+        smallBlind: 100,
+        bigBlind: 200,
+        dealerSeatIndex: 0,
+        smallBlindSeatIndex: 0,
+        bigBlindSeatIndex: 1,
+        pot: 400 + handNumber,
+        communityCards: [],
+        winners: [
+          {
+            playerId: 'p1',
+            playerName: 'Hero',
+            amount: 400 + handNumber,
+            handName: '高牌',
+            bestCards: [],
+            netChange: 200,
+          },
+        ],
+        players: [
+          {
+            id: 'p1',
+            name: 'Hero',
+            seatIndex: 0,
+            chipsAfter: 20000 + handNumber * 10,
+            netChange: 200,
+            folded: false,
+            allIn: false,
+            revealed: false,
+            holeCards: [
+              { rank: 14 as const, suit: 'spades' as const },
+              { rank: 13 as const, suit: 'spades' as const },
+            ],
+          },
+          {
+            id: 'p2',
+            name: 'Villain',
+            seatIndex: 1,
+            chipsAfter: 20000 - handNumber * 10,
+            netChange: -200,
+            folded: true,
+            allIn: false,
+            revealed: false,
+            holeCards: [
+              { rank: 7 as const, suit: 'clubs' as const },
+              { rank: 2 as const, suit: 'diamonds' as const },
+            ],
+          },
+        ],
+        actions: [],
+        potTimeline: [],
+      };
+      persistCompletedHandRecord(
+        db,
+        roomId,
+        [rec],
+        handNumber,
+        MAX_STORED_HANDS_PER_ROOM,
+        {
+          playerUids: { p1: 'uid_hero' },
+          context: { squidEnabled: handNumber > 100, bounty27Enabled: false, bounty68Enabled: false },
+        }
+      );
+    }
+
+    assert.equal(db.countRoomHandHistory(roomId), 160);
+    const page1 = db.getRoomHandHistory(roomId, 50);
+    assert.equal(page1.length, 50);
+    assert.equal(page1[0].handNumber, 160);
+    assert.equal(page1[49].handNumber, 111);
+    // Public replay strips unrevealed hole cards
+    assert.equal(page1[0].players[0].holeCards, null);
+    assert.equal(page1[0].players[1].holeCards, null);
+
+    const page2 = db.getRoomHandHistory(roomId, 50, page1[49].handNumber);
+    assert.equal(page2.length, 50);
+    assert.equal(page2[0].handNumber, 110);
+    assert.equal(page2[49].handNumber, 61);
+
+    // Private archive retains Hero's unrevealed hole cards & context flags
+    const priv105 = db.getPrivateRoomHand(roomId, 105, { uid: 'uid_hero' });
+    assert.ok(priv105);
+    assert.equal(priv105!.matchedHeroId, 'p1');
+    assert.equal(priv105!.context.squidEnabled, true);
+    assert.equal(priv105!.record.players[0].holeCards?.length, 2);
+
+    const priv50 = db.getPrivateRoomHand(roomId, 50, { playerId: 'p1' });
+    assert.equal(priv50?.context.squidEnabled, false);
+
+    // Review cache stores and retrieves per-hand reports cleanly (even via uid match)
+    const mockReport = {
+      handNumber: 105,
+      timestamp: 1_800_000_105_000,
+      smallBlind: 100,
+      bigBlind: 200,
+      pot: 505,
+      heroId: 'p1',
+      heroName: 'Hero',
+      heroPosition: 'BTN',
+      heroHoleCards: null,
+      canonicalHand: 'AKs',
+      communityCards: [],
+      showdownOpponents: [],
+      netChips: 200,
+      netBB: 1,
+      outcome: 'win' as const,
+      wonByFold: true,
+      heroFinalHandName: null,
+      headline: 'Mock review',
+      overallSummary: 'Cached report summary',
+      streets: [],
+      strengthsFound: [],
+      lessonsLearned: [],
+      teaching: {
+        topic: 'Mock teaching',
+        principle: 'Principle',
+        formulaOrRule: 'Rule',
+        nextHandDrill: 'Drill',
+      },
+    };
+    db.saveCachedHandReview(roomId, 105, 'p1', 'uid_hero', mockReport.timestamp, mockReport);
+    const cachedByUid = db.getCachedHandReview(roomId, 105, 'different_device_id', 'uid_hero');
+    assert.equal(cachedByUid?.headline, 'Mock review');
+    const roomCache = db.getCachedHandReviewsForRoom(roomId, 'different_device_id', 'uid_hero');
+    assert.equal(roomCache.size, 1);
+
+    // Account hand history accumulates across multiple rooms independently of room deletion
+    for (let i = 1; i <= 3; i++) {
+      db.recordAccountHandHistory({
+        uid: 'uid_hero',
+        roomId: i <= 2 ? 'RM_A' : 'RM_B',
+        handNumber: i,
+        timestamp: 1_900_000_000_000 + i * 1000,
+        bigBlind: i === 3 ? 400 : 200,
+        smallBlind: i === 3 ? 200 : 100,
+        vpip: i !== 2,
+        pfr: i === 1,
+        limp: false,
+        threeBetOpp: i === 3,
+        threeBet: false,
+        cbetOpp: false,
+        cbet: false,
+        foldToBetOpp: false,
+        foldToBet: false,
+        sawFlop: i === 1,
+        wtsd: false,
+        wonAtShowdown: false,
+        won: i === 1,
+        allIn: false,
+        allInWon: false,
+        postflopBetsRaises: i === 1 ? 1 : 0,
+        postflopCalls: 0,
+        earlyPos: false,
+        latePos: true,
+        netChips: i === 1 ? 600 : -200,
+        netBB: i === 1 ? 3 : -1,
+        optimalDecisions: 1,
+        acceptableDecisions: 0,
+        inaccuracies: 0,
+        mistakes: i === 3 ? 1 : 0,
+        detectedPattern: 'balanced',
+        squidEnabled: i === 3,
+        bounty27Enabled: false,
+        bounty68Enabled: i === 3,
+      });
+    }
+    const summary = db.getAccountHandArchiveSummary('uid_hero');
+    assert.equal(summary.totalHands, 3);
+    assert.equal(summary.roomCount, 2);
+    const pts = db.getAccountHandPoints('uid_hero', 100);
+    assert.equal(pts.length, 3);
+    assert.equal(pts[0].roomId, 'RM_A');
+    assert.equal(pts[2].roomId, 'RM_B');
+    assert.equal(pts[2].squidEnabled, true);
+    assert.equal(pts[2].bounty68Enabled, true);
+    assert.equal(pts[2].mistakeDecisions, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('backfillLegacyHandArchives copies legacy hand_history, upgrades from snapshot full cards, stays idempotent, and maps only verified playerUids', () => {
+  const db = new HoldemDatabase({ dbPath: ':memory:' });
+  try {
+    const table = createTableState('BF01', 100, 200, 20000);
+    addPlayerToTable(table, { id: 'p_hero', name: 'Hero', chips: 20000 });
+    addPlayerToTable(table, { id: 'p_bot', name: 'Bot', chips: 20000 });
+
+    // Hand 1 saved only to legacy public `hand_history` (stripped hole cards)
+    startNewHand(table, () => 0.31, 1000);
+    applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'fold' }, 1100);
+    const h1 = resolveCompletedHandRecord(table.handHistory, 1)!;
+    db.recordHandHistory('BF01', h1);
+
+    // Hand 2 saved to legacy public `hand_history` AND still present in live room snapshot with unrevealed hole cards
+    startNewHand(table, () => 0.42, 2000);
+    applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'fold' }, 2100);
+    const h2 = resolveCompletedHandRecord(table.handHistory, 2)!;
+    db.recordHandHistory('BF01', h2);
+
+    const first = backfillLegacyHandArchives(db, [
+      {
+        roomId: 'BF01',
+        startingChips: 20000,
+        playerUids: { p_hero: 'uid_verified' },
+        context: { squidEnabled: true, bounty27Enabled: false, bounty68Enabled: true },
+        handHistory: table.handHistory,
+      },
+    ]);
+    assert.equal(first.skipped, false);
+    assert.equal(first.privateInserted, 2);
+    assert.equal(first.privateUpgraded, 2);
+    assert.equal(first.accountInserted, 2);
+    assert.ok(first.reviewsCached >= 1);
+
+    // Private archive got upgraded with Hero's unrevealed cards
+    const p2 = db.getPrivateRoomHand('BF01', 2, { uid: 'uid_verified' });
+    assert.ok(p2);
+    assert.equal(p2!.context.squidEnabled, true);
+    assert.equal(p2!.context.bounty68Enabled, true);
+    const heroSnap = p2!.record.players.find((pl) => pl.id === 'p_hero');
+    assert.equal(heroSnap?.holeCards?.length, 2);
+
+    // Account archive strictly contains verified uid only (no unmapped bot row)
+    const accSummary = db.getAccountHandArchiveSummary('uid_verified');
+    assert.equal(accSummary.totalHands, 2);
+    assert.equal(db.getAccountHandArchiveSummary('p_bot').totalHands, 0);
+
+    // Running backfill again is a strict no-op
+    const second = backfillLegacyHandArchives(db, [
+      {
+        roomId: 'BF01',
+        startingChips: 20000,
+        playerUids: { p_hero: 'uid_verified' },
+        context: { squidEnabled: true },
+        handHistory: table.handHistory,
+      },
+    ]);
+    assert.equal(second.skipped, true);
+    assert.equal(second.privateInserted, 0);
+    assert.equal(second.accountInserted, 0);
   } finally {
     db.close();
   }

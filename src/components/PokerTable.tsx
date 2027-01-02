@@ -72,7 +72,12 @@ import { BotRosterModal } from './BotRosterModal';
 import { ChipStackVisual2D } from './ChipStack2D';
 import { CommunityBoardPanel } from './CommunityBoardPanel';
 import { DeviceHandoffModal, type HandoffTicketResponse } from './DeviceHandoffModal';
-import { type SessionReviewFetchResult, HandReviewModal } from './HandReviewModal';
+import {
+  type HandReviewFetchResult,
+  type SessionReviewFetchResult,
+  HandReviewModal,
+} from './HandReviewModal';
+import type { SessionReviewScope } from '../shared/sessionReview';
 import { PlayerProfileModal } from './PlayerProfileModal';
 import { PlayingCard } from './PlayingCard';
 import type { CameraPreset } from './PokerScene3D';
@@ -105,7 +110,11 @@ interface PokerTableProps {
   onToggleBgm: () => void;
   onOpenAchievements: () => void;
   onOpenPersonalInsights: () => void;
-  onFetchSessionReview: (bookmarkedHandNumbers: number[]) => Promise<SessionReviewFetchResult>;
+  onFetchSessionReview: (
+    bookmarkedHandNumbers: number[],
+    scope?: SessionReviewScope
+  ) => Promise<SessionReviewFetchResult>;
+  onFetchHandReview?: (handNumber: number) => Promise<HandReviewFetchResult>;
   onLeaveRoom: (mode?: 'sit_out' | 'leave') => void;
   onDeleteCurrentRoom?: () => Promise<void> | void;
   onStartHand: () => void;
@@ -195,6 +204,7 @@ export function PokerTable({
   onOpenAchievements,
   onOpenPersonalInsights,
   onFetchSessionReview,
+  onFetchHandReview,
   onLeaveRoom,
   onDeleteCurrentRoom,
   onStartHand,
@@ -2693,6 +2703,7 @@ export function PokerTable({
         bookmarkedHands={bookmarkedHands}
         onToggleBookmark={handleToggleBookmarkHand}
         onFetchSessionReview={onFetchSessionReview}
+        onFetchHandReview={onFetchHandReview}
         onOpenPersonalInsights={onOpenPersonalInsights}
         onConfirmLeave={() => onLeaveRoom('leave')}
         onClose={() => setHandReviewOpen(false)}

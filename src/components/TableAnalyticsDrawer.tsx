@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as d3 from 'd3';
 import {
   CartesianGrid,
@@ -28,6 +28,16 @@ import { PHASE_STAGE_LABELS } from '../shared/tableOverview';
 import type { ClientTableView, HandReplayRecord, StreetPhase } from '../shared/types';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayingCard } from './PlayingCard';
+
+const SERVER_BASE_URL = (
+  (import.meta.env.VITE_SERVER_URL as string | undefined) ?? ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+function getHistoryApiUrl(path: string): string {
+  return SERVER_BASE_URL ? `${SERVER_BASE_URL}${path}` : path;
+}
 
 export type AnalyticsTab = 'standings' | 'trends' | 'pot_d3' | 'insights' | 'replay';
 
@@ -518,6 +528,19 @@ export function TableAnalyticsDrawer({
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('standings');
   const [selectedStatPlayerId, setSelectedStatPlayerId] = useState<string>(myPlayerId);
   const [selectedReplayHandNumber, setSelectedReplayHandNumber] = useState<number | null>(null);
+  const [olderHands, setOlderHands] = useState<HandReplayRecord[]>([]);
+  const [totalStoredHands, setTotalStoredHands] = useState<number | null>(null);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [loadingOlderHistory, setLoadingOlderHistory] = useState(false);
+  const [historyLoadError, setHistoryLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOlderHands([]);
+    setTotalStoredHands(null);
+    setHasMoreHistory(false);
+    setHistoryLoadError(null);
+    setSelectedReplayHandNumber(null);
+  }, [table.roomId]);
 
   useEffect(() => {
     if (requestedTab?.tab) {
@@ -538,7 +561,72 @@ export function TableAnalyticsDrawer({
     return () => window.removeEventListener('keydown', handleKey, true);
   }, [open, onClose]);
 
-  const handHistory = table.analytics?.handHistory ?? [];
+  const liveHandHistory = table.analytics?.handHistory ?? [];
+  const handHistory = useMemo(() => {
+    const byNum = new Map<number, HandReplayRecord>();
+    for (const h of olderHands) byNum.set(h.handNumber, h);
+    for (const h of liveHandHistory) byNum.set(h.handNumber, h);
+    return Array.from(byNum.values()).sort((a, b) => a.handNumber - b.handNumber);
+  }, [olderHands, liveHandHistory]);
+
+  const oldestLoadedHandNumber = handHistory.length > 0 ? handHistory[0].handNumber : null;
+  const latestLiveHandNumber =
+    liveHandHistory.length > 0 ? liveHandHistory[liveHandHistory.length - 1].handNumber : 0;
+
+  useEffect(() => {
+    if (!open || activeTab !== 'replay' || !table.roomId) return;
+    let cancelled = false;
+    void fetch(getHistoryApiUrl(`/api/rooms/${encodeURIComponent(table.roomId)}/history?limit=1`))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { totalStored?: number } | null) => {
+        if (cancelled || !data || typeof data.totalStored !== 'number') return;
+        setTotalStoredHands(data.totalStored);
+        setHasMoreHistory(data.totalStored > handHistory.length);
+      })
+      .catch(() => {
+        // silent probe failure; live hands still show
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeTab, table.roomId, handHistory.length, latestLiveHandNumber]);
+
+  const handleLoadOlderHands = useCallback(async () => {
+    if (loadingOlderHistory || !table.roomId) return;
+    setLoadingOlderHistory(true);
+    setHistoryLoadError(null);
+    try {
+      const qs = new URLSearchParams({ limit: '50' });
+      if (oldestLoadedHandNumber !== null) {
+        qs.set('beforeHand', String(oldestLoadedHandNumber));
+      }
+      const res = await fetch(
+        getHistoryApiUrl(`/api/rooms/${encodeURIComponent(table.roomId)}/history?${qs.toString()}`)
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        history?: HandReplayRecord[];
+        totalStored?: number;
+        hasMore?: boolean;
+      };
+      if (!res.ok || !Array.isArray(data.history)) {
+        setHistoryLoadError('加载更早手牌失败，请稍后重试');
+        return;
+      }
+      setOlderHands((prev) => {
+        const map = new Map<number, HandReplayRecord>();
+        for (const h of prev) map.set(h.handNumber, h);
+        for (const h of data.history!) map.set(h.handNumber, h);
+        return Array.from(map.values()).sort((a, b) => a.handNumber - b.handNumber);
+      });
+      if (typeof data.totalStored === 'number') setTotalStoredHands(data.totalStored);
+      setHasMoreHistory(Boolean(data.hasMore));
+    } catch {
+      setHistoryLoadError('网络异常，无法加载更早手牌');
+    } finally {
+      setLoadingOlderHistory(false);
+    }
+  }, [loadingOlderHistory, table.roomId, oldestLoadedHandNumber]);
+
   const playerStatsMap = table.analytics?.playerStats ?? {};
 
   const { chipTrendData, trackedPlayers } = useMemo(() => {
@@ -1397,13 +1485,28 @@ export function TableAnalyticsDrawer({
                         </button>
                       );
                     })}
+                    {hasMoreHistory && (
+                      <button
+                        type="button"
+                        data-testid="load-older-hands-mobile-btn"
+                        disabled={loadingOlderHistory}
+                        onClick={() => void handleLoadOlderHands()}
+                        className="touch-manipulation shrink-0 inline-flex items-center gap-1 rounded-full border border-[#D4A853]/45 bg-[#D4A853]/10 px-3 py-1.5 text-xs font-medium text-[#F5DC9C] disabled:opacity-50 cursor-pointer"
+                      >
+                        {loadingOlderHistory ? '加载中…' : '加载更早 50 手'}
+                      </button>
+                    )}
                   </div>
 
                   {/* Desktop Master List */}
                   <div className="hidden lg:flex lg:col-span-4 rounded-xl border border-white/[0.08] bg-[#090C0E] overflow-hidden flex-col max-h-[600px]">
-                    <div className="border-b border-white/[0.08] px-4 py-3 flex items-center justify-between">
+                    <div className="border-b border-white/[0.08] px-4 py-3 flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[#C8D0CC]">
-                        最近手牌（{replayHandsDesc.length} 手）
+                        已加载 {replayHandsDesc.length}
+                        {totalStoredHands !== null && totalStoredHands > replayHandsDesc.length
+                          ? ` / 共 ${totalStoredHands}`
+                          : ''}{' '}
+                        手
                       </span>
                       <span className="text-[11px] text-[#7E8883]">点击切换明细</span>
                     </div>
@@ -1443,6 +1546,28 @@ export function TableAnalyticsDrawer({
                         );
                       })}
                     </div>
+                    {(hasMoreHistory || historyLoadError) && (
+                      <div className="border-t border-white/[0.08] p-2.5 space-y-1.5 bg-[#07090B]">
+                        {historyLoadError && (
+                          <div className="text-center text-[11px] text-[#E07A7A]">
+                            {historyLoadError}
+                          </div>
+                        )}
+                        {hasMoreHistory && (
+                          <button
+                            type="button"
+                            data-testid="load-older-hands-btn"
+                            disabled={loadingOlderHistory}
+                            onClick={() => void handleLoadOlderHands()}
+                            className="w-full rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/[0.08] py-2 text-xs font-medium text-[#F5DC9C] hover:bg-[#D4A853]/15 disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            {loadingOlderHistory
+                              ? '正在加载更早手牌…'
+                              : `加载更早 50 手（已加载 ${replayHandsDesc.length}${totalStoredHands !== null ? ` / 共 ${totalStoredHands}` : ''} 手）`}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Detail View */}

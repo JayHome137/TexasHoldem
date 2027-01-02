@@ -1,5 +1,5 @@
 import type { HandReplayRecord } from '../src/shared/types';
-import type { HoldemDatabase } from './db';
+import { MAX_STORED_HANDS_PER_ROOM, type HoldemDatabase } from './db';
 
 /**
  * Resolves the completed hand record matching `handNumber` regardless of whether
@@ -24,17 +24,30 @@ export function resolveCompletedHandRecord(
 
 /**
  * Persists the completed hand matching `handNumber` into SQLite `hand_history`
- * and returns the persisted record (or null if not found).
+ * (and optional server-only `hand_archive_private` with full hole cards for long-term review).
  */
 export function persistCompletedHandRecord(
   db: HoldemDatabase,
   roomId: string,
   handHistory: readonly HandReplayRecord[],
   handNumber: number,
-  maxPerRoom = 100
+  maxPerRoom = MAX_STORED_HANDS_PER_ROOM,
+  archiveMeta?: {
+    playerUids?: Record<string, string>;
+    context?: { squidEnabled?: boolean; bounty27Enabled?: boolean; bounty68Enabled?: boolean };
+  }
 ): HandReplayRecord | null {
   const matched = resolveCompletedHandRecord(handHistory, handNumber);
   if (!matched) return null;
   db.recordHandHistory(roomId, matched, maxPerRoom);
+  if (archiveMeta) {
+    db.recordPrivateHandArchive(
+      roomId,
+      matched,
+      archiveMeta.playerUids ?? {},
+      archiveMeta.context ?? {},
+      maxPerRoom
+    );
+  }
   return matched;
 }

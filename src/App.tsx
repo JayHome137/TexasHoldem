@@ -3,7 +3,11 @@ import { AchievementUnlockBanner } from "./components/AchievementUnlockBanner";
 import type { HandoffTicketResponse } from "./components/DeviceHandoffModal";
 import { EmailOtpModal } from "./components/EmailOtpModal";
 import { HandRankingsModal } from "./components/HandRankingsModal";
-import type { SessionReviewFetchResult } from "./components/HandReviewModal";
+import type {
+  HandReviewFetchResult,
+  SessionReviewFetchResult,
+} from "./components/HandReviewModal";
+import type { SessionReviewScope } from "./shared/sessionReview";
 import {
   PersonalCenterModal,
   type PersonalCenterTab,
@@ -1593,9 +1597,46 @@ export default function App() {
     [table?.roomId, buildAuthHeaders],
   );
 
+  const handleFetchHandReview = useCallback(
+    async (handNumber: number): Promise<HandReviewFetchResult> => {
+      const targetRoomId = table?.roomId ?? joinedRoomRef.current?.roomId;
+      if (!targetRoomId) {
+        return { ok: false, error: "当前未加入牌桌" };
+      }
+      const creds = getCredsForRoom(targetRoomId);
+      try {
+        const res = await fetch(
+          getApiUrl(
+            `/api/rooms/${encodeURIComponent(targetRoomId)}/hand-review`,
+          ),
+          {
+            method: "POST",
+            headers: buildAuthHeaders(targetRoomId, true),
+            body: JSON.stringify({
+              playerId: creds.playerId,
+              seatSecret: creds.seatSecret,
+              handNumber,
+            }),
+          },
+        );
+        const data = (await res
+          .json()
+          .catch(() => ({}))) as HandReviewFetchResult;
+        if (!res.ok || !data.ok || !data.report) {
+          return { ok: false, error: data.error ?? "加载该局复盘失败" };
+        }
+        return data;
+      } catch {
+        return { ok: false, error: "无法连接服务器，请稍后重试" };
+      }
+    },
+    [table?.roomId, getCredsForRoom, buildAuthHeaders],
+  );
+
   const handleFetchSessionReview = useCallback(
     async (
       bookmarkedHandNumbers: number[],
+      scope: SessionReviewScope = "all",
     ): Promise<SessionReviewFetchResult> => {
       const targetRoomId = table?.roomId ?? joinedRoomRef.current?.roomId;
       if (!targetRoomId) {
@@ -1614,6 +1655,7 @@ export default function App() {
               playerId: creds.playerId,
               seatSecret: creds.seatSecret,
               bookmarkedHandNumbers,
+              scope,
             }),
           },
         );
@@ -2132,6 +2174,7 @@ export default function App() {
             onOpenAchievements={() => handleOpenPersonalCenter("achievements")}
             onOpenPersonalInsights={() => handleOpenPersonalCenter("insights")}
             onFetchSessionReview={handleFetchSessionReview}
+            onFetchHandReview={handleFetchHandReview}
             onLeaveRoom={handleLeaveRoom}
             onDeleteCurrentRoom={handleDeleteCurrentRoom}
             onStartHand={() => sendWs({ type: "start_hand" })}

@@ -16,12 +16,17 @@ import {
   selectRespondingBot,
   type BotChatTrigger,
 } from "./server/botChat";
-import { getSharedDatabase } from "./server/db";
+import {
+  getSharedDatabase,
+  MAX_STORED_ACCOUNT_HANDS,
+  MAX_STORED_HANDS_PER_ROOM,
+} from "./server/db";
 import { sharedGtoSpotCache } from "./server/gtoSolver";
 import {
   persistCompletedHandRecord,
   resolveCompletedHandRecord,
 } from "./server/handPersistence";
+import { backfillLegacyHandArchives } from "./server/handArchiveBackfill";
 import { generateHandReview } from "./server/handReview";
 import { registerAuthRoutes } from "./server/http/authRoutes";
 import { registerGtoAndPersonaRoutes } from "./server/http/gtoRoutes";
@@ -46,7 +51,14 @@ import {
   saveRoomSnapshotToDb,
   type PersistedRoomSnapshot,
 } from "./server/roomPersistence";
-import { buildSessionReviewSummary } from "./src/shared/sessionReview";
+import {
+  buildSessionReviewSummary,
+  type SessionReviewScope,
+} from "./src/shared/sessionReview";
+import {
+  detectPlaystyleShifts,
+  type PlaystyleHandPoint,
+} from "./src/shared/playstyleShift";
 import {
   addPlayerToTable,
   advanceAllInRunoutStep,
@@ -1299,6 +1311,26 @@ function broadcastRoomNudge(ctx: RoomContext, nudge: PlayerNudgeEvent): void {
   }
 }
 
+function buildHandArchiveMeta(ctx: RoomContext): {
+  playerUids: Record<string, string>;
+  context: {
+    squidEnabled: boolean;
+    bounty27Enabled: boolean;
+    bounty68Enabled: boolean;
+  };
+} {
+  return {
+    playerUids: Object.fromEntries(ctx.playerUids.entries()),
+    context: {
+      squidEnabled: Boolean(
+        ctx.state.squidGame?.config.enabled || ctx.state.squidGame?.roundActive,
+      ),
+      bounty27Enabled: Boolean(ctx.state.bonusGames?.config.enable27),
+      bounty68Enabled: Boolean(ctx.state.bonusGames?.config.enable68),
+    },
+  };
+}
+
 function recordShowdownIfNeeded(ctx: RoomContext): void {
   const { state } = ctx;
   if (state.phase !== "showdown") return;
@@ -1334,12 +1366,16 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
     ? extractHandBehaviorDeltas(matchedHandRecord)
     : {};
 
+  const archiveMeta = buildHandArchiveMeta(ctx);
+
   leaderboard.runBatch(() => {
     persistCompletedHandRecord(
       sharedDb,
       state.roomId,
       state.handHistory,
       state.handNumber,
+      MAX_STORED_HANDS_PER_ROOM,
+      archiveMeta,
     );
 
     const handDeparted = ctx.departedContributors.filter(
@@ -1485,6 +1521,15 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
               else if (dec.verdict === "mistake") mistakeCount += 1;
             }
           }
+          sharedDb.saveCachedHandReview(
+            state.roomId,
+            matchedHandRecord.handNumber,
+            p.id,
+            verifiedUid,
+            matchedHandRecord.timestamp,
+            handReview,
+            MAX_STORED_HANDS_PER_ROOM,
+          );
         }
         const sessionRead = ctx.opponentProfiler.getOpponentRead(p.id);
         const detectedPattern: SessionPatternTag =
@@ -1502,6 +1547,53 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
           state.bigBlind > 0
             ? Number((netChips / state.bigBlind).toFixed(2))
             : 0;
+        const totalNetChipsForArchive = netChips + squidDelta;
+        const totalNetBBForArchive =
+          state.bigBlind > 0
+            ? Number((totalNetChipsForArchive / state.bigBlind).toFixed(2))
+            : 0;
+        if (verifiedUid) {
+          sharedDb.recordAccountHandHistory(
+            {
+              uid: verifiedUid,
+              roomId: state.roomId,
+              handNumber: matchedHandRecord.handNumber,
+              timestamp: matchedHandRecord.timestamp,
+              bigBlind: state.bigBlind,
+              smallBlind: state.smallBlind,
+              vpip: Boolean(behaviorDelta.vpipHands),
+              pfr: Boolean(behaviorDelta.pfrHands),
+              limp: Boolean(behaviorDelta.limpHands),
+              threeBetOpp: (behaviorDelta.threeBetOpps ?? 0) > 0,
+              threeBet: (behaviorDelta.threeBetCount ?? 0) > 0,
+              cbetOpp: (behaviorDelta.cbetOpps ?? 0) > 0,
+              cbet: (behaviorDelta.cbetCount ?? 0) > 0,
+              foldToBetOpp: (behaviorDelta.foldToBetOpps ?? 0) > 0,
+              foldToBet: (behaviorDelta.foldToBetCount ?? 0) > 0,
+              sawFlop: Boolean(behaviorDelta.sawFlopHands),
+              wtsd: Boolean(behaviorDelta.wtsdHands),
+              wonAtShowdown: Boolean(behaviorDelta.wonAtShowdownHands),
+              won,
+              allIn: p.allIn,
+              allInWon: p.allIn && won,
+              postflopBetsRaises: behaviorDelta.postflopBetsRaises ?? 0,
+              postflopCalls: behaviorDelta.postflopCalls ?? 0,
+              earlyPos: Boolean(behaviorDelta.earlyPosHands),
+              latePos: Boolean(behaviorDelta.latePosHands),
+              netChips: totalNetChipsForArchive,
+              netBB: totalNetBBForArchive,
+              optimalDecisions: optimalCount,
+              acceptableDecisions: acceptableCount,
+              inaccuracies: inaccuracyCount,
+              mistakes: mistakeCount,
+              detectedPattern,
+              squidEnabled: archiveMeta.context.squidEnabled,
+              bounty27Enabled: archiveMeta.context.bounty27Enabled,
+              bounty68Enabled: archiveMeta.context.bounty68Enabled,
+            },
+            MAX_STORED_ACCOUNT_HANDS,
+          );
+        }
         behaviorDelta = {
           ...behaviorDelta,
           reviewOptimalDecisions: optimalCount,
@@ -2253,11 +2345,58 @@ async function startServer() {
     res.json({ room: toRoomSummary(ctx, viewer) });
   });
 
+  app.get("/api/auth/me/insights", (req, res) => {
+    const uid = getVerifiedUidFromReq(req);
+    if (!uid) {
+      res.status(401).json({ ok: false, error: "请先登录账号" });
+      return;
+    }
+    const rawLimit = Number(req.query.limit);
+    const limit = Math.max(
+      1,
+      Math.min(
+        MAX_STORED_ACCOUNT_HANDS,
+        Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 5000,
+      ),
+    );
+    const archive = sharedDb.getAccountHandArchiveSummary(uid);
+    const points = sharedDb.getAccountHandPoints(uid, limit);
+    const playstyleAnalysis = detectPlaystyleShifts(points);
+    res.json({ ok: true, archive, playstyleAnalysis });
+  });
+
   app.get("/api/rooms/:roomId/history", (req, res) => {
     const id = normalizeRoomId(req.params.roomId);
-    const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 20));
-    const history = sharedDb.getRoomHandHistory(id, limit);
-    res.json({ roomId: id, history });
+    const rawLimit = Number(req.query.limit);
+    const limit = Math.max(
+      1,
+      Math.min(
+        MAX_STORED_HANDS_PER_ROOM,
+        Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 50,
+      ),
+    );
+    const rawBefore = Number(req.query.beforeHand);
+    const beforeHand =
+      Number.isFinite(rawBefore) && rawBefore > 0
+        ? Math.floor(rawBefore)
+        : null;
+    const history = sharedDb.getRoomHandHistory(id, limit, beforeHand);
+    const totalStored = sharedDb.countRoomHandHistory(id);
+    const oldestHandNumber =
+      history.length > 0 ? history[history.length - 1].handNumber : null;
+    const hasMore =
+      oldestHandNumber !== null
+        ? beforeHand === null
+          ? history.length < totalStored
+          : sharedDb.getRoomHandHistory(id, 1, oldestHandNumber).length > 0
+        : false;
+    res.json({
+      roomId: id,
+      history,
+      totalStored,
+      hasMore,
+      oldestHandNumber,
+    });
   });
 
   app.post("/api/rooms/:roomId/hand-review", (req, res) => {
@@ -2289,50 +2428,118 @@ async function startServer() {
       typeof body.seatSecret === "string" && body.seatSecret.trim()
         ? body.seatSecret.trim().slice(0, 64)
         : headerSeatSecret;
+    const verifiedReqUid = getVerifiedUidFromReq(req);
 
-    if (!playerId) {
+    if (!playerId && !verifiedReqUid) {
       res
         .status(400)
         .json({ ok: false, error: "缺少玩家标识，无法生成复盘报告" });
       return;
     }
 
-    const heroHands = ctx.state.handHistory.filter((h) =>
-      h.players.some((pl) => pl.id === playerId),
-    );
-    if (heroHands.length === 0) {
-      res
-        .status(404)
-        .json({ ok: false, error: "当前房间暂无你参与的已结束牌局记录" });
-      return;
-    }
+    const storedSecret = playerId ? (ctx.seatSecrets.get(playerId) ?? null) : null;
+    const seatUid = playerId ? (ctx.playerUids.get(playerId) ?? null) : null;
+    const isVerifiedOwner =
+      (Boolean(storedSecret) && secretsMatch(storedSecret, providedSecret)) ||
+      (Boolean(verifiedReqUid) && Boolean(seatUid) && verifiedReqUid === seatUid);
 
     const requestedHandNumber =
       typeof body.handNumber === "number" && Number.isFinite(body.handNumber)
         ? Math.floor(body.handNumber)
         : null;
-    const targetRecord =
-      requestedHandNumber !== null
-        ? (heroHands.find((h) => h.handNumber === requestedHandNumber) ?? null)
-        : heroHands[heroHands.length - 1];
 
-    if (!targetRecord) {
+    let targetRecord: (typeof ctx.state.handHistory)[number] | null = null;
+    let effectiveHeroId = playerId;
+    let matchedViaUid = false;
+
+    if (requestedHandNumber !== null) {
+      const memMatch = playerId
+        ? ctx.state.handHistory.find(
+            (h) =>
+              h.handNumber === requestedHandNumber &&
+              h.players.some((pl) => pl.id === playerId),
+          )
+        : undefined;
+      if (memMatch) {
+        targetRecord = memMatch;
+      } else {
+        const archived = sharedDb.getPrivateRoomHand(id, requestedHandNumber, {
+          playerId: playerId || undefined,
+          uid: verifiedReqUid,
+        });
+        if (archived) {
+          targetRecord = archived.record;
+          effectiveHeroId = archived.matchedHeroId;
+          matchedViaUid = Boolean(
+            verifiedReqUid && archived.matchedHeroId && archived.matchedHeroId !== playerId,
+          );
+        }
+      }
+    } else {
+      const memHands = playerId
+        ? ctx.state.handHistory.filter((h) =>
+            h.players.some((pl) => pl.id === playerId),
+          )
+        : [];
+      if (memHands.length > 0) {
+        targetRecord = memHands[memHands.length - 1];
+      } else {
+        const archivedList = sharedDb.getPrivateRoomHands(id, {
+          playerId: playerId || undefined,
+          uid: verifiedReqUid,
+          limit: 1,
+        });
+        if (archivedList.length > 0) {
+          const last = archivedList[archivedList.length - 1];
+          targetRecord = last.record;
+          effectiveHeroId = last.matchedHeroId;
+          matchedViaUid = Boolean(
+            verifiedReqUid && last.matchedHeroId !== playerId,
+          );
+        }
+      }
+    }
+
+    if (!targetRecord || !effectiveHeroId) {
       res.status(404).json({ ok: false, error: "未找到指定局号的历史记录" });
       return;
     }
 
-    const storedSecret = ctx.seatSecrets.get(playerId) ?? null;
-    const isVerifiedOwner =
-      Boolean(storedSecret) && secretsMatch(storedSecret, providedSecret);
+    const canSeeHeroPrivate = isVerifiedOwner || matchedViaUid;
+    if (canSeeHeroPrivate) {
+      const cached = sharedDb.getCachedHandReview(
+        id,
+        targetRecord.handNumber,
+        effectiveHeroId,
+        verifiedReqUid,
+      );
+      if (cached) {
+        const archivedNums = sharedDb
+          .getPrivateRoomHands(id, {
+            playerId: effectiveHeroId,
+            uid: verifiedReqUid,
+            limit: MAX_STORED_HANDS_PER_ROOM,
+          })
+          .map((x) => x.record.handNumber);
+        const memNums = ctx.state.handHistory
+          .filter((h) => h.players.some((pl) => pl.id === effectiveHeroId))
+          .map((h) => h.handNumber);
+        const availableHandNumbers = Array.from(
+          new Set([...archivedNums, ...memNums]),
+        ).sort((a, b) => b - a);
+        res.json({ ok: true, report: cached, availableHandNumbers });
+        return;
+      }
+    }
 
     // Strictly sanitize unrevealed opponent cards and protect private hero cards if secret mismatch
     const safeRecord = {
       ...targetRecord,
       players: targetRecord.players.map((pl) => {
-        if (pl.id === playerId) {
+        if (pl.id === effectiveHeroId) {
           return {
             ...pl,
-            holeCards: isVerifiedOwner || pl.revealed ? pl.holeCards : null,
+            holeCards: canSeeHeroPrivate || pl.revealed ? pl.holeCards : null,
           };
         }
         return {
@@ -2344,7 +2551,7 @@ async function startServer() {
 
     const report = generateHandReview({
       record: safeRecord,
-      heroId: playerId,
+      heroId: effectiveHeroId,
       startingChips: ctx.state.startingChips,
       profiler: ctx.opponentProfiler,
     });
@@ -2355,141 +2562,326 @@ async function startServer() {
       return;
     }
 
-    const availableHandNumbers = heroHands.map((h) => h.handNumber).reverse();
+    if (canSeeHeroPrivate) {
+      sharedDb.saveCachedHandReview(
+        id,
+        targetRecord.handNumber,
+        effectiveHeroId,
+        verifiedReqUid ?? seatUid,
+        targetRecord.timestamp,
+        report,
+        MAX_STORED_HANDS_PER_ROOM,
+      );
+    }
+
+    const archivedNums = sharedDb
+      .getPrivateRoomHands(id, {
+        playerId: effectiveHeroId,
+        uid: verifiedReqUid,
+        limit: MAX_STORED_HANDS_PER_ROOM,
+      })
+      .map((x) => x.record.handNumber);
+    const memNums = ctx.state.handHistory
+      .filter((h) => h.players.some((pl) => pl.id === effectiveHeroId))
+      .map((h) => h.handNumber);
+    const availableHandNumbers = Array.from(
+      new Set([...archivedNums, ...memNums]),
+    ).sort((a, b) => b - a);
     res.json({ ok: true, report, availableHandNumbers });
   });
 
   app.post("/api/rooms/:roomId/session-review", async (req, res) => {
     try {
-    const id = normalizeRoomId(req.params.roomId);
-    const ctx = rooms.get(id);
-    if (!ctx) {
-      res.status(404).json({ ok: false, error: "牌桌不存在或已关闭" });
-      return;
-    }
+      const id = normalizeRoomId(req.params.roomId);
+      const ctx = rooms.get(id);
+      if (!ctx) {
+        res.status(404).json({ ok: false, error: "牌桌不存在或已关闭" });
+        return;
+      }
 
-    const body = (req.body ?? {}) as {
-      playerId?: unknown;
-      seatSecret?: unknown;
-      bookmarkedHandNumbers?: unknown;
-    };
-    const headerPlayerId =
-      typeof req.headers["x-player-id"] === "string"
-        ? req.headers["x-player-id"].trim()
-        : "";
-    const headerSeatSecret =
-      typeof req.headers["x-seat-secret"] === "string"
-        ? req.headers["x-seat-secret"].trim().slice(0, 64)
-        : "";
-    const playerId =
-      typeof body.playerId === "string" && body.playerId.trim()
-        ? body.playerId.trim().slice(0, 48)
-        : headerPlayerId.slice(0, 48);
-    const providedSecret =
-      typeof body.seatSecret === "string" && body.seatSecret.trim()
-        ? body.seatSecret.trim().slice(0, 64)
-        : headerSeatSecret;
+      const body = (req.body ?? {}) as {
+        playerId?: unknown;
+        seatSecret?: unknown;
+        bookmarkedHandNumbers?: unknown;
+        scope?: unknown;
+      };
+      const headerPlayerId =
+        typeof req.headers["x-player-id"] === "string"
+          ? req.headers["x-player-id"].trim()
+          : "";
+      const headerSeatSecret =
+        typeof req.headers["x-seat-secret"] === "string"
+          ? req.headers["x-seat-secret"].trim().slice(0, 64)
+          : "";
+      const playerId =
+        typeof body.playerId === "string" && body.playerId.trim()
+          ? body.playerId.trim().slice(0, 48)
+          : headerPlayerId.slice(0, 48);
+      const providedSecret =
+        typeof body.seatSecret === "string" && body.seatSecret.trim()
+          ? body.seatSecret.trim().slice(0, 64)
+          : headerSeatSecret;
+      const verifiedReqUid = getVerifiedUidFromReq(req);
 
-    if (!playerId) {
-      res
-        .status(400)
-        .json({ ok: false, error: "缺少玩家标识，无法生成整场复盘" });
-      return;
-    }
+      const rawScope = typeof body.scope === "string" ? body.scope : "all";
+      const scope: SessionReviewScope =
+        rawScope === "recent_50" ||
+        rawScope === "recent_200" ||
+        rawScope === "recent_500"
+          ? rawScope
+          : "all";
 
-    const heroHands = ctx.state.handHistory.filter((h) =>
-      h.players.some((pl) => pl.id === playerId),
-    );
-    if (heroHands.length === 0) {
-      res
-        .status(404)
-        .json({ ok: false, error: "当前房间暂无你参与的已结束牌局记录" });
-      return;
-    }
+      if (!playerId && !verifiedReqUid) {
+        res
+          .status(400)
+          .json({ ok: false, error: "缺少玩家标识，无法生成整场复盘" });
+        return;
+      }
 
-    const bookmarkedHandNumbers: number[] = Array.isArray(
-      body.bookmarkedHandNumbers,
-    )
-      ? body.bookmarkedHandNumbers
-          .filter(
-            (n): n is number => typeof n === "number" && Number.isFinite(n),
-          )
-          .map((n) => Math.floor(n))
-          .slice(0, 60)
-      : [];
+      const storedSecret = playerId ? (ctx.seatSecrets.get(playerId) ?? null) : null;
+      const seatUid = playerId ? (ctx.playerUids.get(playerId) ?? null) : null;
+      const isVerifiedOwner =
+        (Boolean(storedSecret) && secretsMatch(storedSecret, providedSecret)) ||
+        (Boolean(verifiedReqUid) && Boolean(seatUid) && verifiedReqUid === seatUid);
 
-    const storedSecret = ctx.seatSecrets.get(playerId) ?? null;
-    const isVerifiedOwner =
-      Boolean(storedSecret) && secretsMatch(storedSecret, providedSecret);
-
-    const reports: Array<NonNullable<ReturnType<typeof generateHandReview>>> =
-      [];
-    const reportsByHand: Record<
-      number,
-      NonNullable<ReturnType<typeof generateHandReview>>
-    > = {};
-
-    for (const record of heroHands) {
-      await new Promise<void>(resolve => setImmediate(resolve));
-      if (res.destroyed) return;
-      const safeRecord = {
-        ...record,
-        players: record.players.map((pl) => {
-          if (pl.id === playerId) {
-            return {
-              ...pl,
-              holeCards: isVerifiedOwner || pl.revealed ? pl.holeCards : null,
-            };
-          }
-          return {
-            ...pl,
-            holeCards: pl.revealed ? pl.holeCards : null,
-          };
-        }),
+      const currentContext = {
+        squidEnabled: Boolean(
+          ctx.state.squidGame?.config.enabled || ctx.state.squidGame?.roundActive,
+        ),
+        bounty27Enabled: Boolean(ctx.state.bonusGames?.config.enable27),
+        bounty68Enabled: Boolean(ctx.state.bonusGames?.config.enable68),
       };
 
-      const report = generateHandReview({
-        record: safeRecord,
-        heroId: playerId,
-        startingChips: ctx.state.startingChips,
-        profiler: ctx.opponentProfiler,
+      // Merge long-term SQLite private archive with in-memory latest hands (deduped by handNumber)
+      const mergedByHand = new Map<
+        number,
+        {
+          record: (typeof ctx.state.handHistory)[number];
+          heroId: string;
+          matchedViaUid: boolean;
+          context: {
+            squidEnabled?: boolean;
+            bounty27Enabled?: boolean;
+            bounty68Enabled?: boolean;
+          };
+        }
+      >();
+
+      const archivedHands = sharedDb.getPrivateRoomHands(id, {
+        playerId: playerId || undefined,
+        uid: verifiedReqUid,
+        limit: MAX_STORED_HANDS_PER_ROOM,
       });
-      if (report) {
-        reports.push(report);
-        reportsByHand[report.handNumber] = report;
+      for (const item of archivedHands) {
+        mergedByHand.set(item.record.handNumber, {
+          record: item.record,
+          heroId: item.matchedHeroId,
+          matchedViaUid: Boolean(
+            verifiedReqUid && item.matchedHeroId !== playerId,
+          ),
+          context: item.context,
+        });
       }
-    }
+      for (const rec of ctx.state.handHistory) {
+        if (playerId && rec.players.some((pl) => pl.id === playerId)) {
+          const prev = mergedByHand.get(rec.handNumber);
+          mergedByHand.set(rec.handNumber, {
+            record: rec,
+            heroId: playerId,
+            matchedViaUid: false,
+            context: prev?.context ?? currentContext,
+          });
+        }
+      }
 
-    if (reports.length === 0) {
-      res
-        .status(400)
-        .json({ ok: false, error: "本场记录缺少有效数据，暂无法复盘" });
-      return;
-    }
+      const allHeroEntries = Array.from(mergedByHand.values()).sort(
+        (a, b) => a.record.handNumber - b.record.handNumber,
+      );
+      if (allHeroEntries.length === 0) {
+        res
+          .status(404)
+          .json({ ok: false, error: "当前房间暂无你参与的已结束牌局记录" });
+        return;
+      }
 
-    const profilerRead = ctx.opponentProfiler.getOpponentRead(playerId);
-    const matchStat = ctx.state.playerStats[playerId];
-    const vpipPct =
-      profilerRead.handsObserved > 0
-        ? Math.round(profilerRead.vpipRate * 100)
-        : matchStat && matchStat.handsPlayed > 0
-          ? Math.round((matchStat.vpipHands / matchStat.handsPlayed) * 100)
+      const totalAvailableHands = allHeroEntries.length;
+      const scopeLimit =
+        scope === "recent_50"
+          ? 50
+          : scope === "recent_200"
+            ? 200
+            : scope === "recent_500"
+              ? 500
+              : totalAvailableHands;
+      const scopedEntries =
+        allHeroEntries.length > scopeLimit
+          ? allHeroEntries.slice(allHeroEntries.length - scopeLimit)
+          : allHeroEntries;
+
+      const bookmarkedHandNumbers: number[] = Array.isArray(
+        body.bookmarkedHandNumbers,
+      )
+        ? body.bookmarkedHandNumbers
+            .filter(
+              (n): n is number => typeof n === "number" && Number.isFinite(n),
+            )
+            .map((n) => Math.floor(n))
+            .slice(0, 500)
+        : [];
+
+      const cachedReports =
+        isVerifiedOwner || Boolean(verifiedReqUid)
+          ? sharedDb.getCachedHandReviewsForRoom(
+              id,
+              playerId || scopedEntries[scopedEntries.length - 1].heroId,
+              verifiedReqUid,
+            )
+          : new Map<number, NonNullable<ReturnType<typeof generateHandReview>>>();
+
+      const reports: Array<NonNullable<ReturnType<typeof generateHandReview>>> =
+        [];
+      const allReportsByHand: Record<
+        number,
+        NonNullable<ReturnType<typeof generateHandReview>>
+      > = {};
+      const playstylePoints: PlaystyleHandPoint[] = [];
+
+      let vpipTotal = 0;
+      let pfrTotal = 0;
+      let computeMisses = 0;
+
+      for (const entry of scopedEntries) {
+        const { record, heroId, matchedViaUid, context } = entry;
+        const canSeeHeroPrivate = isVerifiedOwner || matchedViaUid;
+        let report = canSeeHeroPrivate
+          ? (cachedReports.get(record.handNumber) ?? null)
           : null;
-    const pfrPct =
-      profilerRead.handsObserved > 0
-        ? Math.round(profilerRead.pfrRate * 100)
-        : null;
 
-    const summary = buildSessionReviewSummary({
-      reports,
-      bookmarkedHandNumbers,
-      vpipPct,
-      pfrPct,
-    });
+        if (!report) {
+          computeMisses += 1;
+          if (computeMisses % 12 === 0) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            if (res.destroyed) return;
+          }
+          const safeRecord = {
+            ...record,
+            players: record.players.map((pl) => {
+              if (pl.id === heroId) {
+                return {
+                  ...pl,
+                  holeCards:
+                    canSeeHeroPrivate || pl.revealed ? pl.holeCards : null,
+                };
+              }
+              return {
+                ...pl,
+                holeCards: pl.revealed ? pl.holeCards : null,
+              };
+            }),
+          };
 
-    if (!res.destroyed) {
-      res.json({ ok: true, summary, reportsByHand });
-    }
+          report = generateHandReview({
+            record: safeRecord,
+            heroId,
+            startingChips: ctx.state.startingChips,
+            profiler: ctx.opponentProfiler,
+          });
+          if (report && canSeeHeroPrivate) {
+            sharedDb.saveCachedHandReview(
+              id,
+              record.handNumber,
+              heroId,
+              verifiedReqUid ?? seatUid,
+              record.timestamp,
+              report,
+              MAX_STORED_HANDS_PER_ROOM,
+            );
+          }
+        }
+
+        if (!report) continue;
+        reports.push(report);
+        allReportsByHand[report.handNumber] = report;
+
+        const deltas = extractHandBehaviorDeltas(record)[heroId];
+        if (deltas?.vpipHands) vpipTotal += 1;
+        if (deltas?.pfrHands) pfrTotal += 1;
+
+        let opt = 0;
+        let mis = 0;
+        let totalDec = 0;
+        for (const st of report.streets) {
+          for (const dec of st.heroDecisions) {
+            totalDec += 1;
+            if (dec.verdict === "optimal") opt += 1;
+            else if (dec.verdict === "mistake") mis += 1;
+          }
+        }
+
+        playstylePoints.push({
+          handNumber: record.handNumber,
+          roomId: id,
+          timestamp: record.timestamp,
+          bigBlind: record.bigBlind,
+          vpip: Boolean(deltas?.vpipHands),
+          pfr: Boolean(deltas?.pfrHands),
+          threeBetOpp: (deltas?.threeBetOpps ?? 0) > 0,
+          threeBet: (deltas?.threeBetCount ?? 0) > 0,
+          postflopBetsRaises: deltas?.postflopBetsRaises ?? 0,
+          postflopCalls: deltas?.postflopCalls ?? 0,
+          wtsd: Boolean(deltas?.wtsdHands),
+          won: report.outcome === "win",
+          netBB: report.netBB,
+          optimalDecisions: opt,
+          mistakeDecisions: mis,
+          totalDecisions: totalDec,
+          squidEnabled: Boolean(context.squidEnabled),
+          bounty27Enabled: Boolean(context.bounty27Enabled),
+          bounty68Enabled: Boolean(context.bounty68Enabled),
+        });
+      }
+
+      if (reports.length === 0) {
+        res
+          .status(400)
+          .json({ ok: false, error: "本场记录缺少有效数据，暂无法复盘" });
+        return;
+      }
+
+      const vpipPct = Math.round((vpipTotal / reports.length) * 100);
+      const pfrPct = Math.round((pfrTotal / reports.length) * 100);
+      const playstyleAnalysis = detectPlaystyleShifts(playstylePoints);
+
+      const summary = buildSessionReviewSummary({
+        reports,
+        bookmarkedHandNumbers,
+        vpipPct,
+        pfrPct,
+        scope,
+        totalAvailableHands,
+        playstyleAnalysis,
+      });
+
+      // Keep payload lean for huge sessions: send latest 200 + bookmarked + keyHands eagerly.
+      // Older hands clicked in UI are fetched on demand via /api/rooms/:roomId/hand-review.
+      const keepHandNumbers = new Set<number>(bookmarkedHandNumbers);
+      for (const kh of summary.keyHands) keepHandNumbers.add(kh.handNumber);
+      for (const r of reports.slice(Math.max(0, reports.length - 200))) {
+        keepHandNumbers.add(r.handNumber);
+      }
+      const reportsByHand: Record<
+        number,
+        NonNullable<ReturnType<typeof generateHandReview>>
+      > = {};
+      for (const hn of keepHandNumbers) {
+        if (allReportsByHand[hn]) {
+          reportsByHand[hn] = allReportsByHand[hn];
+        }
+      }
+
+      if (!res.destroyed) {
+        res.json({ ok: true, summary, reportsByHand });
+      }
     } catch (err) {
       console.error("[session-review] Failed to build session review:", err);
       if (!res.headersSent && !res.destroyed) {
@@ -4053,6 +4445,8 @@ async function startServer() {
             ctx.state.roomId,
             ctx.state.handHistory,
             ctx.state.handNumber,
+            MAX_STORED_HANDS_PER_ROOM,
+            buildHandArchiveMeta(ctx),
           );
           broadcastRoomState(ctx);
           return;
@@ -4447,6 +4841,8 @@ async function startServer() {
                 ctx.state.roomId,
                 ctx.state.handHistory,
                 ctx.state.handNumber,
+                MAX_STORED_HANDS_PER_ROOM,
+                buildHandArchiveMeta(ctx),
               );
             }
           }
@@ -4648,6 +5044,22 @@ async function startServer() {
   process.once("SIGINT", () => gracefulShutdown("SIGINT"));
 
   restoreRoomsFromDatabase();
+  const backfillRes = backfillLegacyHandArchives(
+    sharedDb,
+    Array.from(rooms.values()).map((ctx) => ({
+      roomId: ctx.state.roomId,
+      startingChips: ctx.state.startingChips,
+      playerUids: Object.fromEntries(ctx.playerUids.entries()),
+      context: buildHandArchiveMeta(ctx).context,
+      handHistory: ctx.state.handHistory,
+      profiler: ctx.opponentProfiler,
+    })),
+  );
+  if (!backfillRes.skipped) {
+    console.log(
+      `[Backfill] Legacy hand archive complete: privateInserted=${backfillRes.privateInserted}, privateUpgraded=${backfillRes.privateUpgraded}, accountInserted=${backfillRes.accountInserted}, reviewsCached=${backfillRes.reviewsCached}`,
+    );
+  }
 
   server.listen(PORT, "0.0.0.0", () => {
     console.log(`Velvet Hold'em server running on http://0.0.0.0:${PORT}`);

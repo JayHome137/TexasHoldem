@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { exportHandHistory } from '../shared/handExport';
 import { ArrowRight, Bookmark, Download, Loader2, LogOut, X } from 'lucide-react';
 import {
-  buildSessionReviewSummary,
+  KEY_HAND_REASON_LABELS,
   type SessionKeyHandItem,
+  type SessionKeyHandReason,
+  type SessionReviewScope,
   type SessionReviewSummary,
 } from '../shared/sessionReview';
 import type {
@@ -15,6 +17,7 @@ import type {
 import { buildGtoSpotWorkbench, type GtoEvGrade } from '../shared/gtoWorkbench';
 import { GtoSpotInspector } from './GtoSpotInspector';
 import { PlayingCard } from './PlayingCard';
+import { PlaystyleShiftPanel } from './PlaystyleShiftPanel';
 import { SessionPnlChart } from './SessionPnlChart';
 
 export interface HandReviewFetchResult {
@@ -40,7 +43,11 @@ interface HandReviewModalProps {
   initialHandNumber?: number | null;
   bookmarkedHands?: number[];
   onToggleBookmark?: (handNumber: number) => void;
-  onFetchSessionReview: (bookmarkedHandNumbers: number[]) => Promise<SessionReviewFetchResult>;
+  onFetchSessionReview: (
+    bookmarkedHandNumbers: number[],
+    scope?: SessionReviewScope
+  ) => Promise<SessionReviewFetchResult>;
+  onFetchHandReview?: (handNumber: number) => Promise<HandReviewFetchResult>;
   onOpenPersonalInsights?: () => void;
   onConfirmLeave?: () => void;
   onClose: () => void;
@@ -85,15 +92,20 @@ export function HandReviewModal({
   bookmarkedHands = [],
   onToggleBookmark,
   onFetchSessionReview,
+  onFetchHandReview,
   onOpenPersonalInsights,
   onConfirmLeave,
   onClose,
 }: HandReviewModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scope, setScope] = useState<SessionReviewScope>('all');
   const [baseSummary, setBaseSummary] = useState<SessionReviewSummary | null>(null);
   const [reportsByHand, setReportsByHand] = useState<Record<number, HandReviewReport>>({});
   const [selectedHandNumber, setSelectedHandNumber] = useState<number | null>(initialHandNumber);
+  const [loadingSingleHand, setLoadingSingleHand] = useState<number | null>(null);
+  const [singleHandError, setSingleHandError] = useState<string | null>(null);
+  const [visibleAllLimit, setVisibleAllLimit] = useState(120);
   const [handListMode, setHandListMode] = useState<HandListMode>('all');
   const [streetFilter, setStreetFilter] = useState<StreetFilter>('all');
   const [detailTab, setDetailTab] = useState<DetailViewTab>('streets');
@@ -102,19 +114,32 @@ export function HandReviewModal({
   const workbenchTabsRef = useRef<HTMLDivElement | null>(null);
   const bookmarkedRef = useRef<number[]>(bookmarkedHands);
   bookmarkedRef.current = bookmarkedHands;
+  const lastSyncedHandRef = useRef<number | null>(null);
+  const fetchSeqRef = useRef(0);
+
+  const latestLiveHandNumber =
+    handHistory.length > 0 ? handHistory[handHistory.length - 1].handNumber : null;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      lastSyncedHandRef.current = null;
+      return;
+    }
     let cancelled = false;
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
+    setSingleHandError(null);
+    setLoadingSingleHand(null);
+    setVisibleAllLimit(120);
     setHandListMode('all');
     setStreetFilter('all');
     setDetailTab('streets');
     setSelectedDecisionStep(null);
 
-    void onFetchSessionReview(bookmarkedRef.current).then((res) => {
-      if (cancelled) return;
+    const syncedAtStart = latestLiveHandNumber;
+    void onFetchSessionReview(bookmarkedRef.current, scope).then((res) => {
+      if (cancelled || fetchSeqRef.current !== seq) return;
       setLoading(false);
       if (!res.ok || !res.summary || !res.reportsByHand) {
         setError(res.error ?? '暂无法加载本场复盘记录');
@@ -122,6 +147,8 @@ export function HandReviewModal({
         setReportsByHand({});
         return;
       }
+      lastSyncedHandRef.current =
+        syncedAtStart ?? res.summary.allHands[0]?.handNumber ?? null;
       setBaseSummary(res.summary);
       setReportsByHand(res.reportsByHand);
       const targetHand =
@@ -134,7 +161,36 @@ export function HandReviewModal({
     return () => {
       cancelled = true;
     };
-  }, [open, initialHandNumber, onFetchSessionReview]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialHandNumber, scope, onFetchSessionReview]);
+
+  // Silently auto-refresh when a new hand finishes while the review modal stays open
+  useEffect(() => {
+    if (!open || loading || !baseSummary || latestLiveHandNumber === null) return;
+    if (
+      lastSyncedHandRef.current !== null &&
+      latestLiveHandNumber <= lastSyncedHandRef.current
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const seq = ++fetchSeqRef.current;
+    const targetLatest = latestLiveHandNumber;
+    void onFetchSessionReview(bookmarkedRef.current, scope).then((res) => {
+      if (cancelled || fetchSeqRef.current !== seq || !res.ok || !res.summary || !res.reportsByHand) {
+        return;
+      }
+      lastSyncedHandRef.current = targetLatest;
+      setBaseSummary(res.summary);
+      setReportsByHand((prev) => ({
+        ...prev,
+        ...res.reportsByHand,
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, loading, baseSummary, latestLiveHandNumber, scope, onFetchSessionReview]);
 
   useEffect(() => {
     if (!open) return;
@@ -148,23 +204,54 @@ export function HandReviewModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  // Live-recompute summary when user toggles bookmarks inside the modal (0ms latency)
+  // Update bookmark metadata immutably so 2,000+ hand summaries are never shrunk to the eager reportsByHand slice
   const summary = useMemo<SessionReviewSummary | null>(() => {
     if (!baseSummary) return null;
-    const allReports = Object.values(reportsByHand);
-    if (allReports.length === 0) return baseSummary;
-    return buildSessionReviewSummary({
-      reports: allReports,
-      bookmarkedHandNumbers: bookmarkedHands,
-      vpipPct: baseSummary.vpipPct,
-      pfrPct: baseSummary.pfrPct,
+    const bookmarkedSet = new Set(bookmarkedHands);
+    const decorateItem = (item: SessionKeyHandItem): SessionKeyHandItem => {
+      const isBookmarked = bookmarkedSet.has(item.handNumber);
+      const nonBookmarkedReasons = item.reasons.filter((r) => r !== 'bookmarked');
+      const nextReasons: SessionKeyHandReason[] = isBookmarked
+        ? ['bookmarked', ...nonBookmarkedReasons]
+        : nonBookmarkedReasons;
+      return {
+        ...item,
+        isBookmarked,
+        reasons: nextReasons,
+        reasonLabels: nextReasons.map((r) => KEY_HAND_REASON_LABELS[r]),
+      };
+    };
+    const nextAllHands = baseSummary.allHands.map(decorateItem);
+    const keyMap = new Map<number, SessionKeyHandItem>();
+    for (const item of baseSummary.keyHands) {
+      const dec = decorateItem(item);
+      if (dec.reasons.length > 0) keyMap.set(dec.handNumber, dec);
+    }
+    for (const item of nextAllHands) {
+      if (item.isBookmarked) keyMap.set(item.handNumber, item);
+    }
+    const nextKeyHands = Array.from(keyMap.values()).sort((a, b) => {
+      if (a.isBookmarked !== b.isBookmarked) return a.isBookmarked ? -1 : 1;
+      return b.handNumber - a.handNumber;
     });
-  }, [baseSummary, reportsByHand, bookmarkedHands]);
+    const nextPnlSeries = baseSummary.pnlSeries.map((pt) => ({
+      ...pt,
+      isBookmarked: bookmarkedSet.has(pt.handNumber),
+    }));
+    const bookmarkedCount = nextAllHands.filter((h) => h.isBookmarked).length;
+    return {
+      ...baseSummary,
+      bookmarkedCount,
+      pnlSeries: nextPnlSeries,
+      allHands: nextAllHands,
+      keyHands: nextKeyHands,
+    };
+  }, [baseSummary, bookmarkedHands]);
 
   if (!open) return null;
 
   const activeHandNumber =
-    selectedHandNumber !== null && reportsByHand[selectedHandNumber]
+    selectedHandNumber !== null
       ? selectedHandNumber
       : summary?.defaultSelectedHandNumber ?? null;
   const report: HandReviewReport | null =
@@ -194,18 +281,36 @@ export function HandReviewModal({
       : report.streets.filter((s) => s.street === streetFilter)
     : [];
 
-  const handCardsToDisplay: SessionKeyHandItem[] = summary
+  const allFilteredCards: SessionKeyHandItem[] = summary
     ? handListMode === 'key'
       ? summary.keyHands
       : summary.allHands
     : [];
+  const handCardsToDisplay: SessionKeyHandItem[] =
+    handListMode === 'all' ? allFilteredCards.slice(0, visibleAllLimit) : allFilteredCards;
+  const hasMoreHandCards = handListMode === 'all' && allFilteredCards.length > visibleAllLimit;
 
   const handleSelectHand = (handNumber: number, scrollToDetail = false) => {
     setSelectedHandNumber(handNumber);
     setStreetFilter('all');
     setSelectedDecisionStep(null);
+    setSingleHandError(null);
     if (scrollToDetail && detailAnchorRef.current) {
       detailAnchorRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (!reportsByHand[handNumber] && onFetchHandReview) {
+      setLoadingSingleHand(handNumber);
+      void onFetchHandReview(handNumber).then((res) => {
+        setLoadingSingleHand((prev) => (prev === handNumber ? null : prev));
+        if (!res.ok || !res.report) {
+          setSingleHandError(res.error ?? '未能加载该历史局详情');
+          return;
+        }
+        setReportsByHand((prev) => ({
+          ...prev,
+          [res.report!.handNumber]: res.report!,
+        }));
+      });
     }
   };
 
@@ -273,7 +378,11 @@ export function HandReviewModal({
             {summary && (
               <div className="flex flex-wrap items-baseline gap-2 text-xs text-[#7E8883]">
                 <span className="font-mono-num text-[#E8CF96]">
-                  共 {summary.totalHands} 手
+                  已分析 {summary.totalHands}
+                  {summary.totalAvailableHands && summary.totalAvailableHands > summary.totalHands
+                    ? ` / 本场共 ${summary.totalAvailableHands}`
+                    : ''}{' '}
+                  手
                 </span>
                 <span aria-hidden="true" className="text-white/20">·</span>
                 <span className={`font-mono-num font-semibold ${sessionNetTone}`}>
@@ -318,6 +427,41 @@ export function HandReviewModal({
             </button>
           </div>
         </header>
+
+        {/* Scope Selector Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0A0C0E] px-5 py-2 sm:px-6">
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="复盘手数范围">
+            {(
+              [
+                { value: 'all', label: '本场全部' },
+                { value: 'recent_50', label: '最近 50 手' },
+                { value: 'recent_200', label: '最近 200 手' },
+                { value: 'recent_500', label: '最近 500 手' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                role="tab"
+                aria-selected={scope === opt.value}
+                data-testid={`review-scope-${opt.value}`}
+                onClick={() => setScope(opt.value)}
+                className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  scope === opt.value
+                    ? 'border-[#D4A853]/70 bg-[#D4A853]/15 text-[#F5DC9C]'
+                    : 'border-white/[0.08] bg-transparent text-[#8B9590] hover:border-white/[0.2] hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {summary?.totalAvailableHands !== undefined && (
+            <span className="font-mono-num text-[11px] text-[#7E8883]">
+              房间长期存档 {summary.totalAvailableHands} 手
+            </span>
+          )}
+        </div>
 
         {/* Scrollable Editorial Ledger Body */}
         <div className="chat-scroll flex-1 overflow-y-auto bg-[#0B0D0F] px-5 py-5 sm:px-6 sm:py-6">
@@ -414,6 +558,16 @@ export function HandReviewModal({
                   </ul>
                 </div>
               </section>
+
+              {/* Section 2.5: Playstyle Shift & Change-Point Analysis */}
+              {summary.playstyleAnalysis && (
+                <PlaystyleShiftPanel
+                  analysis={summary.playstyleAnalysis}
+                  title="本场打法变化拐点分析"
+                  subtitle="按滑动窗口检测 VPIP / PFR / 进攻度 / 失误率 / 摊牌率的显著转变，并关联盲注升级、规则切换与筹码波动"
+                  testId="session-playstyle-shift-panel"
+                />
+              )}
 
               {/* Section 3: All Hands (Newest Pinned First) + Curated Key Turning-Point Hands */}
               <section aria-label="手牌列表与关键转折切换" className="space-y-3">
@@ -530,7 +684,34 @@ export function HandReviewModal({
                     );
                   })}
                 </div>
+
+                {hasMoreHandCards && (
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      data-testid="review-load-more-hands-btn"
+                      onClick={() => setVisibleAllLimit((prev) => prev + 200)}
+                      className="rounded border border-white/[0.12] px-4 py-1.5 text-xs text-[#C6D0CB] hover:border-[#D4A853]/50 hover:text-[#E8CF96] transition-colors cursor-pointer"
+                    >
+                      展开更多手牌（已显示 {handCardsToDisplay.length} / {allFilteredCards.length} 手）
+                    </button>
+                  </div>
+                )}
               </section>
+
+              {/* On-demand loader for archived hands outside eager payload slice */}
+              {!report && activeHandNumber !== null && (loadingSingleHand === activeHandNumber || singleHandError) && (
+                <div ref={detailAnchorRef} className="border-y border-white/[0.08] py-8 text-center text-xs">
+                  {loadingSingleHand === activeHandNumber ? (
+                    <span className="inline-flex items-center gap-2 text-[#9AA5A0]">
+                      <Loader2 className="h-4 w-4 animate-spin text-[#D4A853]" aria-hidden="true" />
+                      正在从长期存档加载第 {activeHandNumber} 局完整复盘…
+                    </span>
+                  ) : (
+                    <span className="text-[#E07A7A]">{singleHandError}</span>
+                  )}
+                </div>
+              )}
 
               {/* Section 4: Selected Hand Detailed Evidence Replay (Unboxed Editorial Flow) */}
               {report && (

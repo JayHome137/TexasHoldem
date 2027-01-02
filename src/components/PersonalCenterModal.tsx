@@ -45,7 +45,20 @@ import { useAuth } from "../context/AuthContext";
 import { AchievementMedalIcon } from "./AchievementBadge";
 import { PlayerAvatar } from "./PlayerAvatar";
 import { PlayerRadarChart } from "./PlayerRadarChart";
+import { PlaystyleShiftPanel } from "./PlaystyleShiftPanel";
 import { WinCompositionRing } from "./WinCompositionRing";
+import type { PlaystyleShiftAnalysis } from "../shared/playstyleShift";
+
+interface AccountArchiveSummary {
+  totalHands: number;
+  roomCount: number;
+  rooms: Array<{
+    roomId: string;
+    hands: number;
+    netBB: number;
+    lastPlayedAt: number;
+  }>;
+}
 
 const SERVER_BASE_URL = (
   (import.meta.env.VITE_SERVER_URL as string | undefined) ?? ""
@@ -162,6 +175,12 @@ export function PersonalCenterModal({
   const [aiAnalysis, setAiAnalysis] = useState<AiPersonaAnalysis | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [accountInsights, setAccountInsights] = useState<{
+    archive: AccountArchiveSummary;
+    playstyleAnalysis: PlaystyleShiftAnalysis;
+  } | null>(null);
+  const [accountInsightsLoading, setAccountInsightsLoading] = useState(false);
+  const [accountInsightsError, setAccountInsightsError] = useState<string | null>(null);
   const aiCacheKeyRef = useRef<string | null>(null);
   const aiAbortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -288,6 +307,75 @@ export function PersonalCenterModal({
       resolvedBehaviorStats,
     ],
   );
+
+  const insightsSeqRef = useRef(0);
+  const insightsLoadedTokenRef = useRef<string | null>(null);
+
+  const fetchAccountInsights = useCallback(
+    async (silent = false) => {
+      if (!authToken) return;
+      const seq = ++insightsSeqRef.current;
+      if (!silent && insightsLoadedTokenRef.current !== authToken) {
+        setAccountInsightsLoading(true);
+      }
+      setAccountInsightsError(null);
+      try {
+        const res = await fetch(getPersonaApiUrl("/api/auth/me/insights?limit=5000"), {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          archive?: AccountArchiveSummary;
+          playstyleAnalysis?: PlaystyleShiftAnalysis;
+        };
+        if (insightsSeqRef.current !== seq) return;
+        if (!res.ok || !data.ok || !data.archive || !data.playstyleAnalysis) {
+          if (!silent) {
+            setAccountInsightsError(data.error ?? "暂时无法加载账号长期存档");
+          }
+          return;
+        }
+        insightsLoadedTokenRef.current = authToken;
+        setAccountInsights({
+          archive: data.archive,
+          playstyleAnalysis: data.playstyleAnalysis,
+        });
+      } catch {
+        if (!silent && insightsSeqRef.current === seq) {
+          setAccountInsightsError("网络异常，暂时无法加载账号长期存档");
+        }
+      } finally {
+        if (insightsSeqRef.current === seq) {
+          setAccountInsightsLoading(false);
+        }
+      }
+    },
+    [authToken],
+  );
+
+  // Fetch & auto-refresh cross-room account hand archive while insights tab is open
+  useEffect(() => {
+    if (!open || activeTab !== "insights" || !authToken) {
+      if (!authToken) {
+        insightsLoadedTokenRef.current = null;
+        setAccountInsights(null);
+        setAccountInsightsError(null);
+      }
+      return;
+    }
+    if (insightsLoadedTokenRef.current !== authToken) {
+      setAccountInsights(null);
+    }
+    void fetchAccountInsights(false);
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void fetchAccountInsights(true);
+    }, 12_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [open, activeTab, authToken, resolvedBehaviorStats?.handsPlayed, fetchAccountInsights]);
 
   // Auto-generate AI persona once per data snapshot when viewing the insights tab with recorded hands
   useEffect(() => {
@@ -1371,6 +1459,66 @@ export function PersonalCenterModal({
                       )}
                     </>
                   )}
+
+                  {/* Long-Term Account Archive & Cross-Room Playstyle Shift */}
+                  <div
+                    data-testid="pc-account-archive-section"
+                    className="space-y-3"
+                  >
+                    {!authToken ? (
+                      <div className="rounded border border-white/[0.08] bg-white/[0.015] px-4 py-3 text-xs text-[#9AA5A0]">
+                        登录账号后，可跨房间永久归档最多 10,000 手精确数据，并自动分析从第几手起打法发生转变（删房不丢失）。
+                      </div>
+                    ) : accountInsightsLoading ? (
+                      <div className="flex items-center gap-2 border-y border-white/[0.08] py-4 text-xs text-[#9AA5A0]">
+                        <Loader2
+                          className="h-3.5 w-3.5 animate-spin text-[#D4A853]"
+                          aria-hidden="true"
+                        />
+                        <span>正在汇总跨房间长期存档与打法拐点…</span>
+                      </div>
+                    ) : accountInsightsError ? (
+                      <div className="border-y border-[#E07A7A]/30 py-3 text-xs text-[#E07A7A]">
+                        {accountInsightsError}
+                      </div>
+                    ) : accountInsights ? (
+                      <div className="space-y-3">
+                        <PlaystyleShiftPanel
+                          analysis={accountInsights.playstyleAnalysis}
+                          title="长期打法趋势 & 变化拐点（账号归档）"
+                          subtitle={`已精确归档 ${accountInsights.archive.totalHands} 手 · 覆盖 ${accountInsights.archive.roomCount} 张牌桌（删房永久保留）`}
+                          compact
+                          testId="pc-account-playstyle-shift-panel"
+                        />
+                        {accountInsights.archive.rooms.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {accountInsights.archive.rooms.slice(0, 8).map((rm) => (
+                              <span
+                                key={rm.roomId}
+                                className="rounded border border-white/[0.08] bg-white/[0.02] px-2 py-0.5 font-mono-num text-[10.5px] text-[#B8C1BC]"
+                              >
+                                {rm.roomId} · {rm.hands}手 ·{" "}
+                                <span
+                                  className={
+                                    rm.netBB >= 0 ? "text-[#8CC9AA]" : "text-[#E07A7A]"
+                                  }
+                                >
+                                  {rm.netBB > 0 ? `+${rm.netBB}` : rm.netBB} BB
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {accountInsights.archive.totalHands < personaReport.handsPlayed && (
+                          <p className="text-[11px] leading-relaxed text-[#7E8883]">
+                            注：累计统计共 {personaReport.handsPlayed} 手，其中旧版本产生的{" "}
+                            {personaReport.handsPlayed - accountInsights.archive.totalHands}{" "}
+                            手仅保留汇总数值；升级后产生的每手对局均逐手精确入库，趋势分析随新对局不断校准。
+                          </p>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
 
                   {/* Linked Per-Hand Review & Session Profiler Ledger */}
                   {(personaReport.totalReviewedDecisions > 0 ||

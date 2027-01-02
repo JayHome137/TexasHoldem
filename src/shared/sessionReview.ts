@@ -3,6 +3,9 @@ import type {
   HandReviewReport,
   HandReviewSessionContext,
 } from './types';
+import type { PlaystyleShiftAnalysis } from './playstyleShift';
+
+export type SessionReviewScope = 'all' | 'recent_50' | 'recent_200' | 'recent_500';
 
 export type SessionKeyHandReason =
   | 'bookmarked'
@@ -76,6 +79,9 @@ export interface SessionReviewSummary {
   sessionLeaks: string[];
   sessionProfileContext?: HandReviewSessionContext;
   defaultSelectedHandNumber: number | null;
+  scope?: SessionReviewScope;
+  totalAvailableHands?: number;
+  playstyleAnalysis?: PlaystyleShiftAnalysis;
 }
 
 export interface BuildSessionReviewParams {
@@ -83,6 +89,9 @@ export interface BuildSessionReviewParams {
   bookmarkedHandNumbers?: number[];
   vpipPct?: number | null;
   pfrPct?: number | null;
+  scope?: SessionReviewScope;
+  totalAvailableHands?: number;
+  playstyleAnalysis?: PlaystyleShiftAnalysis;
 }
 
 function round1(n: number): number {
@@ -454,5 +463,8 @@ export function buildSessionReviewSummary(
     sessionLeaks: sessionLeaks.slice(0, 3),
     sessionProfileContext,
     defaultSelectedHandNumber: allHands[0]?.handNumber ?? keyHands[0]?.handNumber ?? null,
+    scope: params.scope,
+    totalAvailableHands: params.totalAvailableHands,
+    playstyleAnalysis: params.playstyleAnalysis,
   };
 }
